@@ -136,7 +136,7 @@ test('Claude native tool summaries retain their action and left rail when lazy d
     { type: 'assistant', uuid: 'tools', message: { content: blocks.map(block => ({ type: 'tool_use', ...block })) } },
     { type: 'user', uuid: 'results', message: { content: blocks.map(block => ({ type: 'tool_result', tool_use_id: block.id, content: 'native output' })) } },
   ]);
-  const renderTool = vm.runInNewContext(testable + chat.slice(chat.indexOf('function renderTool('), chat.indexOf('function patchToolRow(')) + '\nrenderTool', {
+  const renderTool = vm.runInNewContext(ui + '\n' + testable + chat.slice(chat.indexOf('function renderTool('), chat.indexOf('function patchToolRow(')) + '\nrenderTool', {
     esc: String, I18N: { tr: label => label },
   });
   const expected = ['read', 'cmd', 'edit', 'mcp'];

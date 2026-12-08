@@ -88,8 +88,8 @@ function projectMissing(root) {
   try { return !fs.statSync(root).isDirectory(); }
   catch (error) { return ['ENOENT', 'ENOTDIR'].includes(error.code); }
 }
-export function rememberCursorSessionProject(id, root, windowId) {
-  const k = 'cursor:' + sessionId('cursor', id), previous = saved.sessions[k];
+export function rememberSessionProject(app, id, root, windowId) {
+  const k = app + ':' + sessionId(app, id), previous = saved.sessions[k];
   if (previous?.workspaceConfirmed && samePath(previous.workspace, root)) return;
   saved.sessions[k] = { ...previous, id, workspace: localFilePath(root), host: '', ownerWindow: windowId, workspaceConfirmed: true };
   persist();

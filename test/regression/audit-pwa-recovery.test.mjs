@@ -43,7 +43,9 @@ function notificationHarness({ queued = '', native = '', authenticated = false }
   });
   const navigation = fragment('notify', 'function noticeTarget(', 'let winBinding =');
   const resume = read('js/connection-resume.js').split('function receiveForegroundAuthorization(')[1];
-  vm.runInContext(navigation + '\nfunction receiveForegroundAuthorization(' + resume, context);
+  const core = read('js/core.js');
+  const catalog = read('js/agent-catalog.js') + '\n' + core.slice(core.indexOf('const agentNames'), core.indexOf('const store'));
+  vm.runInContext(catalog + '\n' + navigation + '\nfunction receiveForegroundAuthorization(' + resume, context);
   const authorize = () => context.receiveForegroundAuthorization(link, { id: link.expectedId, ok: true, resumed: true,
     mode: 'terminal', selection: { id: 'codex', threadId: 'previous' } });
   return { context, authorize, sent, modeChanges, messages, link };
@@ -177,8 +179,12 @@ test('only a complete matching install can change the cached navigation shell', 
   class WorkerRequest extends Request {
     constructor(value, options) { super(urls(value), options); }
   }
-  vm.runInNewContext(read('sw.js'), { self: worker, location: { origin }, URL, Request: WorkerRequest, fetch,
-    importScripts() {}, caches: { async open() { return cache; } } });
+  const scope = vm.createContext({ self: worker, location: { origin }, URL, Request: WorkerRequest, fetch,
+    importScripts(file) {
+      if (file.startsWith('js/agent-catalog.js?')) vm.runInContext(read('js/agent-catalog.js'), scope);
+    },
+    caches: { async open() { return cache; } } });
+  vm.runInContext(read('sw.js'), scope);
   const install = () => {
     let task;
     handlers.get('install')({ waitUntil(value) { task = value; } });

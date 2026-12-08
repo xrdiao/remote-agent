@@ -1,3 +1,4 @@
+import { rendererPrelude } from '../../server/page/build.mjs';
 import { rendererTiming } from '../../server/task-timing.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ const fragments = [
   'cursor/page/menus.js', 'shared/page/menus.js', 'cursor/page/chat-cursor-times.js', 'cursor/page/chat-extract.js',
   'cursor/page/chat-native-items.js', 'cursor/page/session-actions.js', 'shared/page/session-actions.js',
 ];
-const source = fragments.map(file => fs.readFileSync(path.join(directory, file), 'utf8')).join('\n');
+const source = rendererPrelude + '\n' + fragments.map(file => fs.readFileSync(path.join(directory, file), 'utf8')).join('\n');
 const plain = value => JSON.parse(JSON.stringify(value));
 const thread = 'qa-thread', project = '/qa/project';
 const efforts = { id: 'reasoning_effort', parameterType: { enumParameter: { values: [

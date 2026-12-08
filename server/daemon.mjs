@@ -1,4 +1,5 @@
 import { agentCatalogScript, isWindowAgent } from './agents/definitions.mjs';
+import { agentAppearanceCss } from './agents/appearance.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -111,6 +112,10 @@ const server = http.createServer(relayHttp(async (req, res, url) => {
   if (req.method === 'GET' && url.pathname === '/js/agent-catalog.js') {
     res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
     return res.end(agentCatalogScript(process.env.RA_DRIVERS ?? CONFIG.enabled_drivers));
+  }
+  if (req.method === 'GET' && url.pathname === '/css/driver-appearance.css' && /^\d+$/.test(url.searchParams.get('v') || '')) {
+    res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-cache' });
+    return res.end(agentAppearanceCss(url.searchParams.get('v')));
   }
   if (url.pathname === '/url.json') return json(req, res, 200, { self: true });
   if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, core.workspace, getPairedHub, overviewConnection, getReceiptTickets, taskPort);

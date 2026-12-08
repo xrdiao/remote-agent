@@ -1,3 +1,4 @@
+import { agentFlag } from './fixtures/pwa-driver-flags.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -180,7 +181,7 @@ test('usage panel spells out unsupported accounts and renders zero correctly', (
   const code = usage.slice(0, usage.indexOf('function closePerfPanel()'));
   let supportsUsage = true;
   const ui = vm.runInNewContext(code + '\n({renderQuota, showUsageDetails, renderContext, renderPerfChip})', {
-    $: node, esc: String, quotaCache: new Map(), quotaKey: () => 'fixture', lastChat: null,
+    agentFlag, $: node, esc: String, quotaCache: new Map(), quotaKey: () => 'fixture', lastChat: null,
     currentComputer: () => ({ id: 'fixture' }), viewSel: 'agy|backend|fixture', document: { dispatchEvent() {}, addEventListener() {} },
     I18N: { tr: s => s }, Event, openSheet: (_kind, html) => sheets.push(html),
     closeSheet() {}, status() {}, send: m => events.push(m), supportsCapability: key => key === 'usage' && supportsUsage,

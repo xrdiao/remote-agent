@@ -16,6 +16,7 @@
   };
   // Codex draws inside a same-origin iframe. Cursor and Devin use this page.
   const doc = document;
+
   const rendererFibers = (el, depth = Infinity) => {
     while (el && !Object.keys(el).some(k => k.startsWith('__reactFiber'))) el = el.parentElement;
     const key = el && Object.keys(el).find(k => k.startsWith('__reactFiber'));

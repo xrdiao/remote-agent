@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripCode } from './js-code-mask.mjs';
+import { driverBoundaryErrors } from './check-driver-boundary.mjs';
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
 const apps = ['codex', 'claude', 'opencode', 'cursor', 'devin', 'agy'];
@@ -335,6 +336,7 @@ export function collectArchMetrics(root = rootDir) {
     implementations[app][action] = [...gates, ...implementations[app][action].filter(site => !leaves.has(site))];
   }
   return { version: 1,
+    driverBoundaryViolations: driverBoundaryErrors(root, { validateManifests: false }),
     implementations: Object.fromEntries(apps.map(app => [app,
       Object.fromEntries(actions.map(action => [action, implementations[app][action].length]))])),
     driverInternalDuplicates: internalDuplicateMetrics(internalSites),

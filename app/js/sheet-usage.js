@@ -139,7 +139,7 @@ function fmtTok(n) {
 function buildPerfPanel(panel, info) {
   const row = (label, val) => '<div class="perf-row"><span class="perf-key">' + label + '</span><span class="perf-val">' + esc(val) + '</span></div>';
   const tokens = info.tokens;
-  const cacheRate = info.source === 'codex' && Number.isFinite(tokens?.input) && tokens.input > 0
+  const cacheRate = agentFlag(info.source, 'usage', 'showCacheRate') && Number.isFinite(tokens?.input) && tokens.input > 0
     && Number.isFinite(tokens.cacheRead) ? Math.round(tokens.cacheRead / tokens.input * 1000) / 10 : info.cacheRate;
   const token = value => value == null ? info.busy ? '待返回' : '—' : fmtTok(value);
   panel.innerHTML = row(info.label, info.speed) + (info.interval ? row('统计区间', fmtDuration(info.intervalMs)) : '')
@@ -154,7 +154,7 @@ function renderPerfChip(info) {
   if (!info) { _perfOpen = false; perfSample = null; chip.hidden = true; panel.hidden = true; return; }
   const key = JSON.stringify([contextMeterScope(), info.source, info.runId, info.usageId, info.model, info.unit]);
   const now = performance.now(), counter = info.counter ?? null;
-  const codexInterval = info.source === 'codex' && info.unit === 'tokens';
+  const codexInterval = agentFlag(info.source, 'usage', 'deriveTokenIntervals') && info.unit === 'tokens';
   if (perfSample?.key !== key) {
     _perfOpen = false;
     perfSample = { key, counter, baseline: counter, at: now, rate: null, intervalMs: null };
@@ -178,7 +178,7 @@ function renderPerfChip(info) {
       perfSample.baseline = perfSample.counter;
     }
   }
-  const interval = info.unit === 'tokens' && (info.source === 'codex' || info.rate == null);
+  const interval = info.unit === 'tokens' && (agentFlag(info.source, 'usage', 'deriveTokenIntervals') || info.rate == null);
   const rate = interval ? perfSample.rate : info.rate;
   const label = info.unit === 'characters' ? '实时字符速度' : codexInterval ? '更新区间平均速度' : interval ? '3 秒估算速度'
     : Object.hasOwn(info, 'usageId') ? '轮次平均' : '本次平均';

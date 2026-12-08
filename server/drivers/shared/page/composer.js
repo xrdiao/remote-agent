@@ -20,10 +20,10 @@
   const queueEditing = () => [...doc.querySelectorAll('[data-editing-queue-item-id]')].find(vis)?.dataset.editingQueueItemId || '';
   const queueText = (id, includeEditing = true) => {
     if (queueEditing() === id) return includeEditing ? composerDraft() : undefined;
-    return (queued(true)).find(item => item.id === id)?.t;
+    return (legacyQueueRows(true)).find(item => item.id === id)?.t;
   };
   const saveQueueEdit = id => {
-    const data = cursorSessionServices()?.data.getComposerDataIfLoaded(activeThread());
+    const data = editorSessionServices()?.data.getComposerDataIfLoaded(activeThread());
     const queue = cursorQueue(data);
     const item = queue?.getQueueItems().find(item => item.id === id);
     if (!item || queueEditing() !== id) return false;

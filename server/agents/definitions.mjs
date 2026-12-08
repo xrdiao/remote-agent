@@ -83,8 +83,9 @@ export const publicAgentCatalog = Object.freeze(Object.values(agentDefinitions).
   ...(ui.serviceEntry && { service: true }), ...(ui.onDemand && { onDemand: true }),
   ...(ui.composer && { composer: ui.composer }), ...(ui.queue && { queue: ui.queue }),
   ...(ui.chat && { chat: ui.chat }), ...(ui.menu && { menu: ui.menu }),
-  ...(ui.window && { window: ui.window }), ...(ui.uiContext && { context: ui.uiContext }),
-  ...(ui.brand && { brand: ui.brand }), capabilities: ui.capabilities,
+  ...(ui.usage && { usage: ui.usage }), ...(ui.window && { window: ui.window }), ...(ui.uiContext && { context: ui.uiContext }),
+  ...(ui.brand && { brand: ui.brand }), ...(ui.icons && { icons: ui.icons, assets: ui.assets, versionedIcons: ui.versionedIcons === true }),
+  ...(ui.translations && { translations: ui.translations }), capabilities: ui.capabilities,
 })));
 
 export function agentCatalogScript(selection) {

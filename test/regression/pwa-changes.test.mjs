@@ -1,3 +1,4 @@
+import { agentFlag } from './fixtures/pwa-driver-flags.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
@@ -11,7 +12,7 @@ test('the composer shows only a file icon and count, and opens session changes o
   const elements = { changeNotice: { hidden: true }, queueBar: { classList: { toggle() {} } }, pickDiff: {} };
   const sent = [];
   const context = vm.createContext({
-    $: id => elements[id], queuedMessages: () => ({ count: 0 }), currentApp: 'codex',
+    agentFlag, $: id => elements[id], queuedMessages: () => ({ count: 0 }), currentApp: 'codex',
     chatStale: false, lastChat: { changes: { add: 10, del: 2 } }, sheetKind: null, I18N: { lang: 'zh' },
     hiddenChangeNotices: new Set(), changeNoticeKey: () => 'thread', noteChatLayoutChange() {},
     esc: String, status() {}, send: message => sent.push(message), Event,

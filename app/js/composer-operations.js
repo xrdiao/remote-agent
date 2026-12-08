@@ -168,12 +168,12 @@ function receiveQueueDone(m) {
     status(m.ok ? '已安排空闲后发送' : m.error, m.ok);
   } else if (m.action === 'clear') {
     status(m.ok ? '已清空等待中的排队消息' : m.error, m.ok);
-  } else if (currentApp === 'cursor' && ['send', 'steer'].includes(m.action)) {
+  } else if (agentFlag(currentApp, 'queue', 'restoreDraftAfterSend') && ['send', 'steer'].includes(m.action)) {
     status(m.ok ? m.action === 'steer' ? '已发送' : '已立即发送这条排队消息' : m.error, m.ok);
-  } else if (currentApp === 'devin' && ['send', 'remove'].includes(m.action))
+  } else if (agentFlag(currentApp, 'queue', 'refreshAfterMutation') && ['send', 'remove'].includes(m.action))
     status(m.ok ? m.action === 'send' ? '已立即发送这条排队消息' : '已删除这条排队消息' : m.error, m.ok);
   if (!m.ok) return;
-  if (currentApp === 'codex' && m.action === 'edit') {
+  if (agentFlag(currentApp, 'queue', 'serverDraftAfterEdit') && m.action === 'edit') {
     const key = [currentComputer()?.id || '', currentApp, viewSel.split('|').pop() || ''].join('|');
     for (const row of sentInputCache.get(key) || []) if ((m.echoes || []).includes(row.requestId)) {
       row.text = m.text;

@@ -42,10 +42,10 @@ function showProjectWindows(m) {
   $('sheet').querySelector('[data-window-idle]').onchange = e => send({ t: 'projectWindowSet', change: { idleMinutes: Number(e.target.value) } });
 }
 const agyOrderingKey = (id, windowId = currentComputer()?.windowId) =>
-  'transport:' + JSON.stringify([currentComputer()?.id || currentComputer()?.key || '', windowId === 'desktop' ? 'agy:desktop' : 'agy:acp', id]);
-const agentOpenedKey = (thread, windowId) => currentApp === 'agy' ? agyOrderingKey(thread, windowId)
+  'transport:' + JSON.stringify([currentComputer()?.id || currentComputer()?.key || '', agentUi[currentApp]?.context?.orderingTransports?.[windowId] || agentUi[currentApp]?.context?.orderingTransports?.default, id]);
+const agentOpenedKey = (thread, windowId) => agentFlag(currentApp, 'context', 'cachePerTransportProject') ? agyOrderingKey(thread, windowId)
   : `${currentComputer()?.id || ''}|${currentAppName}|${thread}`;
-const agentUsageKey = (id, windowId) => currentApp === 'agy' ? agyOrderingKey(id, windowId)
+const agentUsageKey = (id, windowId) => agentFlag(currentApp, 'context', 'cachePerTransportProject') ? agyOrderingKey(id, windowId)
   : `${currentComputer()?.id || currentComputer()?.key || ''}|${currentApp || currentAppName}|${id}`;
 const agentFilterKey = () => `${currentComputer()?.id || currentComputer()?.key || ''}|${currentApp || currentAppName}`;
 const agentFilterLabels = { all: '全部', common: '常用' };
@@ -60,7 +60,7 @@ function setAgentFilter(value) {
 }
 function agentThreadKey(a, app = currentApp) {
   if (a.threadId) return a.threadId;
-  return RemoteAgentRules.parseSessionRef(app, a.id);
+  return RemoteAgentRules.parseSessionRef(agentUi[app]?.window, a.id);
 }
 function legacyAgentLibrary() {
   const entries = new Map();
@@ -70,7 +70,7 @@ function legacyAgentLibrary() {
     if (!prefix) continue;
     const [appName, ...parts] = key.slice(prefix.length).split('|');
     const app = appName.toLowerCase();
-    const id = RemoteAgentRules.parseSessionRef(app, parts.join('|'));
+    const id = RemoteAgentRules.parseSessionRef(agentUi[app]?.window, parts.join('|'));
     if (!executionAppIds.includes(app) || !id || /^(?:pick|new|win|window|project-new):/.test(id)) continue;
     const entry = entries.get(app + '|' + id) || { app, id };
     if (agentFavorites[key]) entry.favorite = true;
@@ -172,7 +172,7 @@ function rememberAgentOpen(m) {
   const target = /^(?:thread|win|new):([^:]+)(?::(.+))?$/.exec(pendingAgentOpen);
   const matched = pendingAgentOpen.startsWith('thread:')
     ? agentThreadKey({ id: pendingAgentOpen }, m.app) === m.threadId
-    : m.app === 'codex' ? target && m.windowId === target[1] && (!target[2] || m.threadId === target[2]) : pendingAgentOpen === m.threadId;
+    : agentFlag(m.app, 'window', 'compositeThreadKey') ? target && m.windowId === target[1] && (!target[2] || m.threadId === target[2]) : pendingAgentOpen === m.threadId;
   if (!m.closed && pendingAgentOpen && matched && m.threadId) {
     const now = Date.now(), openedKey = agentOpenedKey(m.threadId, m.windowId), usageKey = agentUsageKey(m.threadId, m.windowId);
     agentOpened[openedKey] = now;
@@ -281,7 +281,7 @@ function paintRail() {
     <button class="railRow${fusion ? ' cur' : ''}" data-rail="fusion" title="Fusion"><span class="railLogo" data-logo="fusion"></span><span class="lbl">Fusion</span></button>
     <div class="pSec">${I18N.tr('工作区')}</div>
     ${row('agents', '项目/会话', icFolder)}
-    ${supportsCapability('editor', ['cursor', 'devin', 'codex'].includes(currentApp)) ? row('editor', 'Editor', icEdit) : ''}
+    ${supportsCapability('editor', agentFlag(currentApp, 'window', 'desktopEditorFallback')) ? row('editor', 'Editor', icEdit) : ''}
     ${row('mode-chat', '对话', icChat, mode === 'chat')}
     ${row('mode-terminal', '终端', icTerm, mode === 'terminal')}
     <div class="pSec">${I18N.tr('工具')}</div>
@@ -321,9 +321,9 @@ $('rail')?.addEventListener('click', e => {
 // Devin: which of its two surfaces the desktop shows (chat.surface). Cursor never sets it.
 let currentSurface = null;
 function paintSurface() {
-  const devin = currentApp === 'devin';
-  document.body.classList.toggle('devin', devin);
-  $('pickEditor').hidden = !supportsCapability('editor', ['cursor', 'devin', 'codex'].includes(currentApp));
+  const bodyClasses = knownAgentCatalog.map(entry => entry.window?.bodyClass).filter(Boolean);
+  for (const name of bodyClasses) document.body.classList.toggle(name, name === agentUi[currentApp]?.window?.bodyClass);
+  $('pickEditor').hidden = !supportsCapability('editor', agentFlag(currentApp, 'window', 'desktopEditorFallback'));
   $('pickAgents').textContent = '项目/会话';
 }
 function startEditor() {
@@ -339,7 +339,7 @@ function showComputerActions(id, app = '') {
   if (!entry?.c) return;
   const metadata = linkForComputerKey(entry.c.key)?.metadata;
   const catalog = metadata?.get('agentCatalog')?.agents || [];
-  app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || 'cursor';
+  app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || publicAgentCatalog.find(entry => entry.window?.preferredDesktop)?.app;
   const attr = `data-computer-id="${esc(id)}"`;
   const services = metadata?.get('windows')?.list || [];
   const agentRank = key => {
@@ -410,7 +410,7 @@ function agentFilterSlider(filters) {
 function showAgentActions(id, title, actions = null, target = null, anchor) {
   agentActionTarget = target;
   const current = !target && (agentLists.get(agentListKey()) || []).find(a => a.id === id);
-  const codexThread = (target ? target.app === 'codex' : currentAppName === 'Codex') && String(id).startsWith('thread:');
+  const codexThread = agentFlag(target?.app || currentApp, 'window', 'compositeThreadKey') && String(id).startsWith('thread:');
   const favorite = target ? target.favorite : agentFavoriteState(id);
   const fusion = target?.fusion;
   const disabled = target?.off ? ' disabled' : '';
@@ -431,7 +431,7 @@ function showAgentActions(id, title, actions = null, target = null, anchor) {
     anchor ? { anchor, placement: 'popover' } : undefined);
   if (codexThread && !target?.off) {
     const requestId = ++agentActionRequest;
-    const copyTarget = target || { comp: currentComputer().id, win: 'codex', windowId: id.split(':')[1], threadId: agentThreadKey({ id }, 'codex') };
+    const copyTarget = target || { comp: currentComputer().id, win: currentApp, windowId: id.split(':')[1], threadId: agentThreadKey({ id }, currentApp) };
     const active = () => sheetKind === 'agent-actions' && agentActionTarget === target && agentActionRequest === requestId;
     ovSessionRequest(copyTarget, 'copyLink').then(value => {
       if (!active()) return;
@@ -612,16 +612,16 @@ function showAgentManager(refresh = false) {
   const known = rows.filter(a => a.installed === true), unknown = rows.filter(a => a.installed === null), missing = rows.filter(a => a.installed === false);
   const row = a => {
     const ready = agentReports.get(agentComputerKey())?.find(r => r.app === a.app)?.windows;
-    if (a.app === 'opencode') {
+    if (agentFlag(a.app, 'window', 'manualServerEndpoint')) {
       const note = connLaunchNote(a) || (ready || a.running ? '已连接' : a.reason || '未启动 · 点击启动后在后台运行');
-      return `<label class="opt agentManageRow"><span class="optLogo" data-logo="opencode"></span><span class="lbl">OpenCode<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="opencode" aria-label="OpenCode" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label>`;
+      return `<label class="opt agentManageRow"><span class="optLogo" data-logo="${esc(a.app)}"></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="${esc(a.app)}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label>`;
     }
     if (a.onDemand) {
       const note = ready ? '已连接' : agentAvailabilityNote(a) || (a.installed ? '按需运行，无需启动' : '未安装');
       return `<label class="opt agentManageRow"><span class="optLogo" data-logo="${esc(a.app)}"></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span></label>`;
     }
     const note = ready ? '已连接' : connLaunchNote(a) || agentAvailabilityNote(a) || (a.installed === null ? '安装状态待确认' : '');
-    return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="logo-${a.app}-dark.svg" alt=""><img class="on-light" src="logo-${a.app}-light.svg" alt=""></span><span class="lbl">${esc(a.name)}${note ? `<span class="sub">${esc(I18N.tr(note))}</span>` : ''}</span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
+    return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="${esc(agentBrand(a.app, 'dark'))}" alt=""><img class="on-light" src="${esc(agentBrand(a.app, 'light'))}" alt=""></span><span class="lbl">${esc(a.name)}${note ? `<span class="sub">${esc(I18N.tr(note))}</span>` : ''}</span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
   };
   openSheet('agent-manager', `<h3>Agent 管理</h3><p class="hint">${esc(currentComputer()?.name || I18N.tr('当前电脑'))} · ${I18N.tr('选择仅记录启动偏好，不会关闭正在运行的 Agent。')}</p>
     <div class="optRow"><button class="opt" data-act="agentRefresh">重新检测</button><button class="opt" data-act="agentBack">返回菜单</button></div>

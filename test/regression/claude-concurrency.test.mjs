@@ -147,12 +147,13 @@ test('the original PWA toolbar exposes Claude permission selection and keeps oth
   const visibility = source.match(/^\s*\$\('pickPerm'\)\.hidden = .*;$/m)?.[0];
   const click = source.match(/^\$\('pickPerm'\)\.onclick = .*;$/m)?.[0];
   assert(visibility && click);
-  const { agentDefinitions } = await load('server/agents/definitions.mjs');
+  const { agentDefinitions, publicAgentCatalog } = await load('server/agents/definitions.mjs');
   assert.equal(agentDefinitions.claude.ui.capabilities.usage, true);
   for (const currentApp of ['claude', 'opencode', 'codex', 'cursor', 'devin', 'agy']) {
     const button = {}, kinds = [];
     runInNewContext(visibility + '\n' + click, {
-      $: () => button, currentApp, chat: { permission: '原生默认', permissionMenu: currentApp === 'agy' }, requestMenu: kind => kinds.push(kind),
+      $: () => button, currentApp, agentFlag: (app, group, key) => publicAgentCatalog.find(entry => entry.app === app)?.[group]?.[key] === true,
+      chat: { permission: '原生默认', permissionMenu: currentApp === 'agy' }, requestMenu: kind => kinds.push(kind),
     });
     assert.equal(button.hidden, !['claude','agy'].includes(currentApp));
     if (!button.hidden) {

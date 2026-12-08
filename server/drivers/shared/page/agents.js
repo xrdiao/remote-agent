@@ -2,18 +2,18 @@
     const glass = [...doc.querySelectorAll('[data-glass-agent-id]')].filter(vis);
     // Cursor's composer provider keeps a stale 'focused' composer; the sidebar's data-active row is the selected one.
     const cursorSel = [...doc.querySelectorAll('[data-sidebar-item-key^="row:"]')].find(r => r.querySelector('[data-active="true"]'))?.getAttribute('data-sidebar-item-key').slice(4);
-    return (devinSurface() ? devinSession()?.key : '') || (glass.length === 1 ? glass[0].getAttribute('data-glass-agent-id') : '') || cursorSel || window.__SSG_COMPOSER_PROVIDER__?.getStates?.().find(c => c.state === 'focused')?.id || agentList().find(a => a.current)?.id || '';
+    return (tabbedSurface() ? devinSession()?.key : '') || (glass.length === 1 ? glass[0].getAttribute('data-glass-agent-id') : '') || cursorSel || window.__SSG_COMPOSER_PROVIDER__?.getStates?.().find(c => c.state === 'focused')?.id || agentList().find(a => a.current)?.id || '';
   };
   const panelRect = () => {
     // findPanel's fallback can climb to Devin's whole virtualized log (taller than
     // the screen); the wheel must land inside the visible scroll container instead.
-    const p = devinLog() ? devinScroller() : findPanel();
+    const p = tabbedTranscript() ? devinScroller() : findPanel();
     if (!p) return null;
     const r = p.getBoundingClientRect();
     return [r.x, r.y, r.width, r.height].map(Math.round);
   };
   const historyScroller = () => {
-    if (devinLog()) return devinScroller();
+    if (tabbedTranscript()) return devinScroller();
     const panel = findPanel();
     return panel?.querySelector('.virtualized-composer-messages-scroll-container') || panel;
   };
@@ -48,12 +48,12 @@
     }
     const terms = [...new Set([...document.querySelectorAll('.xterm-wrapper, .terminal-wrapper')].map(el => el.xterm).filter(Boolean))];
     const terminalBusy = terms.some(term => {
-      if (devinSurface() && term.options.disableStdin) return false;
+      if (tabbedSurface() && term.options.disableStdin) return false;
       const detector = (term._addonManager?._addons || []).map(a => a.instance || a).find(a => a.capabilities)?.capabilities.get(2);
       return !detector || !!detector.currentCommand?.commandExecutedMarker;
     });
     let states = agentStates();
-    const nativeSessions = devinSurface() ? devinSessions() : null;
+    const nativeSessions = tabbedSurface() ? devinSessions() : null;
     if (nativeSessions) {
       const root = window.vscode?.context?.configuration?.()?.workspace?.uri?.path;
       const open = new Set(devinTabs().map(t => t.id));
@@ -94,7 +94,7 @@
     const total = values => values.some(v => v != null) ? values.reduce((sum, v) => sum + (v || 0), 0) : null;
     const pack = (count, add, del) => count || add != null || del != null ? { count, add, del } : null;
 
-    if (devinLog()) {
+    if (tabbedTranscript()) {
       const rows = changedFiles();
       if (rows.length) return pack(rows.length, total(rows.map(r => num(r.add))), total(rows.map(r => num(r.del))));
       const m = /\+\s?(\d+)\s*[-\u2212]\s?(\d+)/.exec(stripBidi(devinBarLeft()?.parentElement?.innerText || ''));
@@ -117,7 +117,7 @@
     }
     const busy = isBusy();
     const items = topItems(panel);
-    const devin = !!devinLog();
+    const devin = !!tabbedTranscript();
     let actions;
     {
       for (const el of items.slice(-3)) {
@@ -163,7 +163,7 @@
 
   // Cursor Agents window: the left sidebar lists conversations as row:<agent id>.
   const agentList = () => {
-    const composers = cursorSessionServices()?.data.allComposersData.allComposers || [];
+    const composers = editorSessionServices()?.data.allComposersData.allComposers || [];
     const names = new Map(composers.map(c => [c.composerId, c.name]));
     const available = new Set(composers.filter(c => !c.isArchived).map(c => c.composerId));
     const lastUsed = new Map(composers.map(c => [c.composerId, c.lastUpdatedAt || c.createdAt || 0]));
@@ -199,7 +199,7 @@
       ...loaded.map(c => [c.id, { id: c.id, title: c.title || '新会话', current: c.state === 'focused', running: cursorSessionRunning(c.id), workspace: '', host: '', group: '' }]),
       ...tabs.map(t => [t.dataset.resourceName, { id: t.dataset.resourceName, title: t.querySelector('.label-name')?.textContent || '新会话', current: focused ? t.dataset.resourceName === focused : t.classList.contains('active'), running: cursorSessionRunning(t.dataset.resourceName), workspace: '', host: '', group: '' }]),
     ]).values()].filter(row => available.has(row.id)).map(row => ({ ...row, lastUsed: lastUsed.get(row.id) || 0, title: names.get(row.id) || row.title, titleNative: names.has(row.id), titleAt: Date.now() }));
-    if (devinSurface() === 'editor') {
+    if (tabbedSurface() === 'editor') {
       const selected = devinTabs().find(tab => tab.active)?.id;
       return (devinSessions() || []).filter(session => !session._meta?.['cognition.ai/isArchived'])
         .map(session => ({ ...devinCatalogRow(session), current: session.sessionId === selected, lastUsed: Date.parse(session.updatedAt || '') || 0 }));
@@ -247,9 +247,9 @@
     return [...lis, ...welcome.filter(a => !seen.has(a.id))];
   };
   const agentStartupState = (app, inputReady = false) => {
-    if (app === 'cursor' && !cursorSessionServices()) return null;
+    if (rendererUses(app, 'editor-service') && !editorSessionServices()) return null;
 
-    const rows = agentList(), surface = app === 'devin' ? devinSurface() : null;
+    const rows = agentList(), surface = rendererUses(app, 'tabbed-session') ? tabbedSurface() : null;
     if (inputReady && activeThread() && (!hasComposer() || !modelButton())) return null;
     if (!rows.length && !hasComposer() && !control('newChat') && !(surface === 'editor' && sessionSearchTarget())) return null;
     return { rows, surface, thread: activeThread(), items: (extract() || {}).items?.length || 0 };
@@ -300,7 +300,7 @@
   const agentRun = (app, thread, scopes, manager) => {
     if (!thread) return null;
 
-    if (app === 'devin') {
+    if (rendererUses(app, 'tabbed-session')) {
       const session = devinSessionRecord(thread);
       const [requestId, request] = Object.entries(devinAgentRequests(thread)).findLast(([, row]) => row.method === 'session/prompt' && row.params?.sessionId === thread) || [];
       if (!request) return null;
@@ -312,7 +312,7 @@
       return { id: legacy || remoteContext ? requestId : request.id, status, startedAt: Number(request.startedAt || request.createdAt) || 0,
         completedAt: status === 'completed' ? Number(request.completedAt) || 0 : 0 };
     }
-    const data = cursorSessionServices()?.data.getComposerDataIfLoaded(thread);
+    const data = editorSessionServices()?.data.getComposerDataIfLoaded(thread);
     if (data?.composerId !== thread) return null;
     const headers = data.fullConversationHeadersOnly || [], human = headers.findLastIndex(row => row.type === 1);
     if (human < 0) return null;
@@ -325,7 +325,7 @@
   };
   const nativeWaiting = (app, thread, manager = null) => {
 
-    if (app === 'cursor') {
+    if (rendererUses(app, 'editor-service')) {
       const { data, capability, decisions, terminal } = cursorPendingTool(thread);
       if (!data) return null;
       const uri = data.workspaceIdentifier?.uri;
@@ -357,14 +357,14 @@
   };
   const agentStates = (app = '') => {
     const state = agentState();
-    app ||= devinSurface() ? 'devin' : 'cursor';
+    app ||= appForRenderer(tabbedSurface() ? 'tabbed-session' : 'editor-service');
     const scopes = [];
     const managers = new Map();
-    const cursorThread = app === 'cursor' ? activeThread() : '';
+    const cursorThread = rendererUses(app, 'editor-service') ? activeThread() : '';
     const cursorIdle = cursorEmptyIdle(cursorThread);
     const withRun = row => {
       const host = row.host || 'local';
-      const session = app === 'devin' ? devinSessionRecord(row.thread) : null;
+      const session = rendererUses(app, 'tabbed-session') ? devinSessionRecord(row.thread) : null;
 
       const manager = managers.get(host);
       const run = agentRun(app, row.thread, scopes, manager);
@@ -389,11 +389,11 @@
         ...(run.status !== 'unknown' ? { runId: app + ':' + run.id, runAt: run.startedAt } : {}) } : {}) };
     };
     let generation = null;
-    try { generation = state && typeof cursorBubbleTimes === 'function' ? cursorBubbleTimes()?.generation : null; } catch {}
+    try { generation = state && typeof cursorBubbleTimes === 'function' ? editorBubbleTimes()?.generation : null; } catch {}
     const current = generation ? { ...state, generation } : state;
 
     const agents = agentList();
-    const rows = agents.length ? agents.map(a => withRun(a.current && current && (app !== 'cursor' || current.thread === a.id)
+    const rows = agents.length ? agents.map(a => withRun(a.current && current && (!rendererUses(app, 'editor-service') || current.thread === a.id)
       ? { ...current, host: a.host || '', lastUsed: a.lastUsed || 0 } : {
         thread: a.id, agentId: a.id, host: a.host || '', title: a.title, busy: a.running, waiting: null, last: a.last || '', lastUsed: a.lastUsed || 0,
       })) : current ? [withRun(current)] : [];
@@ -405,9 +405,9 @@
   // Older editor layouts use .terminal-tab. The xterm canvas itself is only used for the crop rectangle.
 
   const watchDesktopChat = changed => {
-    if (remoteContext?.app === 'devin' || !remoteContext && devinSurface())
+    if (rendererUses(remoteContext?.app, 'tabbed-session') || !remoteContext && tabbedSurface())
       return devinWatch(changed, remoteContext?.threadId);
-    const composers = cursorSessionServices()?.data?.loadedComposers;
+    const composers = editorSessionServices()?.data?.loadedComposers;
     if (!composers) return null;
     let thread, subscription;
     const refresh = () => {

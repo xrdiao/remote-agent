@@ -46,10 +46,10 @@ export async function retryNativeWindowRead(select, read) {
 }
 
 export const call = (cdp, expression, context) => {
-  if (context?.app !== 'codex') return cdp.evaluate(helpersCall(expression, context), { timeout: timing('desktop_context_read') });
+  if (!agentDefinitions[context?.app]?.task?.backgroundDesktop) return cdp.evaluate(helpersCall(expression, context), { timeout: timing('desktop_context_read') });
   const attached = nativeWindow(cdp), source = nativeWindowAt(cdp.wsUrl);
   if (!source || attached && attached !== source || !attached && source.cdp !== cdp
-      || source.cdp.wsUrl !== cdp.wsUrl || (source.app || source.win?.app) !== 'codex')
+      || source.cdp.wsUrl !== cdp.wsUrl || (source.app || source.win?.app) !== context.app)
     fail('codex_exact_native_window_unavailable');
   return source.composerCall(expression, context);
 };
@@ -71,7 +71,7 @@ export function assertNativeProject(context, project, threadId) {
 
 export async function readNativeContext(cdp, app, threadId) {
   const expression = `nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(threadId)}, 'context')`;
-  if (!IS_WIN || app !== 'devin') return call(cdp, expression);
+  if (!IS_WIN || !(agentDefinitions[app]?.task?.rendererProfile === 'tabbed-session')) return call(cdp, expression);
 
   // Cdp.evaluate can join a helper installation started with a longer deadline.
   const deadline = AbortSignal.timeout(timing('desktop_context_budget')), parent = cdpRead.getStore();
@@ -88,7 +88,7 @@ export async function readNativeContext(cdp, app, threadId) {
     if (firstLine === 'Error: Devin 原生目录尚未提供这个会话的项目路径') fail('native_project_context_unavailable');
     throw error;
   }
-  if (context?.app === 'devin' && context.threadId === threadId && !context.host
+  if ((agentDefinitions[context?.app]?.task?.rendererProfile === 'tabbed-session') && context.threadId === threadId && !context.host
       && (typeof context.cwd !== 'string' || !context.cwd.trim())) fail('native_project_context_unavailable');
   return context;
 }

@@ -177,7 +177,8 @@ const idbKeys = () => scReq('readonly', s => s.getAllKeys());
 // clear); in a browser they stay in IndexedDB. Keys are 'h:<key>' (rows) and 'm:<key>' (size, count, time).
 const nativeHist = () => (window.AgentRemoteApp && window.AgentRemoteApp.histGet) ? window.AgentRemoteApp : null;
 // Cache keys are '<computer>|<app>|<window>|<session id>'; the readable session name is kept beside them.
-const SC_APPS = { devin: 'Devin', cursor: 'Cursor', codex: 'Codex' };
+const SC_APPS = Object.fromEntries(knownAgentCatalog.filter(entry => Number.isInteger(entry.chat?.branchHistoryOrder))
+  .sort((a, b) => a.chat.branchHistoryOrder - b.chat.branchHistoryOrder).map(entry => [entry.app, entry.name]));
 const scTitles = parseJson(store.get('scTitles')) || {};
 function scSetTitle(key, title) {
   title = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -250,7 +251,7 @@ function scKeep(prev, it) {
     if (body(prev.t).length > body(it.t).length) { const m = { ...it, t: prev.t }; delete m.more; return m; }
   }
   if (it.k === 'tasks' && prev.k === 'tasks' && prev.items && !it.items && prev.done === it.done && prev.total === it.total) return { ...it, items: prev.items };
-  if (currentApp === 'codex' && prev.k === it.k && prev.src === it.src && (it.k === 'assistant' || it.k === 'tool')
+  if (agentFlag(currentApp, 'chat', 'mergeStreamSnapshots') && prev.k === it.k && prev.src === it.src && (it.k === 'assistant' || it.k === 'tool')
     && prev.images?.length && !it.images?.length) return { ...it, images: prev.images, imageRefs: prev.imageRefs, imagePaths: prev.imagePaths };
   return it;
 }
@@ -698,7 +699,7 @@ function pruneEchoes(chat) {
     if (p.messageId && humans.some(it => it.i === p.messageId)) return false;
     p.represented = false;
     if (p.kind === 'queue' || p.queueId) {
-      const index = p.confirmed ? queued.findIndex((q, n) => !claimedQueue.has(n) && (p.queueId && currentApp !== 'devin' ? q.id === p.queueId : echoTextMatches(q, p.text))) : -1;
+      const index = p.confirmed ? queued.findIndex((q, n) => !claimedQueue.has(n) && (p.queueId && !agentFlag(currentApp, 'queue', 'matchEchoByText') ? q.id === p.queueId : echoTextMatches(q, p.text))) : -1;
       if (index >= 0) {
         claimedQueue.add(index);
         p.queueId = queued[index].id;
@@ -738,7 +739,7 @@ function visibleChatItems(items, busy, retained = new Set(), filter = 'all') {
   return items.filter((it, n) => {
     if (it.k === 'tool' && (it.childId || it.children?.length || it.agents?.length || it.images?.length)) return true;
     if (it.k === 'tool' && (retained.has(String(it.i)) || filter !== 'all' && transcriptMatchesFilter(it, filter))) return true;
-    if (it.k === 'tool' && it.kind === 'edit' && (it.src === 'codex' || it.src === 'devin')) return true;
+    if (it.k === 'tool' && it.kind === 'edit' && agentFlag(it.src, 'chat', 'showNativeEditCard')) return true;
     if (!executionRecord(it)) return !(it.k === 'tool' && it.done);
     const attention = it.keep || it.b?.some(b => /^(?:run(?! in background)|allow|approve|reject|deny|retry|confirm|continue|accept)\b|^(?:运行|允许|批准|拒绝|重试|确认|继续|接受)/i.test(b))
       || /(?:^|\n)\s*(?:error\b|failed\b|permission denied\b|(?:(?:process|command) )?exit(?:ed)?(?: with)? code[: ]+[1-9]\d*|错误|失败|拒绝)/i.test([it.t, it.output].filter(Boolean).join('\n'));
@@ -788,17 +789,17 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   if (chat && previous?.thread === chat.thread && (historyExpanded || paged) && !chat.windowed) {
     const updates = new Map(chat.items.map(it => [it.i, it]));
     const bodies = previous.items.flatMap(item => {
-      if (updates.has(item.i)) return [currentApp === 'codex' ? scKeep(item, updates.get(item.i)) : updates.get(item.i)];
+      if (updates.has(item.i)) return [agentFlag(currentApp, 'chat', 'mergeStreamSnapshots') ? scKeep(item, updates.get(item.i)) : updates.get(item.i)];
       if (paged && item.syntheticCapacity && chat.capacityPresent === false) return [];
       if (paged && item.capacity) { const { b, actions, btnItem, ...body } = item; return [body]; }
       if (paged && !chat.busy && item.k === 'thinking' && item.live) return [{ ...item, live: false }];
       return [item];
     });
     const rows = historyRequest ? [...chat.items, ...bodies] : [...bodies, ...chat.items];
-    let merged = currentApp === 'codex'
+    let merged = agentFlag(currentApp, 'chat', 'mergeStreamSnapshots')
       ? codexRows(historyRequest ? chat.items : bodies, historyRequest ? bodies : chat.items)
       : [...new Map(rows.map(it => [it.i, updates.get(it.i) || it])).values()];
-    if (currentApp !== 'codex' && merged.every(it => Number.isFinite(it.order))) merged.sort((a, b) => a.order - b.order);
+    if (!agentFlag(currentApp, 'chat', 'mergeStreamSnapshots') && merged.every(it => Number.isFinite(it.order))) merged.sort((a, b) => a.order - b.order);
     if (paged && !historyExpanded) {
       const keep = new Set(chatTail(merged, 400).map(item => String(item.i)));
       if (!followingChat()) for (const el of itemsEl.children) keep.add(el.dataset.i);
@@ -832,7 +833,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('pickMode').hidden = agentFlag(currentApp, 'menu', 'hideMode') || !chat?.mode;
   // A native Codex thread can be ready before its first model is selected.
   // The picker must remain available so the user can choose that model.
-  $('pickModel').hidden = !supportsCapability('model') || (currentApp === 'codex' && chatStale);
+  $('pickModel').hidden = !supportsCapability('model') || (agentFlag(currentApp, 'chat', 'blockStaleMenus') && chatStale);
   if (chat?.mode) { $('pickMode').textContent = chat.mode === 'Bypass Permissions' ? '⚠绕过' : chat.mode; $('pickMode').title = chat.mode; }
   $('pickMode').classList.toggle('bypass', chat?.mode === 'Bypass Permissions');
   const mdl = chat?.model || '模型';
@@ -841,9 +842,9 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('pickModelLabel').textContent = mdl + effSuffix;
   $('pickModel').title = chat?.fusion ? `${chat.fusion.lead} · ${chat.fusion.effort} · ${chat.fusion.sidekick}${chat.fusion.fast ? ' · Fast' : ''}` : (chat?.model || '更换模型');
   const permName = PERM_LABEL[chat?.permission]?.[0];
-  $('pickPerm').hidden = !(chat?.permissionMenu || currentApp === 'claude') || !chat?.permission;
+  $('pickPerm').hidden = !(chat?.permissionMenu || agentFlag(currentApp, 'menu', 'standalonePermission')) || !chat?.permission;
   if (chat?.permission) { $('pickPerm').textContent = ({ 'Ask for approval': '询问', 'Approve for me': '替我审核', 'Full access': '完全批准' }[chat.permission] || permName || chat.permission); $('pickPerm').title = permName || chat.permission; }
-  const codexBar = currentApp === 'codex' ? chat?.codex : null;
+  const codexBar = agentFlag(currentApp, 'chat', 'nativeToolbar') ? chat?.codex : null;
   $('add').hidden = false;
   $('pickPlan').hidden = true;
   if (codexBar) $('pickPlan').textContent = codexBar.plan ? 'Plan：开' : 'Plan：关';
@@ -1028,7 +1029,7 @@ function sendQuestion(message) {
     return status('当前会话尚未就绪', false);
   const request = qnState?.requests?.find(row => row.id === message.id);
   if (!request && !qnState?.list?.length) return;
-  if (message.t === 'question' && currentApp === 'cursor') {
+  if (message.t === 'question' && agentFlag(currentApp, 'chat', 'nativeQuestionReceipt')) {
     if (!qnState.id) return status('原生问题已更新，请重新查看', false);
     const question = qnState.list[message.qi];
     const option = question?.options[message.oi];
@@ -1110,12 +1111,12 @@ function chatQuestionState(chat, stale, app) {
   const questions = chat.questions;
   const ownsQuestions = !questions?.src || questions.src === app;
   const visible = questions?.codex
-    ? (questions.src || 'codex') === app && questions.requests?.length
-    : ownsQuestions && questions?.list?.length && (!chat.readonly || app === 'cursor' && questions.id);
+    ? (questions.src ? questions.src === app : agentFlag(app, 'chat', 'statementSourceFallback')) && questions.requests?.length
+    : ownsQuestions && questions?.list?.length && (!chat.readonly || agentFlag(app, 'chat', 'readOnlyQuestions') && questions.id);
   const formIds = questions?.src === app ? questions.ids : null;
   const nativeItems = (chat.items || []).filter(item =>
     chat.waiting && item.k === 'opencodeQuestion' && item.requestID && (item.fields || item.questions?.length)
-      && (Array.isArray(formIds) ? formIds.includes(item.requestID) : app === 'opencode' && ownsQuestions)
+      && (Array.isArray(formIds) ? formIds.includes(item.requestID) : agentFlag(app, 'chat', 'structuredQuestionFallback') && ownsQuestions)
     || (chat.waiting || item.approvalId) && item.src === app && nativePermissionKey(item));
   return visible || nativeItems.length ? { ...(visible && questions), nativeItems } : null;
 }
@@ -1143,7 +1144,7 @@ function renderQuestions(qs) {
   const requests = qs?.requests || [];
   if (questionCompose && !requests.some(r => questionCompose.key === nativeCardKey(scope, 'request:' + r.id) && questionComposerField(r)))
     setQuestionCompose(null);
-  bar.classList.toggle('codex', !!qs?.codex);
+  bar.classList.toggle('multi-request-form', !!qs?.codex);
   const sig = JSON.stringify(qs);
   if (!viewChanged && sig === qnSig && (!qs || bar.classList.contains('show') && bar.querySelector('.qnCard'))) return;
   qnSig = sig;
@@ -1255,11 +1256,11 @@ function toggleChangeNotice() {
   renderQueue(lastChat?.busy, lastChat?.queued || [], lastChat?.subagents || [], lastChat?.readonly, lastChat?.changed, lastChat?.queuedCount);
 }
 function queuedMessages(queued = chatStale ? [] : lastChat?.queued || [], qCount = chatStale ? 0 : lastChat?.queuedCount) {
-  const devin = currentApp === 'devin';
+  const devin = agentFlag(currentApp, 'queue', 'scopedDetails');
   const pending = pendingEchoes.filter(p => p.kind === 'queue' && echoInSelection(p) && !p.represented);
   const nativeCount = Math.max(queued.length, devin ? qCount || 0 : 0);
   const count = queued.length ? nativeCount + pending.length : Math.max(nativeCount, pending.length);
-  const raQueue = lastChat?.raQueue || currentApp === 'claude';
+  const raQueue = lastChat?.raQueue || agentFlag(currentApp, 'queue', 'localQueueFallback');
   const capabilities = lastChat?.queueCapabilities || {
     clear: false, send: raQueue ? 'onIdle' : 'interrupt', steer: true, ...agentUi[currentApp]?.queue,
     edit: supportsCapability('queueEdit') ? agentUi[currentApp]?.queue?.edit ?? 'inPlace' : false,
@@ -1292,7 +1293,7 @@ function showQueuedMessages() {
 }
 function renderQueue(busy, queued, subs = [], readonly = false, changed = 0, qCount = 0) {
   const bar = $('queueBar'), queue = queuedMessages(queued, qCount);
-  const append = currentApp === 'claude' && !chatStale && lastChat?.appendNotices?.at(-1);
+  const append = agentFlag(currentApp, 'chat', 'appendNotices') && !chatStale && lastChat?.appendNotices?.at(-1);
   let html = '';
   if (readonly && !chatStale && lastChat?.subagent) html += `<div class="run sub"><span>正在查看子 Agent 的对话（只读）</span>${ibtn('back', '返回主对话', 'data-main')}</div>`;
   if (subs.length && !readonly) {
@@ -1410,17 +1411,17 @@ $('queueBar').onclick = async e => {
     if (sendQueueAction(b.dataset.q, 'send', undefined, crypto.randomUUID())) status('等待空闲后发送…');
     return;
   }
-  const devinQueueNow = currentApp === 'devin' && devinActionState('queueNow');
+  const devinQueueNow = agentFlag(currentApp, 'queue', 'confirmActiveTurn') && devinActionState('queueNow');
   if (b.dataset.a === 'send' && devinQueueNow && !devinQueueNow.available)
     return status(devinQueueNow.reason || '当前原生队列未提供立即发送', false);
-  if (b.dataset.a === 'send' && !await ask(currentApp === 'devin'
+  if (b.dataset.a === 'send' && !await ask(agentFlag(currentApp, 'queue', 'confirmActiveTurn')
     ? '立即从原生队列发送这条消息？' : '立即发送这条消息？\nAgent 当前这一轮会被打断。', '立即发送', true)) return;
   if (b.dataset.a === 'remove' && !await ask('删除这条排队消息？', '删除', true)) return;
-  if (b.dataset.a === 'steer' || b.dataset.a === 'send' && currentApp === 'cursor') {
+  if (b.dataset.a === 'steer' || b.dataset.a === 'send' && agentFlag(currentApp, 'queue', 'steerOnSend')) {
     if (sendQueueAction(b.dataset.q, b.dataset.a, undefined, crypto.randomUUID(), b.dataset.run)) status('正在发送…');
     return;
   }
-  if (currentApp === 'devin' && ['send', 'remove'].includes(b.dataset.a)) {
+  if (agentFlag(currentApp, 'queue', 'refreshAfterMutation') && ['send', 'remove'].includes(b.dataset.a)) {
     if (sendQueueAction(b.dataset.q, b.dataset.a, undefined, crypto.randomUUID()))
       status(b.dataset.a === 'send' ? '正在发送…' : '正在删除队列消息…');
     return;
@@ -1482,7 +1483,7 @@ function turnNavGesture() {
 }
 function conversationTurns() {
   const rows = [...(SC.key ? SC.items.values() : lastChat?.items || [])].filter(it => it.k === 'human');
-  return currentApp === 'codex' ? rows : rows.sort((a, b) => (a.order ?? acpNum(a.i)) - (b.order ?? acpNum(b.i)));
+  return agentFlag(currentApp, 'chat', 'keepNativeOrder') ? rows : rows.sort((a, b) => (a.order ?? acpNum(a.i)) - (b.order ?? acpNum(b.i)));
 }
 const turnHighlightTimers = new WeakMap();
 function jumpToTurn(id) {
@@ -1826,7 +1827,7 @@ list.addEventListener('scroll', () => {
     return;
   }
   if (!restoringChatScroll && turnNavUser) showTurnNav();
-  if (!restoringChatScroll && (chatUserScroll || bottomScrollIntent || (currentApp === 'devin' && isFollowingBottom()))
+  if (!restoringChatScroll && (chatUserScroll || bottomScrollIntent || (agentFlag(currentApp, 'chat', 'maintainBottomFollow') && isFollowingBottom()))
       && scrollMode !== 'programmatic' && !atBottom() && chatScrollTop() < lastScrollTop) {
     setScrollMode('freeScroll');
     bottomScrollIntent = null;
@@ -2087,11 +2088,11 @@ document.addEventListener('click', async e => {
   if (f) return openFile(f.dataset.file);
   if (!b) return;
   if (b.closest('#qnBar [data-native-card]')) return submitPermission(b);
-  if (currentApp === 'codex' && b.dataset.actionLabel === 'Copy message') {
+  if (agentFlag(currentApp, 'chat', 'nativeFileChangePanel') && b.dataset.actionLabel === 'Copy message') {
     await copyText(b.closest('.msg').copyText, b, false);
     return;
   }
-  if (currentApp === 'codex' && /^(View changes|View changed files|View file changes)$/i.test(b.dataset.actionLabel || '')) {
+  if (agentFlag(currentApp, 'chat', 'nativeFileChangePanel') && /^(View changes|View changed files|View file changes)$/i.test(b.dataset.actionLabel || '')) {
     status('读取改动的文件…');
     send(b.dataset.actionId === 'view-changes' ? { t: 'changes', turnId: b.dataset.item, sel: viewSel } : { t: 'changes' });
     return;
@@ -2191,7 +2192,7 @@ const CODEX_GOAL_STATUS = { active: '进行中', paused: '已暂停', blocked: '
 
 function requestCodexGoal(action, objective = '') {
   const panel = codexGoalPanel;
-  if (!panel || panel.sel !== viewSel || currentApp !== 'codex') return;
+  if (!panel || panel.sel !== viewSel || !agentFlag(currentApp, 'chat', 'nativeFileChangePanel')) return;
   panel.requestId = ++codexGoalRequest;
   for (const button of $('sheet').querySelectorAll('[data-goal-action]')) button.disabled = true;
   const feedback = $('codexGoalFeedback');
@@ -2237,7 +2238,7 @@ function openComposerAdd(input = text) {
   const c = (input === text ? lastChat : chatBySel.get(chatCacheKey(viewSel)))?.codex;
   if (!c) {
     const controls = ['newChat', 'pickMode', 'pickDir'].filter(id => !$(id).hidden);
-    const editorRow = currentApp === 'devin'
+    const editorRow = agentFlag(currentApp, 'chat', 'locateRevertEditor')
       ? `<div class="pSec">电脑端 Devin 界面</div><button class="opt ${currentSurface === 'agent' ? 'cur' : ''}" data-native-surface="agent">Agent 界面</button><button class="opt ${currentSurface === 'editor' ? 'cur' : ''}" data-native-surface="editor">Editor 界面</button>${currentSurface === 'editor' ? '<button class="opt" data-editor-chat>打开聊天面板</button>' : ''}` : '';
     openSheet('add', '<h3>' + esc(currentAppName) + '</h3>' + editorRow + controls.map(id => `<button class="opt" data-control="${id}">${esc($(id).textContent)}</button>`).join(''));
     $('sheet').querySelectorAll('[data-control]').forEach(b => b.onclick = () => { closeSheet(); $(b.dataset.control).click(); });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { workspaces } from '../../lib/files.mjs';
 import { IS_WIN, findBin, localFilePath, pathKey, validLocalName, projectPathAllowed, projectDrives, projectParent, nativeLauncher, launchCommand } from '../../lib/platform.mjs';
-import { CDP_URL, EDITORS } from '../config.mjs';
+import { defaultEditorUrl, EDITORS } from '../config.mjs';
 
 export function safeHomePath(input) {
   const home = localFilePath(fs.realpathSync(os.homedir()));
@@ -65,7 +65,7 @@ export function createProjectFolder(parent, name) {
 
 export async function openFolder(folder, app, newWindow = false, withDebugPort = false) {
   const { real } = safeHomePath(folder);
-  const port = new URL(EDITORS.find(editor => editor.app === app)?.url || CDP_URL).port;
+  const port = new URL(EDITORS.find(editor => editor.app === app)?.url || defaultEditorUrl()).port;
   const bin = findBin(app, port);
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;

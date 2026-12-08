@@ -1,3 +1,4 @@
+import { agentFlag } from './fixtures/pwa-driver-flags.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
@@ -8,6 +9,7 @@ function fixture() {
   const renders = [], warnings = [];
   let computer = { key: 'direct:A', id: 'A' };
   const context = vm.createContext({
+    agentFlag,
     currentComputer: () => computer, currentApp: 'devin', APP_VERSION: 'v599', connGen: 1, ws: {},
     viewSel: 'devin|backend|same-id', selectedConversation: { serial: 1 },
     sheetEpoch: 1, sheetKind: 'menu', menuSheetKind: 'model',

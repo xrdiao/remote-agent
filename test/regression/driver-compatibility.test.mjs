@@ -1,3 +1,4 @@
+import { rendererPrelude } from '../../server/page/build.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -13,7 +14,7 @@ import { createNativeTaskRoutes } from '../../server/core/native-apps.mjs';
 const load = name => readFile(new URL('../../server/drivers/' + name, import.meta.url), 'utf8');
 const fragments = await Promise.all(['cursor/page/compatibility.js', 'devin/page/compatibility.js',
   'shared/page/compatibility.js'].map(load));
-const readPage = (app, overrides) => vm.runInNewContext(fragments.join('\n') + '\nagentCompatibility(' + JSON.stringify(app) + ')', {
+const readPage = (app, overrides) => vm.runInNewContext(rendererPrelude + '\n' + fragments.join('\n') + '\nagentCompatibility(' + JSON.stringify(app) + ')', {
   window: { vscode: { context: { configuration: () => ({ product: { version: '1.2.3', cursorVersion: '3.4.5' } }) } } },
   doc: { querySelectorAll: () => [] },
   vis: () => true, inItem: () => false, activeThread: () => 'fixture', ITEM_SEL: '',

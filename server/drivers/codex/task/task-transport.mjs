@@ -1,3 +1,4 @@
+import { codexRouteReadback } from './environment.mjs';
 import { agentDefinitions, taskCatalogAgentIds as NAMES } from '../../../agents/definitions.mjs';
 import { executeAgentControl, assertSendMode, readAgentSetting, setAgentSetting } from '../../../agent/control.mjs';
 import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason, routingEffort } from '../../../core/driver.mjs';
@@ -12,7 +13,7 @@ export { normalizeLegacyProgress } from './task-progress-wire.mjs';
 import { canInspectInterruptedRouting, codexLegacySubmitBoundary } from './task-ledger.mjs';
 
 const { resolveDeps, deviceIdOf, requireScope, selectArgs, selectSession, withNativeControl,
-  manageNativeSession, sameProject, fail, codexRouteReadback } = transport;
+  manageNativeSession, sameProject, fail } = transport;
 const CODEX_BACKEND = 'backend', CODEX_CREATION_TRANSPORT = 'codex:app-server';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;

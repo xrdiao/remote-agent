@@ -2,8 +2,8 @@
   const nativeValue = value => doc.defaultView.JSON.parse(JSON.stringify(value));
   const nativeSessionContext = async (app, id) => {
 
-    if (app === 'cursor') {
-      const services = cursorSessionServices();
+    if (rendererUses(app, 'editor-service')) {
+      const services = editorSessionServices();
       if (!services) throw new Error('Cursor 原生会话管理器尚未就绪');
       const handle = await services.data.getComposerHandleById(id);
       if (!handle) throw new Error('Cursor 原生目录中没有这个会话');
@@ -38,8 +38,8 @@
     return { app, threadId: id, provider: session.providerId, host: '', cwd: localFilePath(session.cwd || ''), roots: session.cwd ? [{ root: localFilePath(session.cwd), host: '' }] : [] };
   };
   const nativeSessionCatalog = async (app, ids, checkDevinDeadline) => {
-    if (app === 'cursor') {
-      const services = cursorSessionServices(), service = services?.data;
+    if (rendererUses(app, 'editor-service')) {
+      const services = editorSessionServices(), service = services?.data;
       if (!service) return { ready: false };
       await service.whenInitialComposerDataLoaded();
       const rows = (await service._storageService.collectionQuery('composerHeaders')).map(row => JSON.parse(row));
@@ -56,7 +56,7 @@
           lastUsed: current.lastUpdatedAt || row.createdAt || 0, running: cursorSessionRunning(row.composerId) }];
       }) };
     }
-    if (app === 'devin') {
+    if (rendererUses(app, 'tabbed-session')) {
       const native = await import('@exa/chat-client');
       checkDevinDeadline?.();
       const connectors = native.tryGetAcpSingleton('connectorService');
@@ -111,14 +111,14 @@
       const text = String(value || '').replace(/\s+/g, ' ').trim();
       return { available: true, last: text.slice(-600), text };
     };
-    if (app === 'cursor') {
-      const service = cursorSessionServices()?.data;
+    if (rendererUses(app, 'editor-service')) {
+      const service = editorSessionServices()?.data;
       const peek = await service.composerDataHandleManager.peekComposerData(id);
       const data = peek?.source === 'memory' ? peek.handle.data : peek?.data;
       if (!data) return { available: false };
       const headers = (data.fullConversationHeadersOnly || []).slice(-12);
       const messages = await cursorMessages(id, data, headers);
-      const selected = data.modelConfig?.selectedModels?.[0], model = cursorPickerProps(true)?.models.find(m => m.name === selected?.modelId || m.id === selected?.modelId);
+      const selected = data.modelConfig?.selectedModels?.[0], model = editorPickerProps(true)?.models.find(m => m.name === selected?.modelId || m.id === selected?.modelId);
       const todos = data.todos || [], tasks = todos.length ? { done: todos.filter(t => t.status === 'completed').length, total: todos.length, current: todos.find(t => t.status === 'in_progress')?.content || '' } : null;
       const tools = messages.slice(messages.findLastIndex(m => m?.type === 1) + 1).filter(m => m?.toolFormerData).map(m => {
         const tool = m.toolFormerData;
@@ -126,7 +126,7 @@
       });
       return { ...summary(messages.findLast(m => m?.text?.trim())?.text), status: status(), ...nativePreviewActivity(tools, model?.clientDisplayName || model?.inputboxShortModelName || selected?.modelId || data.modelConfig?.modelName, '', tasks) };
     }
-    if (app === 'devin') {
+    if (rendererUses(app, 'tabbed-session')) {
       return devinReadSession(id, () => {
         const messages = devinMessages(id);
         const message = messages.findLast(m => ['agent_message', 'user_message'].includes(m.kind)
@@ -144,8 +144,8 @@
   };
   const dispatchKey = value => String(value || '').trim().toLowerCase().replace(/[‐‑–—]/g, '-');
   const dispatchNativeTarget = (app, requested) => {
-    if (app === 'cursor') {
-      const picker = cursorPickerProps(true);
+    if (rendererUses(app, 'editor-service')) {
+      const picker = editorPickerProps(true);
       if (!picker) return null;
       const selected = (picker.selections || picker.initialSelections || [])[0];
       const value = requested.model || selected?.modelId;
@@ -177,13 +177,13 @@
     return matches.length === 1 ? { model: matches[0].modelUid, effort: '' } : null;
   };
   const desktopDispatchSettings = async (app, id) => {
-    if (app === 'cursor') {
-      const services = cursorSessionServices(), manager = services?.data.composerDataHandleManager;
+    if (rendererUses(app, 'editor-service')) {
+      const services = editorSessionServices(), manager = services?.data.composerDataHandleManager;
       const peek = await manager?.peekComposerData(id);
       const data = peek?.source === 'memory' ? peek.handle?.data : peek?.data;
       if (data?.composerId !== id || data.isArchived || data.modelConfig?.selectedModels?.length !== 1) return null;
       const [selected] = data.modelConfig.selectedModels;
-      const model = cursorPickerProps(true)?.models.find(row => row.id === selected.modelId || row.name === selected.modelId)?.name
+      const model = editorPickerProps(true)?.models.find(row => row.id === selected.modelId || row.name === selected.modelId)?.name
         || selected.modelId;
       const effort = selected.parameters?.find(row => row.id === 'reasoning_effort')?.value || '';
       const waiting = cursorPendingTool(id).decisions.length > 0;
@@ -200,49 +200,49 @@
       // Only the mounted, live CLI owner can confirm that a completed session
       // is reusable when another renderer's transport cannot answer.
       const completedOwner = completedTurn && !busy && !waiting && activeThread() === id
-        && !!devinLegacySubmitControl(id) && nativeSessionInfo('devin', id, 'connection') === 'success'
+        && !!devinLegacySubmitControl(id) && nativeSessionInfo(appForRenderer('tabbed-session'), id, 'connection') === 'success'
         && devinLegacy().tryGetAcpSingleton('connectorService')?.getConnectorById(record.providerId)?.status === 'connected';
       return { model, effort: '', busy, waiting, statusKnown, completedOwner };
     };
     return devinSessionData(id) || !devinCliSession(id) ? read() : devinReadSession(id, read);
   };
   const desktopDispatchWindow = (app, id) => {
-    const surface = app === 'cursor' ? document.title === 'Cursor Agents' ? 'agent' : 'editor' : devinSurface();
+    const surface = rendererUses(app, 'editor-service') ? document.title === 'Cursor Agents' ? 'agent' : 'editor' : tabbedSurface();
     if (!surface || activeThread() !== id || workspaceTrustState().required) return null;
     const state = agentState();
     if (!state || state.thread !== id) return null;
-    const launch = app === 'devin' && id ? devinDesktopDispatchStatus(id) : null;
-    const nativeInput = app === 'devin' && id && (devinLegacy() ? devinLegacySubmitControl(id) : devinNativeSubmission(id, true));
-    const panel = app === 'devin' && findPanel(), log = app === 'devin' && devinLog();
+    const launch = rendererUses(app, 'tabbed-session') && id ? devinDesktopDispatchStatus(id) : null;
+    const nativeInput = rendererUses(app, 'tabbed-session') && id && (devinLegacy() ? devinLegacySubmitControl(id) : devinNativeSubmission(id, true));
+    const panel = rendererUses(app, 'tabbed-session') && findPanel(), log = rendererUses(app, 'tabbed-session') && tabbedTranscript();
     const unscoped = launch?.statusKnown && !launch.waiting && !launch.busy && nativeInput && !devinQnBand()
       && panel && log && state.waiting?.startsWith('g:') && buttonsIn(panel, true)
         .filter(({ el, label }) => !inItem(el) && !inQn(el) && WAIT.test(label))
         .every(({ el }) => !log.contains(el) && !el.closest('[role=dialog], [role=alertdialog], [data-band-item], [data-composer-body], .ui-prompt-input'));
-    const placement = app === 'cursor' && surface === 'agent' ? cursorProjectPicker()?.selectedTarget?.id?.uri : null;
-    const agentRoot = app === 'cursor' && surface === 'agent'
+    const placement = rendererUses(app, 'editor-service') && surface === 'agent' ? cursorProjectPicker()?.selectedTarget?.id?.uri : null;
+    const agentRoot = rendererUses(app, 'editor-service') && surface === 'agent'
       ? id && !/^(?:empty-state-draft$|draft-)/.test(id) ? cursorWorkspace(id)
         : placement?.scheme === 'file' ? { root: uriFilePath(placement), host: '' } : null
       : null;
     return { surface, threadId: id, busy: !!state.busy || !!launch?.busy,
       waiting: !!launch?.waiting || !!state.waiting && !unscoped,
       draft: !!composerDraft() || !!attachmentRows().length || !!(nativeInput?.input && !nativeInput.props.isInputEmpty),
-      agentRoot, ready: app === 'cursor' || (id ? !!nativeInput && !!launch?.statusKnown : surface === 'editor') };
+      agentRoot, ready: rendererUses(app, 'editor-service') || (id ? !!nativeInput && !!launch?.statusKnown : surface === 'editor') };
   };
   const nativeSessionInfo = (app, id, catalog = false, previous = null) => {
-    if (app === 'cursor' || app === 'devin') {
-      const dispatch = app === 'cursor' ? cursorSessionInfo : devinSessionInfo;
+    if (rendererUses(app, 'editor-service') || rendererUses(app, 'tabbed-session')) {
+      const dispatch = rendererUses(app, 'editor-service') ? cursorSessionInfo : devinSessionInfo;
       const result = dispatch(id, catalog, previous);
       if (result !== desktopActionUnhandled) return result;
     }
 
     if (catalog === 'nativeInteractionState') {
-      const questions = app === 'cursor' ? cursorNativeQuestions() : devinQuestions(id);
+      const questions = rendererUses(app, 'editor-service') ? cursorNativeQuestions() : devinQuestions(id);
       const waiting = nativeWaiting(app, id) || {};
       if (questions?.requests?.length) Object.assign(waiting, {
         waiting: JSON.stringify([id, ...questions.requests.map(request => request.id)]),
         waitingText: questions.requests.map(request => request.text).join('\n'),
       });
-      const items = app === 'cursor' ? (waiting.waitingToolIds || []).filter(approvalId => approvalId !== questions?.id)
+      const items = rendererUses(app, 'editor-service') ? (waiting.waitingToolIds || []).filter(approvalId => approvalId !== questions?.id)
         .map(approvalId => {
           const { capability, terminal } = cursorPendingTool(id);
           const tool = terminal?.toolCallId === approvalId ? terminal.tool : capability.getBubbleDataByToolCallId(approvalId);
@@ -252,7 +252,7 @@
             actions: [approvalId + ':accept', approvalId + ':reject'] };
         }) : [];
       let requestBinding = null;
-      if (app === 'cursor' && waiting.waitingToolIds?.length === 1) {
+      if (rendererUses(app, 'editor-service') && waiting.waitingToolIds?.length === 1) {
         const { data, capability, decisions, terminal } = cursorPendingTool(id);
         const requestId = waiting.waitingToolIds[0];
         const bubbleId = terminal?.toolCallId === requestId ? terminal.bubbleId
@@ -270,9 +270,9 @@
           requestBinding = { bubbleId, messageId: user.bubbleId, generationId: data.chatGenerationUUID };
       }
       return { state: { ...waiting, thread: id }, questions, items, requestBinding,
-        ...(app === 'devin' ? { permissions: devinNativePermissionState(id) } : {}) };
+        ...(rendererUses(app, 'tabbed-session') ? { permissions: devinNativePermissionState(id) } : {}) };
     }
-    if (catalog === 'history' && (app === 'cursor' || app === 'devin')) return (async () => {
+    if (catalog === 'history' && (rendererUses(app, 'editor-service') || rendererUses(app, 'tabbed-session'))) return (async () => {
       const context = await nativeSessionContext(app, id);
       return nativeConversationChat(true, 160, previous, context);
     })();
@@ -281,8 +281,8 @@
     if (catalog === 'dispatchWindow') return desktopDispatchWindow(app, id);
     if (catalog === 'routingDefaults') {
       const threadId = activeThread() || '';
-      if (app === 'cursor') {
-        const picker = cursorPickerProps(true);
+      if (rendererUses(app, 'editor-service')) {
+        const picker = editorPickerProps(true);
         if (!picker) return null;
         const selected = picker.selections || picker.initialSelections || [];
         const active = selected.length === 1 ? selected[0] : null;
@@ -294,7 +294,7 @@
         return { threadId, model, effort: effort ??
           (Array.isArray(native.parameterDefinitions) && !native.parameterDefinitions.some(row => row.id === 'reasoning_effort') ? '' : undefined) };
       }
-      if (app === 'devin' && devinSurface()) {
+      if (rendererUses(app, 'tabbed-session') && tabbedSurface()) {
         const sessionModel = threadId && devinSessionModel(threadId)?.value;
         const picker = devinPickerProps(true), selected = picker?.selectedModels;
         const model = sessionModel || (selected?.length === 1 ? devinSelectedModel(picker)?.modelUid : undefined);
@@ -303,7 +303,7 @@
       return null;
     }
     if (catalog === 'settings') {
-      if (app === 'cursor') return cursorSessionSettings(id);
+      if (rendererUses(app, 'editor-service')) return cursorSessionSettings(id);
       const config = devinSessionRecord(id)?.configOptions.find(row => row.category === 'model');
       return { model: config?.currentValue || '', family: '', effort: '', usage: null,
         usageBasis: '原生 ACP 会话未提供可归因的任务账单；模型 ID 包含原生强度' };
@@ -313,8 +313,8 @@
       return value ? { status: value.status, context: value.context, nativeThreadId: value.nativeThreadId, error: value.error } : null;
     }
     if (catalog === 'actions') return nativeSessionInfo(app, id);
-    if (app === 'devin' && catalog === 'bind') return devinReadSession(id, () => nativeSessionContext(app, id));
-    if ((app === 'cursor' || app === 'devin') && catalog === 'settingsMenu') return (async () => {
+    if (rendererUses(app, 'tabbed-session') && catalog === 'bind') return devinReadSession(id, () => nativeSessionContext(app, id));
+    if ((rendererUses(app, 'editor-service') || rendererUses(app, 'tabbed-session')) && catalog === 'settingsMenu') return (async () => {
       const context = await nativeSessionContext(app, id);
       const menu = nativeSettingMenu(app, id, previous);
       const setting = context.provider === 'devin-cli' && previous === 'model' && devinAcpModelSetting(id, menu);
@@ -323,8 +323,8 @@
     if (catalog === 'context') return nativeSessionContext(app, id);
     if (catalog === 'preview') return nativeSessionPreview(app, id, previous);
     if (catalog) return nativeSessionCatalog(app, id);
-    if (app === 'cursor') {
-      const services = cursorSessionServices();
+    if (rendererUses(app, 'editor-service')) {
+      const services = editorSessionServices();
       const session = services?.data.allComposersData.allComposers.find(c => c.composerId === id);
       return session ? { title: session.name || 'New Agent', archived: !!session.isArchived, running: cursorSessionRunning(id, undefined, activeThread() === id && isBusy()), actions: ['rename', 'delete'] } : null;
     }
@@ -374,8 +374,8 @@
   };
 
   const nativeSessionAction = async (app, id, action, name) => {
-    if (app === 'cursor' || app === 'devin') {
-      const dispatch = app === 'cursor' ? cursorSessionAction : devinSessionAction;
+    if (rendererUses(app, 'editor-service') || rendererUses(app, 'tabbed-session')) {
+      const dispatch = rendererUses(app, 'editor-service') ? cursorSessionAction : devinSessionAction;
       const result = dispatch(id, action, name);
       if (result !== desktopActionUnhandled) return result;
     }
@@ -400,7 +400,7 @@
       if (!windowState?.ready || windowState.waiting || windowState.draft)
         return { dispatchRejected: 'native_window_busy_waiting_or_draft' };
       let workspacePlacement;
-      if (app === 'cursor') {
+      if (rendererUses(app, 'editor-service')) {
         if (windowState.surface === 'agent') {
           const props = [...doc.querySelectorAll('[data-glass-agent-id]')]
             .filter(el => id && el.getAttribute('data-glass-agent-id') === id)
@@ -414,7 +414,7 @@
         if (!workspacePlacement)
           return { dispatchRejected: 'native_window_project_ambiguous' };
       }
-      if (app === 'devin' && id && !samePath(devinSessionRecord(id)?.cwd, name.root))
+      if (rendererUses(app, 'tabbed-session') && id && !samePath(devinSessionRecord(id)?.cwd, name.root))
         return { dispatchRejected: 'native_window_project_ambiguous' };
       const settings = name.model && dispatchNativeTarget(app, name);
       const confirmed = settings && settings.model === name.model && settings.effort === name.effort;
@@ -425,20 +425,20 @@
       return confirmed ? created : { ...created, modelUnconfirmed: true };
     }
     if (action === 'send') {
-      if (app === 'cursor') return submitCursorWindow(id, name);
+      if (rendererUses(app, 'editor-service')) return submitCursorWindow(id, name);
       throw new Error('Codex 窗口发送需要已绑定的编辑器输入框');
     }
     if (action === 'stop') {
       if (!remoteContext && activeThread() !== id) throw new Error('原生会话已切换，未请求停止');
 
-      return app === 'cursor' ? cancelCursorWindow(id, name) : cancelDevinWindow(id, name);
+      return rendererUses(app, 'editor-service') ? cancelCursorWindow(id, name) : cancelDevinWindow(id, name);
     }
     if (action === 'effort') return pickEffort(name);
-    if (app === 'cursor') {
-      const services = cursorSessionServices();
+    if (rendererUses(app, 'editor-service')) {
+      const services = editorSessionServices();
       if (action === 'open') { await services.composer.openComposer(id); return true; }
       if (action === 'model') {
-        const props = cursorPickerProps(true), model = props.models.find(model => [model.clientDisplayName, model.inputboxShortModelName, model.name].includes(name));
+        const props = editorPickerProps(true), model = props.models.find(model => [model.clientDisplayName, model.inputboxShortModelName, model.name].includes(name));
         if (!model && name !== 'Auto') return false;
         props.onSelectionChange([{ modelId: model?.name || 'default', parameters: [] }]);
         return true;
@@ -473,14 +473,14 @@
   };
   const nativeConfirmedTitle = (app, id) => {
     if (activeThread() !== id) return '';
-    if (app === 'cursor') {
-      const name = cursorSessionServices()?.data.allComposersData.allComposers.find(c => c.composerId === id)?.name;
+    if (rendererUses(app, 'editor-service')) {
+      const name = editorSessionServices()?.data.allComposersData.allComposers.find(c => c.composerId === id)?.name;
       const tab = [...doc.querySelectorAll('.tab[data-resource-name]')].find(t => t.dataset.resourceName === id);
       const row = [...doc.querySelectorAll('[data-sidebar-item-key]')].find(t => t.getAttribute('data-sidebar-item-key') === 'row:' + id);
       const label = tab?.querySelector('.label-name')?.textContent || row?.querySelector('.ui-sidebar-menu-button-label')?.textContent;
       return name && label?.trim() === name ? name : '';
     }
-    if (app === 'devin') {
+    if (rendererUses(app, 'tabbed-session')) {
       const name = devinSessionRecord(id)?.title;
       const tab = devinTabEls().find(t => rendererFiberProps(t, 24).some(p => p.sessionId === id));
       const label = devinSessionMenu(id)?.row.querySelector('button[aria-label]')?.getAttribute('aria-label') || (tab?.querySelector('span') || tab)?.innerText;

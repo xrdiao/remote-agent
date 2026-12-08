@@ -102,7 +102,7 @@ test('conversation details show a one-second minimum for short turns', () => {
   });
   assert.equal(el.textContent, '耗时 00:01');
 
-  const buildPerfPanel = vm.runInNewContext(perfFormatters + '\nbuildPerfPanel', { esc: String });
+  const buildPerfPanel = vm.runInNewContext(perfFormatters + '\nbuildPerfPanel', { esc: String, agentFlag });
   buildPerfPanel(panel, { label: '速度', speed: '1 tok/s', durationMs: 30, interval: true, intervalMs: 25 });
   assert.match(panel.innerHTML, /耗时<\/span><span class="perf-val">1s</);
   assert.match(panel.innerHTML, /统计区间<\/span><span class="perf-val">1s</);

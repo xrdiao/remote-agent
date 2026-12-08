@@ -1,18 +1,19 @@
+import { desktopEditorApp } from '../../agents/platform-catalog.mjs';
 import { timing } from '../../task-timing.mjs';
 import { pollUntil } from '../../cdp.mjs';
-import { agentDefinitions } from '../../agents/definitions.mjs';
-import { setDevinAcpModel } from '../devin/model-settings.mjs';
+import { agentDefinitions, isDesktopDispatchAgent as desktopDispatchApp } from '../../agents/definitions.mjs';
+import { getAgent } from '../../agents/registry-access.mjs';
 // MCP task operations reuse the application's native, thread-addressed adapters.
 import { helpersCall } from '../../page/build.mjs';
 import { SessionBinding } from '../../session/binding.mjs';
 import { editorRoots } from '../../../lib/files.mjs';
-import { IS_WIN, devinEditorApp } from '../../../lib/platform.mjs';
+import { IS_WIN } from '../../../lib/platform.mjs';
 
 import { assertNativeProject, call, contextFor, fail, readNativeContext, samePath, str } from './desktop-task-context.mjs';
 
 export { assertNativeProject, readNativeContext } from './desktop-task-context.mjs';
 export function nativeSettingWriter(app, kind) {
-  if (app === 'devin' && kind === 'model') return setDevinAcpModel;
+  return getAgent(app)?.desktopTask?.settings?.[kind];
 }
 
 const cursorDraftThread = id => id === 'empty-state-draft' || id.startsWith('draft-');
@@ -25,7 +26,7 @@ export async function inspectNativeWindow(cdp, app, allowCursorDraft = false) {
   if (!state || str(state.thread) !== str(startup.thread)) fail('native_window_context_changed');
   return { threadId: str(startup.thread), busy: !!state.busy, waiting: str(state.waiting), draft: !!draft,
     creationReady: true,
-    context: startup.thread && !(allowCursorDraft && app === 'cursor' && cursorDraftThread(startup.thread))
+    context: startup.thread && !(allowCursorDraft && (agentDefinitions[app]?.task?.rendererProfile === 'editor-service') && cursorDraftThread(startup.thread))
       ? await readNativeContext(cdp, app, startup.thread) : null };
 }
 
@@ -37,7 +38,7 @@ export async function readDesktopDispatchSettings(row, targets, sourceFor, fresh
   const [selected, ...others] = await Promise.allSettled([row.windowId, ...peers].map(async id => read(id)));
   if (selected.status !== 'fulfilled' || !selected.value) return null;
   const views = [selected, ...others].filter(view => view.status === 'fulfilled' && view.value).map(view => view.value);
-  const completedOwner = row.app === 'devin' && selected.value.completedOwner === true;
+  const completedOwner = (agentDefinitions[row.app]?.task?.rendererProfile === 'tabbed-session') && selected.value.completedOwner === true;
   return { ...selected.value, busy: views.some(view => view.busy), waiting: views.some(view => view.waiting),
     statusKnown: selected.value.statusKnown && others.every(view => view.status === 'fulfilled'
       || completedOwner && view.reason?.code === 'CDP_TRANSPORT') };
@@ -49,15 +50,15 @@ export async function inspectDesktopDispatchWindow(cdp, editorCdp, app, sessionP
   const startup = await call(cdp, `agentStartupState(${JSON.stringify(app)}, ${!agentDefinitions[app]?.ui?.project?.sessionCwd})`);
   if (!startup) fail('native_window_not_ready');
   const id = str(startup.thread);
-  const draft = app === 'cursor' && cursorDraftThread(id);
+  const draft = (agentDefinitions[app]?.task?.rendererProfile === 'editor-service') && cursorDraftThread(id);
   const [state, context] = await Promise.all([
     call(cdp, `nativeSessionInfo(${JSON.stringify(app)}, ${JSON.stringify(id)}, 'dispatchWindow')`),
     id && !draft ? readNativeContext(cdp, app, id) : null,
   ]);
   if (!state?.ready || state.threadId !== id) fail('native_window_not_ready');
   const roots = sessionProject ? context?.roots || [] : state.surface === 'agent'
-    ? app === 'cursor' ? [state.agentRoot].filter(Boolean) : context?.roots || []
-    : await editorRoots(editorCdp, app === 'devin' ? devinEditorApp : app);
+    ? (agentDefinitions[app]?.task?.rendererProfile === 'editor-service') ? [state.agentRoot].filter(Boolean) : context?.roots || []
+    : await editorRoots(editorCdp, desktopEditorApp(app, IS_WIN));
   if ((!sessionProject || id) && (roots.length !== 1 || roots[0].host || !roots[0].root))
     fail('native_window_project_ambiguous');
   if (context) assertNativeProject(context, roots[0]?.root, id);
@@ -97,7 +98,7 @@ export async function prepareNativeView(view, row, project, { allowBusy = false,
   const busy = desktopDispatch ? safety.terminalBusy || sameThread && before.busy : safety.busy || before.busy;
   if ((busy || before.waiting) && !(allowBusy && sameThread)
       || (safety.draft || before.draft) && !(preserveDraft && sameThread)) fail('native_window_busy_waiting_or_draft');
-  const cursorRoots = row.app === 'cursor' && !desktopDispatch ? await editorRoots(view.editorCdp, row.app) : null;
+  const cursorRoots = (agentDefinitions[row.app]?.task?.rendererProfile === 'editor-service') && !desktopDispatch ? await editorRoots(view.editorCdp, row.app) : null;
   if (cursorRoots && (project ? !cursorRoots.some(root => !root.host && samePath(root.root, project))
       : cursorRoots.length !== 0)) fail('native_project_context_mismatch');
   if (cursorRoots && !sameThread && (cursorDraftThread(before.threadId) || before.context?.projectless === true)) {
@@ -116,13 +117,13 @@ export async function prepareNativeView(view, row, project, { allowBusy = false,
       const status = await call(cdp, `nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'dispatchSettings')`);
       if (!status?.statusKnown || !allowBusy && (status.busy || status.waiting)) fail('session_busy_or_waiting');
     }
-    if (row.app === 'codex') {
+    if (agentDefinitions[row.app]?.task?.backgroundDesktop) {
       if (!await view.selectCodexThread(row.threadId)) fail('native_thread_selection_failed');
       await view.adoptCodexThread(row.threadId);
     } else {
       // reuseWindow avoids Devin ensureDevinIde and Cursor source-window routing.
       await view.adapter.openAgent.call(view, row.threadId, '', { reuseWindow: true,
-        ...(desktopDispatch && row.app === 'devin' ? { dispatchAgent: true, projectRoot: project } : {}) });
+        ...(desktopDispatch && (agentDefinitions[row.app]?.task?.rendererProfile === 'tabbed-session') ? { dispatchAgent: true, projectRoot: project } : {}) });
     }
   }
   if (view.cdp !== cdp || view.windowId !== windowId) fail('native_window_context_changed');
@@ -133,7 +134,7 @@ export async function prepareNativeView(view, row, project, { allowBusy = false,
   if (after.threadId !== row.threadId) fail('native_thread_selection_failed');
   if ((after.busy || after.waiting) && !allowBusy || after.draft && !preserveDraft) fail('native_window_busy_waiting_or_draft');
   assertNativeProject(after.context, project, row.threadId);
-  if (row.app === 'cursor' && !project && (await editorRoots(view.editorCdp, row.app)).length)
+  if ((agentDefinitions[row.app]?.task?.rendererProfile === 'editor-service') && !project && (await editorRoots(view.editorCdp, row.app)).length)
     fail('native_project_context_mismatch');
   SessionBinding.commit(view, { threadId: row.threadId, selectedThread: row.threadId, bindingReady: true });
   await view.assertSelectedThread();
@@ -143,7 +144,7 @@ export async function createNativeSessionOnView(view, task, beforeCreate) {
   const cdp = view.cdp, windowId = view.windowId;
   if (typeof view.projectWindowState !== 'function') fail('native_window_safety_unavailable');
   const safety = await view.projectWindowState({ id: windowId }, '', true);
-  const desktopDispatch = ['cursor', 'devin'].includes(task.app) && !!task.routing_settings;
+  const desktopDispatch = desktopDispatchApp(task.app) && !!task.routing_settings;
   if ((desktopDispatch ? safety.terminalBusy : safety.busy) || safety.draft)
     fail('native_window_busy_waiting_or_draft');
   const before = desktopDispatch ? await inspectDesktopDispatchWindow(cdp, view.editorCdp, task.app)
@@ -169,8 +170,8 @@ export async function createNativeSessionOnView(view, task, beforeCreate) {
       if (created?.dispatchRejected) fail(created.dispatchRejected);
       threadId = created?.threadId;
       modelUnconfirmed = created?.modelUnconfirmed === true;
-    } else if (task.app === 'cursor') {
-      threadId = await call(cdp, `nativeSessionAction('cursor', '', 'createProjectChat', ${JSON.stringify(task.project)})`);
+    } else if ((agentDefinitions[task.app]?.task?.rendererProfile === 'editor-service')) {
+      threadId = await call(cdp, `nativeSessionAction(${JSON.stringify(task.app)}, '', 'createProjectChat', ${JSON.stringify(task.project)})`);
     } else {
       const created = await call(cdp, `nativeSessionAction(${JSON.stringify(task.app)}, ${JSON.stringify(before.threadId)}, 'create', ${JSON.stringify({
         root: task.project, requestId: task.task_id, role: 'main', title: 'RA MCP Task ' + task.task_id.slice(0, 8),

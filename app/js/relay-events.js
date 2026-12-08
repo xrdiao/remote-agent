@@ -136,12 +136,12 @@ function receiveForegroundEvent(link, m, resumed = false) {
   else if (m.t === 'docs') showDocs(m);
   else if (m.t === 'settings' || m.t === 'params') receiveSettingSheet(m);
   else if (m.t === 'codexAccount') {
-    if (currentApp === 'codex' && m.sel === viewSel) applyCodexAccount(m);
+    if (agentFlag(currentApp, 'menu', 'perAccountQuota') && m.sel === viewSel) applyCodexAccount(m);
   }
   else if (m.t === 'codexGoal') receiveCodexGoal(m);
   else if (m.t === 'usage') {
     if (!windowReady || !viewSel || m.sel !== viewSel) return;
-    if (currentApp === 'codex' && m.account != null && m.account !== codexAccounts.get(quotaKey())) return;
+    if (agentFlag(currentApp, 'menu', 'perAccountQuota') && m.account != null && m.account !== codexAccounts.get(quotaKey())) return;
     if (m.plan) { appPlans = { ...appPlans, [currentApp]: m.plan }; updateTitle(); }
     renderQuota(m, link.socket);
     if (!m.automatic) finishPending(['正在读取额度…', '正在读取上下文…']);
@@ -187,7 +187,7 @@ function receiveForegroundEvent(link, m, resumed = false) {
     const original = submittedMessages.findLast(row => row.scope === scope && row.queueId === m.id);
     const recovered = original?.text || m.text;
     text.value = text.value.trim() ? `${text.value.replace(/\s+$/, '')}\n${recovered}` : recovered;
-    if (currentApp === 'devin') text.dispatchEvent(new Event('input', { bubbles: true }));
+    if (agentFlag(currentApp, 'composer', 'resyncOnInput')) text.dispatchEvent(new Event('input', { bubbles: true }));
     else autosize();
     text.focus();
     status('已取出，放回输入框');

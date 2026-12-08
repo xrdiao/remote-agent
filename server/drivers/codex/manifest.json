@@ -8,7 +8,11 @@
       "nativeFollow": "codex",
       "nativeMentions": true,
       "nativeCommandSections": true,
-      "rememberReceiptInput": true
+      "rememberReceiptInput": true,
+      "localReferenceFallback": true,
+      "nativeMentionContext": true,
+      "nativeCommandPicker": true,
+      "bindActiveTurn": true
     },
     "chatgpt": {
       "read": true
@@ -20,12 +24,33 @@
       "markdown": true,
       "showExecutionRecords": true,
       "pagedHistory": true,
-      "mergeHistoryIncrementally": true
+      "mergeHistoryIncrementally": true,
+      "nativeFileChangePanel": true,
+      "explainMissingDiffCounts": true,
+      "lazyToolDetails": true,
+      "mergeStreamSnapshots": true,
+      "blockStaleMenus": true,
+      "nativeToolbar": true,
+      "keepNativeOrder": true,
+      "showNativeEditCard": true,
+      "passiveImagePreview": true,
+      "branchHistoryOrder": 2,
+      "statementSourceFallback": true
     },
     "menu": {
       "threadBoundPermission": true,
       "standaloneFastMenu": true,
-      "confirmListedModel": true
+      "confirmListedModel": true,
+      "confirmFullAccess": true,
+      "modelUsesNativeId": true,
+      "perAccountQuota": true,
+      "permissionWithoutActiveTurn": true,
+      "autoRetry": true,
+      "instructionSettings": true,
+      "showInlineSettings": true,
+      "refreshPermissionAndFast": true,
+      "inlineSettingsNavigation": true,
+      "inlineFastChoice": true
     },
     "routes": {
       "earlyCatalog": true,
@@ -62,8 +87,42 @@
     },
     "window": {
       "editorVersionLabel": true,
-      "extensionVersion": true
-    }
+      "extensionVersion": true,
+      "resumeThreadSocket": true,
+      "legacyThreadActions": true,
+      "compositeThreadKey": true,
+      "desktopEditorFallback": true,
+      "defaultFusionController": true,
+      "legacyReview": true
+    },
+    "queue": {
+      "serverDraftAfterEdit": true
+    },
+    "usage": {
+      "showCacheRate": true,
+      "deriveTokenIntervals": true
+    },
+    "icons": {
+      "dark": "logo-codex-dark.svg",
+      "light": "logo-codex-light.svg"
+    },
+    "assets": [
+      "logo-codex-dark.svg",
+      "logo-codex-light.svg"
+    ],
+    "translations": {
+      "en": {
+        "Codex 扩展版本": "Codex extension version",
+        "Codex 需要 VS Code 和 Codex 扩展；调试端口未开启不代表没有安装。": "Codex requires VS Code and its Codex extension. A closed debug port does not mean it is uninstalled.",
+        "请在电脑端安装对应应用；Codex 需先安装 VS Code，再安装 Codex 扩展并登录。": "Install the app on your computer. For Codex, install VS Code and the Codex extension, then sign in.",
+        "已找到 VS Code，Codex 扩展待确认": "VS Code found; Codex extension unconfirmed",
+        "没找到 Codex 的额度查询": "Codex usage query was not found",
+        "发给 Codex…": "Message Codex…",
+        "Cursor、Devin 和 Codex 都在这里。点一个就切到那个程序。": "Cursor, Devin, and Codex are all listed. Tap one to switch to that app."
+      },
+      "patterns": []
+    },
+    "quotaLabel": "Codex"
   },
   "task": {
     "order": 1,
@@ -106,7 +165,12 @@
       "sharedSessionDirectory": true,
       "crossTransportActiveInteraction": false
     },
-    "approvalWindow": "codex_decision"
+    "approvalWindow": "codex_decision",
+    "backgroundDesktop": {
+      "windowId": "backend",
+      "transport": "codex:app-server",
+      "unavailable": "codex_backend_unavailable"
+    }
   },
   "fusion": {
     "kind": "backend",
@@ -121,7 +185,40 @@
         "controller": true,
         "worker": true
       }
-    }
+    },
+    "referenceSources": [
+      {
+        "id": "codex-billing",
+        "url": "https://learn.chatgpt.com/docs/pricing.md",
+        "kind": "official-software-document",
+        "order": 0
+      }
+    ]
   },
-  "registryOrder": 2
+  "registryOrder": 2,
+  "platform": {
+    "workspaceStorage": "code",
+    "userDir": "Code",
+    "workspaceOrder": 0,
+    "titleStyle": "vscode",
+    "binaryEnv": "CODE_BIN",
+    "linuxName": "code",
+    "windowsExe": "Code",
+    "pathName": "code",
+    "notificationWindow": "app",
+    "installDirs": {
+      "linux": [
+        "/usr/share/code",
+        "/usr/lib/code",
+        "/opt/VSCode"
+      ],
+      "win32": [
+        "<LOCALAPPDATA>/Programs/Microsoft VS Code",
+        "C:\\Program Files\\Microsoft VS Code"
+      ],
+      "darwin": [
+        "/Applications/Visual Studio Code.app/Contents/Resources/app"
+      ]
+    }
+  }
 }

@@ -62,13 +62,13 @@ function showMainMenu() {
     ? `<button class="opt" data-act="appUpdate"><span class="lbl">更新安卓 App（v${esc(appVersion)} → v${esc(apkUpdate())}）</span><span class="tag">新</span></button>`
     : `<button class="opt" data-act="appUpdate"><span class="lbl">检查 App 更新（当前 v${esc(appVersion)}）</span></button>`;
   const appName = currentAppName;
-  const permission = lastChat?.permission || (currentApp === 'devin' ? lastChat?.mode : null);
+  const permission = lastChat?.permission || (agentFlag(currentApp, 'menu', 'modeAsPermission') ? lastChat?.mode : null);
   const modelItems = `
-    ${(currentApp === 'cursor' || !$('pickMode').hidden) && lastChat?.mode ? `<button class="opt opt-nav" data-act="mode"><span class="lbl">${I18N.tr('模式')}<span class="sub">${esc(lastChat.mode === 'Bypass Permissions' ? '⚠ 绕过权限' : lastChat.mode)}</span></span></button>` : ''}
-    ${currentApp === 'claude' && viewSel.split('|').at(-1) ? '<button class="opt opt-nav" data-act="claude-goal"><span class="lbl">Goal</span></button>' : ''}
-    ${permission || currentApp === 'codex' && windowReady ? `<button class="opt opt-nav" data-act="permission"><span class="lbl">权限模式${permission ? `<span class="sub">${esc(permission)}</span>` : ''}</span></button>` : ''}
+    ${(agentFlag(currentApp, 'menu', 'modeWhenToolbarHidden') || !$('pickMode').hidden) && lastChat?.mode ? `<button class="opt opt-nav" data-act="mode"><span class="lbl">${I18N.tr('模式')}<span class="sub">${esc(lastChat.mode === 'Bypass Permissions' ? '⚠ 绕过权限' : lastChat.mode)}</span></span></button>` : ''}
+    ${agentFlag(currentApp, 'menu', 'goal') && viewSel.split('|').at(-1) ? '<button class="opt opt-nav" data-act="claude-goal"><span class="lbl">Goal</span></button>' : ''}
+    ${permission || agentFlag(currentApp, 'menu', 'permissionWithoutActiveTurn') && windowReady ? `<button class="opt opt-nav" data-act="permission"><span class="lbl">权限模式${permission ? `<span class="sub">${esc(permission)}</span>` : ''}</span></button>` : ''}
     <button class="opt opt-nav" data-act="screen"><span class="lbl">画面<span class="sub">查看绘图与仿真窗口</span></span></button>
-    ${currentApp === 'codex' ? '<button class="opt opt-nav" data-act="codexRetryMenu"><span class="lbl">Codex 自动重试<span class="sub">' + (codexAutoRetryEnabled() ? `已开启 · 最多 ${codexAutoRetryCount()} 次` : '已关闭') + '</span></span></button>' : ''}
+    ${agentFlag(currentApp, 'menu', 'autoRetry') ? '<button class="opt opt-nav" data-act="codexRetryMenu"><span class="lbl">Codex 自动重试<span class="sub">' + (codexAutoRetryEnabled() ? `已开启 · 最多 ${codexAutoRetryCount()} 次` : '已关闭') + '</span></span></button>' : ''}
     ${supportsCapability('settings') ? '<button class="opt opt-nav" data-act="settings"><span class="lbl">设置</span></button>' : ''}
     ${Object.hasOwn(agentNames, currentApp) ? `<button class="opt" data-act="executionToggle" role="switch" aria-checked="${executionRecordsShown()}"><span class="lbl">显示执行指令<span class="sub">包含工具读取和搜索记录；关闭后在本轮结束时隐藏</span></span><span class="switch${executionRecordsShown() ? ' on' : ''}" aria-hidden="true"></span></button>` : ''}
     ${lastChat?.changed && !lastChat?.readonly ? `<button class="opt" data-act="toggleChanges"><span class="lbl">${hiddenChangeNotices.has(changeNoticeKey()) ? '显示改动' : '隐藏改动提示'}</span></button>` : ''}`;

@@ -1,0 +1,2 @@
+[data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=APP_VERSION); }
+[data-logo="agy"], .railRow[data-app="agy"] .railLogo { background-size: 90%; }

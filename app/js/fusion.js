@@ -331,7 +331,7 @@ function focusFusionInput(computer, id) {
 }
 function showFusionNew(computer = ovS.comp || '') {
   releaseFusionView(); ovCancelOpening();
-  fusionNewDraft = { computer, app: 'codex', tier: 'balanced', requestId: crypto.randomUUID() };
+  fusionNewDraft = { computer, app: knownAgentCatalog.find(entry => entry.window?.defaultFusionController)?.app || executionAppIds[0], tier: 'balanced', requestId: crypto.randomUUID() };
   paintFusionNew();
 }
 const fusionControllerSupported = app => app.effectiveCapabilities?.controller?.supported ?? app.controller;

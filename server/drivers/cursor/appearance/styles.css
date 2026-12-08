@@ -1,0 +1,4 @@
+body[data-app="cursor"] .appAvatar { background-image: url(../logo-cursor-dark.svg); }
+:root[data-theme="light"] body[data-app="cursor"] .appAvatar { background-image: url(../logo-cursor-light.svg); }
+[data-logo="cursor"], .railRow[data-app="cursor"] .railLogo { background-image: url(../logo-cursor-dark.svg); }
+:root[data-theme="light"] [data-logo="cursor"], :root[data-theme="light"] .railRow[data-app="cursor"] .railLogo { background-image: url(../logo-cursor-light.svg); }

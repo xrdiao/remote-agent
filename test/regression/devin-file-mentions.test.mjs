@@ -1,3 +1,4 @@
+import { rendererPrelude } from '../../server/page/build.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,7 +18,7 @@ const searchRoot = pathToFileURL(workspace).href;
 
 function pageHelper(file, name, globals) {
   const parts = file === 'session-actions' ? ['devin', 'shared'] : ['devin'];
-  const source = parts.map(app => fs.readFileSync(new URL(`server/drivers/${app}/page/${file}.js`, candidate), 'utf8')).join('\n');
+  const source = rendererPrelude + '\n' + parts.map(app => fs.readFileSync(new URL(`server/drivers/${app}/page/${file}.js`, candidate), 'utf8')).join('\n');
   return vm.runInNewContext(`${source}\n${name}`, globals);
 }
 

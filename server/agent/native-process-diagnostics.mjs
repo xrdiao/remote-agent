@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { agentDefinitions } from '../agents/definitions.mjs';
 
 const stages = new Set(['resolve_executable', 'spawn', 'initialize', 'session_load', 'session_list',
   'session_new', 'session_close', 'prompt', 'settings', 'rpc', 'disconnect', 'close']);
@@ -10,7 +11,8 @@ export const acpMutationMethod = method => mutationMethods.has(method);
 const signals = new Set(['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGTRAP', 'SIGABRT', 'SIGBUS',
   'SIGFPE', 'SIGKILL', 'SIGUSR1', 'SIGSEGV', 'SIGUSR2', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGBREAK']);
 const systemCodes = new Set(['ENOENT', 'EACCES', 'EPERM', 'EPIPE', 'EINVAL', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENOEXEC']);
-const executables = new Set(['agy', 'agy.exe', 'devin', 'devin.exe', 'grok', 'grok.exe', 'agent', 'agent.exe']);
+const executables = new Set(Object.values(agentDefinitions).flatMap(entry =>
+  (entry.diagnostics?.acpExecutables || []).flatMap(name => [name, name + '.exe'])));
 const executableLabels = new Set([...executables, 'configured launcher', 'discovered launcher']);
 const versionSources = new Set(['version_command', 'acp_initialize']);
 const stderrPatterns = [

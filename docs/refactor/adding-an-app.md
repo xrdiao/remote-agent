@@ -8,7 +8,14 @@
 
 注册表自动发现目录。省略配置时启用全部已安装驱动，`RA_DRIVERS=opencode` 只启用该驱动，`RA_DRIVERS=` 或配置 `enabled_drivers: []` 禁用全部执行驱动。逗号分隔环境变量优先于配置。重启后服务端、Rust 席位和同源 PWA 使用同一启用集合。停用曾使用的驱动时，其已安装清单仍提供历史显示元数据，历史任务与原回执保留。
 
-新增和移除目录后执行 `node scripts/generate-agent-catalog.mjs`，以更新静态 PWA 目录后备。删除既有目录前先检查旧宿主和页面的原生协议适配引用。当前 OpenCode 已演练目录移除，桌面注入及部分 PWA 专属投影仍依赖对应协议代码。
+新增和移除目录后执行 `node scripts/generate-agent-catalog.mjs`，同步静态发布所需的目录、图标和样式。独立启动验证使用隔离 HOME、端口和浏览器配置。测试时可直接移出单个驱动目录，或者设置 `RA_DRIVERS=` 检查无执行驱动的页面与宿主。
+
+## 注入、桌面平台和 PWA
+
+- 驱动清单的 `page.fragments` 声明注入片段和在共享闭包中的顺序。`page-bindings.mjs` 提供需要序列化到闭包的纯函数。可选 `focusPrelude` 在聚焦原生输入框前运行。共用页面助手保留既有版本的导出名，有原生依赖的助手按启用的渲染器能力工作。
+- `platform` 声明可执行入口、环境变量、用户数据目录和项目识别信息。桌面任务、原生图片及手机动态工具分别通过绑定的 `desktopTask`、`chatImages` 和 `phoneConversation` 提供。绑定和任务路由继续使用原有项目及会话校验。
+- PWA 通过目录读取 `composer`、`chat`、`menu`、`queue`、`window`、`context`、`usage` 等 UI 元数据。品牌文件、样式片段放在驱动的 `appearance/` 下。清单声明 `ui.icons`、`ui.assets` 及 `ui.translations`。同源 Relay 提供当前目录和样式，静态发布使用生成文件。
+- `driver boundary` 检查通用 Relay、共享驱动、库、PWA 和 Rust。禁止宿主直接导入软件目录和按驱动 ID 分支。PWA 生成文件由目录与资源一致性门禁核对。现存例外是已发布的签名 Fusion Peer Worker 软件身份校验。`arch-metrics.mjs --json` 的 `driverBoundaryViolations` 可报告迁移前后的命中。
 
 ## 实现驱动契约
 

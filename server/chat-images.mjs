@@ -6,12 +6,14 @@ import { DATA_DIR } from '../lib/auth.mjs';
 import { localFilePath } from '../lib/platform.mjs';
 import { readImagePreview } from '../lib/files.mjs';
 import { previewImageTypes } from '../lib/shared-rules.mjs';
-import { readCodexImage } from './drivers/codex/app-server/index.mjs';
-import { chatImageReaders, cursorImageAssetDir } from './page/chat-image-sources.mjs';
+import { AGENT_REGISTRY, getAgent } from './agents/registry-access.mjs';
+import { chatImageReaders } from './page/chat-image-sources.mjs';
 
 const directory = path.join(DATA_DIR, 'chat-images');
 const reading = new Map();
 const { imageSource } = chatImageReaders();
+const nativeImageReader = source => Object.values(AGENT_REGISTRY)
+  .map(agent => agent.chatImages).find(images => images?.scheme && source.startsWith(images.scheme));
 const fileTypes = new Set(Object.values(previewImageTypes));
 
 function imageToken(key, suffix, contents) {
@@ -69,19 +71,18 @@ function dataReference(source, localFile = false) {
   return imageToken(validated, data[2], Buffer.from(data[3], 'base64'));
 }
 
-function imageReference(source, { root = '', host = '' } = {}, native = false, cursorAsset = false) {
+function imageReference(source, { root = '', host = '' } = {}, native = false, assetDirectory = '') {
   if (/^chat-image:[a-f0-9]{64}\.[a-z0-9.+-]+$/i.test(source)) return { ref: source };
   if (/^data:/i.test(source)) {
     const ref = dataReference(source);
     return ref ? { ref } : null;
   }
   if (/^https?:\/\//i.test(source)) return { ref: source };
-  if (native && source.startsWith('codex-file:')) {
+  if (native && nativeImageReader(source)) {
     return { ref: imageToken(source, 'source', JSON.stringify({ source })) };
   }
   if (host) return null;
-  const cursorAssets = cursorAsset && root ? cursorImageAssetDir(root, os.homedir()) : '';
-  const local = localImageReference(source, root, native && !cursorAsset, cursorAssets);
+  const local = localImageReference(source, root, native && !assetDirectory, assetDirectory);
   if (!local) return null;
   const { key, record, openPath } = local;
   return { ref: imageToken((record.root || '') + '\n' + key, 'source', JSON.stringify(record)), openPath };
@@ -98,10 +99,11 @@ export function chatForWire(chat, { root = '', host = '', childRoots = null } = 
     if (!item.images?.length) return item;
     // Items from existing adapters without a provenance list are native attachments.
     const native = imageSources && new Set(imageSources);
+    const assets = getAgent(item.src)?.chatImages;
     const mapped = [...new Set(item.images)].filter(source => typeof source === 'string')
       .map(source => [source, imageReference(source, context, !native || native.has(source),
-        item.k === 'tool' && item.src === 'cursor' && source === cursorGeneratedImage
-          || item.k === 'assistant' && cursorMarkdownImages?.includes(source))]).filter(([, image]) => image);
+        context.root && assets?.usesAssetDir?.({ ...item, cursorGeneratedImage, cursorMarkdownImages }, source)
+          ? assets.assetDir(context.root, os.homedir()) : '')]).filter(([, image]) => image);
     const refs = mapped.filter(([source, { ref }]) => source !== ref && (
       item.t?.includes(source) || item.h?.includes(source)
       || !/^(?:data:|blob:|codex-(?:file|image):)/i.test(source) && (item.bodyFormat === 'markdown' || item.h?.includes('data-chat-image-ref'))
@@ -124,8 +126,9 @@ export async function readChatImage(id) {
     if (!reading.has(id)) reading.set(id, (async () => {
       const filePath = localFilePath(source.source);
       let data, localFile = false;
-      if (source.source.startsWith('codex-file:')) {
-        data = await readCodexImage(source.source.slice('codex-file:'.length));
+      const reader = nativeImageReader(source.source);
+      if (reader) {
+        data = await reader.read(source.source.slice(reader.scheme.length));
       } else if (filePath && path.isAbsolute(filePath)) {
         const actual = source.root ? await fs.promises.realpath(filePath) : filePath;
         if (source.root && !underRoot(source.root, actual)) throw new Error('图片不在原会话项目内');

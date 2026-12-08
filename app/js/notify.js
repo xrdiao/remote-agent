@@ -239,7 +239,7 @@ function openWin(id) {
   if (mode !== 'chat') setMode('chat', false);
   if (!authed) { pendingNotice = id; return false; }
   if (winTargetPending(target)) return true;
-  const reuse = currentApp === 'codex' && !target.project && winTargetReady({ ...target, threadId: undefined });
+  const reuse = agentFlag(currentApp, 'window', 'resumeThreadSocket') && !target.project && winTargetReady({ ...target, threadId: undefined });
   if (reuse && here.threadId) return openPickedSession(`thread:${here.windowId}:${here.threadId}`, '', false, target);
   return send({ t: 'attach', id: here.win, windowId: here.windowId || '', threadId: here.threadId || '', ...(here.project ? { project: here.project } : {}) }, target);
 }
@@ -336,7 +336,7 @@ async function runAgentMenuAction(id, action, extra, target, entry) {
   }
   projectEntry = entry;
   if (action === 'favorite') return setAgentFavorite(id, extra.favorite);
-  send(currentApp === 'codex' ? { t: action === 'rename' ? 'codexRename' : 'codexArchive', id, ...extra }
+  send(agentFlag(currentApp, 'window', 'legacyThreadActions') ? { t: action === 'rename' ? 'codexRename' : 'codexArchive', id, ...extra }
     : { t: 'sessionManage', id, action, ...extra });
   return renderAgentList();
 }
@@ -432,7 +432,7 @@ $('sheet').addEventListener('click', async e => {
         closeSheet(); return runAgentMenuAction(id, action, {}, target, entry);
       }
     }
-    if (b.dataset.agentAction === 'delete' || (b.dataset.agentAction === 'archive' && app !== 'codex')) {
+    if (b.dataset.agentAction === 'delete' || (b.dataset.agentAction === 'archive' && !agentFlag(app, 'window', 'legacyThreadActions'))) {
       const action = b.dataset.agentAction, label = action === 'delete' ? '删除' : '归档';
       if (!await ask(`${label}「${name}」？`, label)) return;
       closeSheet(); status(`正在${label}…`);
@@ -581,7 +581,7 @@ $('sheet').addEventListener('click', async e => {
       return send({ t: 'pickMenu', kind: 'codex-chat', label: 'Rename', name });
     }
     // Full access requires a deliberate second confirmation before the native RPC.
-    const confirmFullAccess = currentApp === 'codex' && b.dataset.kind === 'permission'
+    const confirmFullAccess = agentFlag(currentApp, 'menu', 'confirmFullAccess') && b.dataset.kind === 'permission'
       && b.dataset.label === 'Full access' && !b.classList.contains('cur');
     if (confirmFullAccess && !await ask('确定把所选 Codex 会话切换为「完全访问」？\n这允许访问网络与本机文件，并取消常规工具审批。正在生成的轮次只有审批审核方式可能立即更新，完整沙箱策略从下一轮生效。', '确认完全访问')) return;
     // Bypass Permissions lets the Agent run every tool call (commands, edits, deletes) without asking.
@@ -596,7 +596,7 @@ $('sheet').addEventListener('click', async e => {
     if (ws?.settingsContract !== 1 && !['codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
     return send({ t: 'pickMenu', kind: b.dataset.kind, label: b.dataset.label,
       ...(confirmFullAccess ? { confirmFullAccess: true } : {}),
-      ...(['codex', 'claude'].includes(currentApp) && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });
+      ...(agentFlag(currentApp, 'menu', 'modelUsesNativeId') && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });
   }
   if (b.dataset.chopen) { const diff = changeFiles.find(f => f.name === b.dataset.chopen)?.diff || ''; closeSheet(); return openFile(b.dataset.chopen, diff, true); }
   if (b.dataset.ch) {
@@ -658,7 +658,7 @@ $('sheet').addEventListener('click', async e => {
   else if (act === 'transfer') return openTransfer();
   else if (act === 'model') return requestMenu('model', '读取模型列表…');
   else if (act === 'mode') return requestMenu('mode', '读取模式列表…', b);
-  else if (act === 'permission') return requestMenu(currentApp === 'devin' && !lastChat?.permission ? 'mode' : 'permission', '读取权限…', b);
+  else if (act === 'permission') return requestMenu(agentFlag(currentApp, 'menu', 'modeAsPermission') && !lastChat?.permission ? 'mode' : 'permission', '读取权限…', b);
   else if (act === 'agentsRefresh') return openAgentList(true);
   else if (act === 'projects') return openProjectPicker();
   else if (act === 'projectNewChat') { if (projectEntry?.source === 'computer') ovShowConversation(); closeSheet(); status('正在新建对话…'); return send({ t: 'newProjectChat' }); }

@@ -1097,7 +1097,7 @@ function ovSessionMenu(key, anchor) {
   const r = ovRecs().find(r => r.key === key) || fusionWorkbenchRecords().find(r => r.key === key);
   if (!r) return;
   if (r.fusion) return showAgentActions(r.threadId, r.title, ['tasks', 'config', 'rename', 'stop', 'remove'], r, anchor);
-  const id = r.app === 'codex' ? `thread:${r.windowId}:${r.threadId}` : r.threadId;
+  const id = agentFlag(r.app, 'window', 'compositeThreadKey') ? `thread:${r.windowId}:${r.threadId}` : r.threadId;
   showAgentActions(id, r.title, null, r, anchor);
 }
 function ovMarkRead(key, run) {
@@ -1305,7 +1305,7 @@ async function ovOpen(target, diff = false) {
   if (target.win === 'fusion' && ovS.level !== 'favorites') { ovS.level = 'fusion'; ovS.proj = null; ovSaveHistory(); }
   const json = JSON.stringify(target), e = ovList.find(x => x.id === target.computer);
   if (e.c.key === currentComputer()?.key) return openWin(json);
-  const resume = mode === 'chat' && target.win.split(':')[0] === 'codex' && !e.foreign && resumableComputerSocket(e.c);
+  const resume = mode === 'chat' && agentFlag(target.win.split(':')[0], 'window', 'resumeThreadSocket') && !e.foreign && resumableComputerSocket(e.c);
   if (resume && computerBindingReady(resume)) {
     ovEnterRequested = false;
     const changing = useComputer(e.index), generation = connGen;

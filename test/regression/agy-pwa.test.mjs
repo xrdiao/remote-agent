@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const read = name => fs.readFile(new URL('../../app/' + name, import.meta.url), 'utf8');
 const [catalog, core, gate, notify, overview, sheets, relay, css, overviewCss, icon] = await Promise.all(
-  ['js/agent-catalog.js','js/core.js','js/gate.js','js/notify.js','js/overview.js','js/sheet-agents.js','js/relay-events.js','css/chat.css','css/overview.css','logo-agy.svg'].map(read));
+  ['js/agent-catalog.js','js/core.js','js/gate.js','js/notify.js','js/overview.js','js/sheet-agents.js','js/relay-events.js','css/driver-appearance.css','css/overview.css','logo-agy.svg'].map(read));
 const block = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to));
 const ui = catalog + '\n' + block(core, 'const agentNames', 'const store')
   + '\n' + core.match(/^const APP_VERSION = .*$/m)[0] + '\n';

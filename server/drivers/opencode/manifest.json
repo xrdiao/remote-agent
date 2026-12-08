@@ -36,6 +36,28 @@
       "fork": false,
       "extraActions": false,
       "permissionReceipt": true
+    },
+    "chat": {
+      "lazyToolDetails": true,
+      "structuredQuestionFallback": true
+    },
+    "window": {
+      "manualServerEndpoint": true
+    },
+    "icons": {
+      "dark": "logo-opencode-dark.svg",
+      "light": "logo-opencode-light.svg"
+    },
+    "assets": [
+      "logo-opencode-dark.svg",
+      "logo-opencode-light.svg",
+      "logo-opencode.svg"
+    ],
+    "translations": {
+      "en": {
+        "请在电脑运行 scripts/start-opencode.sh": "Run scripts/start-opencode.sh on the computer"
+      },
+      "patterns": []
     }
   },
   "task": {
@@ -85,5 +107,10 @@
       }
     }
   },
-  "registryOrder": 3
+  "registryOrder": 3,
+  "platform": {
+    "binaryEnv": "OPENCODE_BIN",
+    "pathName": "opencode",
+    "resolveFromPath": true
+  }
 }

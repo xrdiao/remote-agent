@@ -13,7 +13,10 @@
     "composer": {
       "queueOnBusy": true,
       "append": "claudeCanAppend",
-      "uuidRequestId": true
+      "uuidRequestId": true,
+      "localReferenceFallback": true,
+      "refreshAfterRestore": true,
+      "serviceFileReferenceFallback": true
     },
     "overviewOrder": 1,
     "connection": true,
@@ -40,8 +43,27 @@
       "goalResume": false
     },
     "chat": {
-      "forkFromMessage": true
-    }
+      "forkFromMessage": true,
+      "openForkedThread": true,
+      "lazyToolDetails": true,
+      "appendNotices": true
+    },
+    "menu": {
+      "standalonePermission": true,
+      "modelUsesNativeId": true,
+      "goal": true
+    },
+    "queue": {
+      "localQueueFallback": true
+    },
+    "icons": {
+      "dark": "logo-claude-dark.svg",
+      "light": "logo-claude-light.svg"
+    },
+    "assets": [
+      "logo-claude-dark.svg",
+      "logo-claude-light.svg"
+    ]
   },
   "task": {
     "order": 4,

@@ -1,31 +1,55 @@
 import { rendererTiming } from '../task-timing.mjs';
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { isLocalFileReference, codeBlockHtml, elicitationFields, elicitationForm } from '../../lib/shared-rules.mjs';
 import { IS_WIN, normPath, windowsFilePath, posixFilePath, localFilePath, pathKey, samePath, localFileUri, uriFilePath } from '../../lib/platform.mjs';
-import { chatImageReaders, cursorGeneratedImagePath } from './chat-image-sources.mjs';
-import { matchesDevinNativePrompt } from '../drivers/devin/prompt-receipt.mjs';
+import { chatImageReaders } from './chat-image-sources.mjs';
+import { agentDefinitions } from '../agents/definitions.mjs';
+import { activeDrivers } from '../config.mjs';
 
-const DIR = path.dirname(fileURLToPath(import.meta.url));
-// The transcript fragments share one closure and retain their declaration order.
-const CHAT_FRAGMENTS = [
-  '../drivers/shared/page/chat-items.js', '../drivers/devin/page/chat-devin-transcript.js',
-  '../drivers/cursor/page/chat-cursor-times.js', '../drivers/cursor/page/chat-native-items.js', '../drivers/shared/page/chat-native-items.js', '../drivers/cursor/page/chat-extract.js', '../drivers/devin/page/chat-extract.js', '../drivers/shared/page/chat-extract.js',
-];
-const FRAGMENTS = [
-  '../drivers/shared/page/common.js', '../drivers/shared/page/composer-target.js', '../drivers/devin/page/devin-composer.js', '../drivers/devin/page/devin.js', '../drivers/cursor/page/menus.js', '../drivers/devin/page/menus.js', '../drivers/shared/page/menus.js', CHAT_FRAGMENTS, '../drivers/cursor/page/composer.js', '../drivers/devin/page/composer.js', '../drivers/shared/page/composer.js', 'controls.js',
-  '../drivers/cursor/page/agents.js', '../drivers/devin/page/agents.js', '../drivers/shared/page/agents.js', '../drivers/cursor/page/settings.js', '../drivers/devin/page/settings.js', '../drivers/shared/page/settings.js', '../drivers/devin/page/turn-receipt.js', '../drivers/cursor/page/turn-receipt.js', '../drivers/cursor/page/session-actions.js', '../drivers/devin/page/session-actions.js', '../drivers/shared/page/session-actions.js', '../drivers/cursor/page/compatibility.js', '../drivers/devin/page/compatibility.js', '../drivers/shared/page/compatibility.js', 'exports.js',
-];
-const readFragment = file => fs.readFileSync(path.join(DIR, file), 'utf8');
-const sources = FRAGMENTS.map(fragment =>
-  (Array.isArray(fragment) ? fragment.map(readFragment).join('') : readFragment(fragment)).replace(/\s+$/, ''));
-const SHARED_SRC = `const IS_WIN = ${IS_WIN};
+const driverRoot = new URL('../drivers/', import.meta.url);
+const drivers = Object.values(agentDefinitions).filter(entry => activeDrivers.has(entry.id) && entry.page);
+const shared = [
+  [0, "page/common.js"],
+  [1, "page/composer-target.js"],
+  [6, "page/menus.js"],
+  [7, "page/chat-items.js"],
+  [11, "page/chat-native-items.js"],
+  [14, "page/chat-extract.js"],
+  [17, "page/composer.js"],
+  [21, "page/agents.js"],
+  [24, "page/settings.js"],
+  [29, "page/session-actions.js"],
+  [32, "page/compatibility.js"],
+].map(([order, name]) => [order, new URL('shared/' + name, driverRoot)]);
+const own = [
+  [18, "controls.js"],
+  [33, "exports.js"],
+].map(([order, name]) => [order, new URL(name, import.meta.url)]);
+const extensions = drivers.flatMap(entry => entry.page.fragments
+  .map(([order, name]) => [order, new URL(entry.id + '/' + name, driverRoot)]));
+const sources = [...shared, ...own, ...extensions].sort(([a], [b]) => a - b)
+  .map(([, url]) => fs.readFileSync(url, 'utf8').trimEnd());
+const prelude = drivers.find(entry => entry.page.focusPrelude);
+const FOCUS_PRELUDE_SRC = prelude
+  ? fs.readFileSync(new URL(prelude.id + '/' + prelude.page.focusPrelude, driverRoot), 'utf8') : '';
+const COMPOSER_TARGET_SRC = fs.readFileSync(new URL('shared/page/composer-target.js', driverRoot), 'utf8');
+const bindings = await Promise.all(drivers.map(async entry => {
+  const { rendererBindings } = await import(new URL(entry.id + '/page-bindings.mjs', driverRoot));
+  return rendererBindings;
+}));
+const rendererBindings = bindings.flatMap(Object.entries).map(([name, value]) =>
+  'const ' + name + ' = ' + value.toString() + ';').join('\n');
+const rendererProfiles = Object.fromEntries(drivers.map(entry => [entry.id, entry.page.profile]));
+export const rendererPrelude = `const rendererProfile = ${JSON.stringify(rendererProfiles)};
+const rendererUses = (app, profile) => rendererProfile[app] === profile;
+const appForRenderer = profile => Object.keys(rendererProfile).find(app => rendererUses(app, profile));`
+  + fs.readFileSync(new URL('shared/page/optional.js', driverRoot), 'utf8');
+const SHARED_SRC = `${rendererPrelude}
+const IS_WIN = ${IS_WIN};
 const taskTiming = ${JSON.stringify(rendererTiming())};
 const { imageSource, markdownImageSources, nativeImageSources, generatedImageSources, mergeImageSources, isImageTool } = (${chatImageReaders.toString()})();
-const cursorGeneratedImagePath = ${cursorGeneratedImagePath.toString()};
-const devinNativePromptMatches = ${matchesDevinNativePrompt.toString()};
+${rendererBindings}
 const normPath = ${normPath.toString()};
 const fileURLToPath = value => {
   const uri = new URL(value);
@@ -42,10 +66,8 @@ const localFileUri = ${localFileUri.toString()};
 const uriFilePath = ${uriFilePath.toString()};
 const elicitationFields = ${elicitationFields.toString()};
 const RemoteAgentRules = { isLocalFileReference: ${isLocalFileReference.toString()}, codeBlockHtml: ${codeBlockHtml.toString()}, elicitationFields, elicitationForm: ${elicitationForm.toString()} };`;
-const DEVIN_COMPOSER_SRC = sources[FRAGMENTS.indexOf('../drivers/devin/page/devin-composer.js')];
-const COMPOSER_TARGET_SRC = sources[FRAGMENTS.indexOf('../drivers/shared/page/composer-target.js')];
 const PAGE_FACTORY = '((remoteContext = null) => {\n' + SHARED_SRC + '\n' + sources.join('\n') + '\n})';
 const PAGE_SRC = PAGE_FACTORY + '()';
 const PAGE_VERSION = createHash('sha256').update(PAGE_FACTORY).digest('hex');
 const helpersCall = (call, context = null) => `${context ? PAGE_SRC.slice(0, -2) + '(' + JSON.stringify(context) + ')' : PAGE_SRC}.${call}`;
-export { PAGE_SRC, PAGE_FACTORY, PAGE_VERSION, helpersCall, DEVIN_COMPOSER_SRC, COMPOSER_TARGET_SRC };
+export { PAGE_SRC, PAGE_FACTORY, PAGE_VERSION, helpersCall, FOCUS_PRELUDE_SRC, COMPOSER_TARGET_SRC };

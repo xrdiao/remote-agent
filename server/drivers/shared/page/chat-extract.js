@@ -7,30 +7,30 @@
   const extract = (history = false, knownTurns = [], pageSize = 0, nativeCursor = false) => {
     if (nativeCursor) return cursorCurrentChat(extract(history, knownTurns), pageSize || 120);
     if (remoteContext) return nativeConversationChat(history, pageSize || 120);
-    const log = devinLog();
+    const log = tabbedTranscript();
     const devinThread = log && (devinNodeSessionId(log) || activeThread());
     const devinData = devinThread && devinSessionData(devinThread);
     const devinPage = devinData?.messages?.length ? devinHistoryPage(devinMessages(devinThread, devinData), 120) : null;
-    const panel = log || (devinSurface() ? null : findPanel());
+    const panel = log || (tabbedSurface() ? null : findPanel());
     if (!panel && !log) {
       const modelEl = modelButton();
       const home = !hasComposer() && !activeThread() && agentList().length > 0;
-      if (!modelEl && !hasComposer() && !home && !devinSurface() && !doc.querySelector('[data-request-input-dismiss]')) return null;
+      if (!modelEl && !hasComposer() && !home && !tabbedSurface() && !doc.querySelector('[data-request-input-dismiss]')) return null;
       return {
         _revision: chatRevision(), rect: [0, 0, 0, 0],
         items: [],
         capacityPresent: false,
-        ...(devinSurface() || home ? { empty: true } : {}),
+        ...(tabbedSurface() || home ? { empty: true } : {}),
         global: [],
         busy: isBusy(),
-        queued: queued(),
+        queued: legacyQueueRows(),
         subagents: subagents(),
         changed: changedCount(),
-        ...(devinSurface() ? { session: devinSession(), workdir: workdirInfo(), devinActions: devinActionProfile(activeThread()) } : {}),
+        ...(tabbedSurface() ? { session: devinSession(), workdir: workdirInfo(), devinActions: devinActionProfile(activeThread()) } : {}),
         readonly: !hasComposer(),
-        mode: devinSurface() && activeThread() ? nativeSessionInfo('devin', activeThread(), 'mode').items.find(item => item.checked)?.label || null
-          : devinModeChip()?.innerText.trim() || CONTROLS.mode()?.innerText.trim() || null,
-        ...(devinSurface() ? { surface: devinSurface() } : {}),
+        mode: tabbedSurface() && activeThread() ? nativeSessionInfo(appForRenderer('tabbed-session'), activeThread(), 'mode').items.find(item => item.checked)?.label || null
+          : tabbedModeChip()?.innerText.trim() || CONTROLS.mode()?.innerText.trim() || null,
+        ...(tabbedSurface() ? { surface: tabbedSurface() } : {}),
         model: agentModelName(),
         permission: permissionLabel(), effort: effortName(),
         thread: activeThread(),
@@ -40,7 +40,7 @@
       };
     }
     const r = (log || panel)?.getBoundingClientRect() || { x: 0, y: 0, width: 0, height: 0 };
-    const bubbleTimes = log ? null : cursorBubbleTimes();
+    const bubbleTimes = log ? null : editorBubbleTimes();
     const items = log ? devinItems(log, devinPage) : (panel ? topItems(panel) : []).flatMap(el => {
       const thoughts = thinkingInside(el).map((th, n) => thinkingItem(th, el, n));
       if (isThinking(el)) return thoughts.length ? thoughts : [thinkingItem(el, el, 0)];
@@ -50,7 +50,7 @@
         if (at) main.sentAt = at;
       }
       if (main.k === 'assistant' && !main.h && !main.b && !main.images?.length) return thoughts;
-      return [...thoughts, ...(main.k === 'tool' ? cursorToolItems(el) : [main])];
+      return [...thoughts, ...(main.k === 'tool' ? editorToolItems(el, main) : [main])];
     });
     const global = (panel ? buttonsIn(panel, true) : []).filter(x => !inItem(x.el) && !inQn(x.el)
       && !x.el.hasAttribute('data-request-input-dismiss') && !/^stop generation\b/i.test(x.label)).map(x => x.label);
@@ -65,27 +65,27 @@
       items,
       global,
       busy: isBusy(),
-      queued: devinSurface() ? devinQueued() : queued(),
-      ...(devinLog() ? { queuedCount: devinQueueCount() } : {}),
+      queued: tabbedSurface() ? devinQueued() : legacyQueueRows(),
+      ...(tabbedTranscript() ? { queuedCount: devinQueueCount() } : {}),
       subagents: subagents(),
       changed: changedCount(),
       questions: questionData, ...chatQuestionWaiting(questionData),
       ...(log ? { devinTurnStart: items.filter(it => it.k === 'human' && Number.isFinite(it.sentAt)).at(-1)?.sentAt ?? null } : {}),
-      ...(devinLog() ? { session: devinSession() } : {}),
-      ...(devinSurface() ? { workdir: workdirInfo() } : {}),
+      ...(tabbedTranscript() ? { session: devinSession() } : {}),
+      ...(tabbedSurface() ? { workdir: workdirInfo() } : {}),
       readonly: !hasComposer(),
-      mode: devinSurface() && activeThread() ? nativeSessionInfo('devin', activeThread(), 'mode').items.find(item => item.checked)?.label || null
-        : devinModeChip()?.innerText.trim() || (modeEl ? modeEl.innerText.trim() || modeEl.dataset.mode : null),
+      mode: tabbedSurface() && activeThread() ? nativeSessionInfo(appForRenderer('tabbed-session'), activeThread(), 'mode').items.find(item => item.checked)?.label || null
+        : tabbedModeChip()?.innerText.trim() || (modeEl ? modeEl.innerText.trim() || modeEl.dataset.mode : null),
       permission: permissionLabel(), effort: effortName(),
       thread: activeThread(),
       title: agentState()?.title || '',
       model: agentModelName(),
       context: contextPct(),
-      performance: log || devinSurface()
-        ? nativePerformance('devin', activeThread(), agentRun('devin', activeThread()), agentModelName(), devinSessionData(activeThread()))
+      performance: log || tabbedSurface()
+        ? nativePerformance(appForRenderer('tabbed-session'), activeThread(), agentRun(appForRenderer('tabbed-session'), activeThread()), agentModelName(), devinSessionData(activeThread()))
         : null,
       draft: composerDraft(),
-      ...(devinSurface() ? { surface: devinSurface(), devinActions: devinActionProfile(activeThread()) } : {}),
+      ...(tabbedSurface() ? { surface: tabbedSurface(), devinActions: devinActionProfile(activeThread()) } : {}),
     };
   };
   const nativeMarkdownItem = (id, kind, text, at, images = []) => ({ i: id, k: kind, t: text,
@@ -93,14 +93,14 @@
     ...(kind === 'assistant' ? { bodyFormat: 'markdown', h: esc(text).replace(/\n/g, '<br>') } : {}),
     ...(images.length ? { images } : {}) });
   const nativeConversationChat = async (history, limit, beforeItem = null, context = remoteContext) => {
-    if (context.app === 'devin') return devinReadSession(context.threadId,
+    if (rendererUses(context.app, 'tabbed-session')) return devinReadSession(context.threadId,
       () => nativeConversationData(history, limit, beforeItem, context));
     return nativeConversationData(history, limit, beforeItem, context);
   };
   const nativeConversationData = async (history, limit, beforeItem, context) => {
     const { app, threadId: thread } = context;
     let items = [], earlier = false, before = 0, questions = null, title = '', draft, performanceData;
-    if (app === 'cursor') {
+    if (rendererUses(app, 'editor-service')) {
       const { data, capability, decisions } = cursorPendingTool(thread);
       performanceData = data;
       const end = history && typeof beforeItem === 'string'
@@ -148,26 +148,26 @@
     }
     const scopes = [], run = agentRun(app, thread, scopes), changed = items.filter(item => item.kind === 'edit').length;
     const waiting = nativeWaiting(app, thread) || {};
-    if (app === 'devin' && questions?.requests?.length) Object.assign(waiting, {
+    if (rendererUses(app, 'tabbed-session') && questions?.requests?.length) Object.assign(waiting, {
       waiting: JSON.stringify([thread, ...questions.requests.map(request => request.id)]),
       waitingKind: questions.requests.some(request => !request.id.startsWith('devin-permission:')) ? 'question' : '',
       waitingText: questions.requests.map(request => request.text).join('\n'),
     });
     return { thread, title, items, global: [], rect: [0, 0, 0, 0], busy: run?.status === 'running', readonly: false,
       _nativeState: { thread, title, run, busy: run?.status === 'running', host: remoteContext.host, workspace: remoteContext.cwd, ...waiting },
-      queued: app === 'cursor' ? (cursorPendingTool().data.queueItems || []).map(item => ({ id: item.id, t: item.query, src: 'cursor' })) : devinQueued(thread),
+      queued: rendererUses(app, 'editor-service') ? (cursorPendingTool().data.queueItems || []).map(item => ({ id: item.id, t: item.query, src: 'cursor' })) : devinQueued(thread),
       questions, ...chatQuestionWaiting(questions), changed, subagents: [], earlier, historyBefore: before,
-      model: agentModelName(), effort: effortName(), permission: null, context: app === 'devin' ? contextPct() : null,
-      ...((app === 'devin' || app === 'cursor') ? { mode: nativeSessionInfo(app, thread, 'mode').items.find(item => item.checked)?.label || null } : {}),
+      model: agentModelName(), effort: effortName(), permission: null, context: rendererUses(app, 'tabbed-session') ? contextPct() : null,
+      ...((rendererUses(app, 'tabbed-session') || rendererUses(app, 'editor-service')) ? { mode: nativeSessionInfo(app, thread, 'mode').items.find(item => item.checked)?.label || null } : {}),
       performance: nativePerformance(app, thread, run, agentModelName(), performanceData),
       ...(draft !== undefined ? { draft } : {}),
-      ...(app === 'devin' ? { surface: devinSurface(), devinActions: devinActionProfile(thread),
+      ...(rendererUses(app, 'tabbed-session') ? { surface: tabbedSurface(), devinActions: devinActionProfile(thread),
         session: { key: thread, cwd: remoteContext.cwd }, workdir: { cwd: remoteContext.cwd } } : {}),
       ...(run?.startedAt ? { generation: { start: run.startedAt, end: run.status === 'running' ? null : run.completedAt || null } } : {}) };
   };
   const contextPct = () => {
-    if (devinSurface()) {
-      const thread = remoteContext?.app === 'devin' ? remoteContext.threadId : activeThread();
+    if (tabbedSurface()) {
+      const thread = rendererUses(remoteContext?.app, 'tabbed-session') ? remoteContext.threadId : activeThread();
       const usage = devinSessionData(thread)?.status?.contextUsage;
       return usage?.size > 0 ? { pct: Math.round(Math.min(100, usage.used / usage.size * 100)), basis: 'used' } : null;
     }

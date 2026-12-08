@@ -7,7 +7,7 @@ import { buildFilePreview } from '../file-preview.mjs';
 import { themeFor } from '../../lib/theme.mjs';
 import { gitMarks, agentMarks, parseGitDiff, lastCommitMarks } from '../../lib/marks.mjs';
 import { IS_WIN, mod, pathKey, localFilePath } from '../../lib/platform.mjs';
-import { CDP_URL, EDITORS } from '../config.mjs';
+import { defaultEditorUrl, EDITORS } from '../config.mjs';
 import { helpersCall } from '../page/build.mjs';
 import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { SourceRef } from '../session/source-ref.mjs';
@@ -139,7 +139,7 @@ export const methods = {
   // themeFor); falls back to a shiki builtin matching the phone's light/dark
   // choice (sent via {t:'appTheme'}).
   async fileTheme() {
-    const port = Number(new URL(EDITORS.find(e => e.app === this.app)?.url || CDP_URL).port);
+    const port = Number(new URL(EDITORS.find(e => e.app === this.app)?.url || defaultEditorUrl()).port);
     const theme = await themeFor(this.app, { port });
     return theme || (this.dark === false ? 'light-plus' : 'dark-plus');
   },

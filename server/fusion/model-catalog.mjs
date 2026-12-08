@@ -8,8 +8,8 @@ const DAY = 24 * 60 * 60 * 1000;
 const SOURCES = [
   { id: 'models.dev', url: 'https://models.dev/api.json', kind: 'model-catalog' },
   { id: 'openrouter', url: 'https://openrouter.ai/api/v1/models', kind: 'model-catalog' },
-  { id: 'codex-billing', app: 'codex', url: 'https://learn.chatgpt.com/docs/pricing.md', kind: 'official-software-document' },
-  { id: 'cursor-billing', app: 'cursor', url: 'https://prod.cursor.com/help/models-and-usage/usage-limits', kind: 'official-software-document' },
+  ...Object.values(agentDefinitions).flatMap(({ id, fusion }) => (fusion?.referenceSources || []).map(source => ({ ...source, app: id })))
+    .sort((a, b) => a.order - b.order).map(({ order, ...source }) => source),
 ];
 const short = (value, length) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, length);
 const suffix = id => id.slice(id.indexOf('/') + 1);

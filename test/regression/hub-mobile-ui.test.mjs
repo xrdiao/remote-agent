@@ -136,6 +136,9 @@ test('Hub computers show Hub management in the main menu and are skipped by Sele
     supportsCapability: () => false, I18N: { tr: s => s }, esc: String, themeName: () => 'auto',
     nativeNotify: () => false, APP_VERSION: 'v588', CONN_HOST_SVG: '', openSheet: (_kind, text) => { html = text; },
   });
+  ui.load('agent-catalog');
+  const core = read('app/js/core.js');
+  ui.run(core.slice(core.indexOf('const agentUi'), core.indexOf('const store')));
   ui.load('sheet-devices', 'sheet-main-menu');
   ui.run('bindAutostartSwitch = () => {}; showMainMenu()');
   assert.match(html, /data-act="hubSettings"/);

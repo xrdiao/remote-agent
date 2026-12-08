@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { approvalApi } from './approval.mjs';
 import { pairedHubApi } from './paired-hub.mjs';
@@ -51,7 +52,7 @@ function deviceView(d, current) {
 async function actOnWindow(deviceId, { win, threadId, act, index, text, question }) {
   const wins = await listWindows();
   const w = wins.find(x => x.id === String(win));
-  if (!w || w.app !== 'devin') throw new Error('找不到这个窗口，或它不支持通知里的操作');
+  if (!w || !agentDefinitions[w.app]?.ui?.window?.notificationReplies) throw new Error('找不到这个窗口，或它不支持通知里的操作');
   return withTemporarySession({ readyState: 3, send() {} }, deviceId, async s => {
     s.cdp = new Cdp(w.ws);
     await s.cdp.connect();

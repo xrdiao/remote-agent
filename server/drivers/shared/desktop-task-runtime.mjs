@@ -1,3 +1,4 @@
+import { desktopEditorApp } from '../../agents/platform-catalog.mjs';
 import { timing } from '../../task-timing.mjs';
 import { failDesktopTask as fail } from './desktop-task-errors.mjs';
 import { agentDefinitions, taskCatalogAgentIds as NAMES, isDesktopDispatchAgent as desktopDispatchApp } from '../../agents/definitions.mjs';
@@ -10,15 +11,14 @@ import { automaticSessionReason, rememberRoutingSettings, reusableSessionReason,
 import { leaseWindow } from '../../window-use.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { helpersCall } from '../../page/build.mjs';
-import { IS_WIN, devinEditorApp } from '../../../lib/platform.mjs';
+import { IS_WIN } from '../../../lib/platform.mjs';
 import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 import { cdpRead } from '../../cdp.mjs';
 import { assertNativeProject, nativeSettingWriter, readNativeContext, inspectNativeWindow, inspectDesktopDispatchWindow,
   readDesktopDispatchSettings, prepareNativeView, createNativeSessionOnView } from './window-session.mjs';
 import { isNativeWindowChange, retryNativeWindowRead } from './desktop-task-context.mjs';
-import { codexTaskEnvironment, codexRouteReadback, evaluateCodexBackend, isBackendRow } from '../codex/task/environment.mjs';
-import { prepareCursorNativeQuestion, prepareCursorNativePermission } from '../cursor/task-native.mjs';
+import { getAgent } from '../../agents/registry-access.mjs';
 
 const desktopWindowDispatches = new Map();
 
@@ -34,8 +34,12 @@ async function onDesktopDispatchWindow(app, windowId, action) {
   try { return await current; }
   finally { if (desktopWindowDispatches.get(key) === current) desktopWindowDispatches.delete(key); }
 }
-const CODEX_BACKEND = 'backend';
-const CODEX_CREATION_TRANSPORT = 'codex:app-server';
+const backgroundTask = app => agentDefinitions[app]?.task?.backgroundDesktop;
+const isBackground = row => {
+  const background = backgroundTask(row.app);
+  return !!background && background.windowId === row.windowId;
+};
+const desktopHook = app => getAgent(app)?.desktopTask;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
 const str = value => value == null ? '' : String(value);
@@ -74,7 +78,13 @@ function selectArgs(args, withMessage = false) {
 
 async function evaluate(row, app, native, env, deviceId) {
   if (row.host) return { ok: false, reason: 'remote_session' };
-  if (isBackendRow(row, app, env)) return evaluateCodexBackend(row, env, deviceId);
+  if (isBackground(row)) {
+    const evaluate = desktopHook(app)?.evaluateBackground;
+    if (evaluate) return evaluate(row, env, deviceId);
+    const info = await env.backendInfo?.(row.threadId, deviceId, row);
+    if (!info?.exists || !info.allowed || !info.ready) return { ok: false, reason: backgroundTask(app).unavailable };
+    return { ok: true, backend: true, writer: !!info.writer, writable: info.writable, resumable: info.resumable };
+  }
   if (row.dormant) return { ok: false, reason: 'native_window_not_ready' };
   const targets = (native.targets || []).filter(item => item.app === app
     && str(item.pageId || item.id) === str(row.windowId) && item.ws);
@@ -125,8 +135,8 @@ async function selectCreatedSession(id, sel, env, reviewer, args) {
   if (!proof || proof.task_id !== args.operation_id || proof.app !== sel.app || proof.project !== args.project_path
       || proof.window_id !== sel.windowId || proof.thread_id !== sel.threadId || !proof.transport
       || typeof env.readContext !== 'function') fail('native_creation_identity_mismatch');
-  if (sel.app === 'codex' && sel.windowId === CODEX_BACKEND) {
-    if (proof.transport !== CODEX_CREATION_TRANSPORT) fail('native_creation_identity_mismatch');
+  if (isBackground(sel)) {
+    if (proof.transport !== backgroundTask(sel.app).transport) fail('native_creation_identity_mismatch');
     const selected = await selectSession(id, sel, env, reviewer, args.project_path, null, true);
     const context = await env.readContext(sel, selected.native);
     assertNativeProject(context, args.project_path, sel.threadId);
@@ -190,7 +200,7 @@ async function selectCreatedSession(id, sel, env, reviewer, args) {
 
 function attachRequest(row, app, native, backend) {
   const windowId = str(row.windowId), threadId = str(row.threadId);
-  if (backend) return { req: { id: 'codex', windowId: CODEX_BACKEND, threadId, backend: true }, windows: [] };
+  if (backend) return { req: { id: app, windowId: backgroundTask(app).windowId, threadId, backend: true }, windows: [] };
   const target = native.targets.find(item => item.app === app
     && str(item.pageId || item.id) === windowId && item.ws);
   return { req: { id: windowId, windowId, threadId, projectSwitch: true }, windows: [target] };
@@ -200,9 +210,9 @@ function assertBinding(view, row, app, backend) {
   if (!view) fail('binding_mismatch');
   const windowId = str(row.windowId), threadId = str(row.threadId);
   const actualWindow = str(view.windowId);
-  const expectedWindow = backend ? CODEX_BACKEND : windowId;
+  const expectedWindow = backend ? backgroundTask(app).windowId : windowId;
   if (view.app !== app || str(view.threadId) !== threadId || actualWindow !== expectedWindow
-      || backend && view.nativeTransport !== CODEX_BACKEND) fail('binding_mismatch');
+      || backend && view.nativeTransport !== expectedWindow) fail('binding_mismatch');
 }
 
 async function sameProject(workspace, project) {
@@ -230,9 +240,10 @@ async function createRealDeps() {
     if (!source) fail('native_cdp_unavailable');
     return source;
   };
-  const codex = codexTaskEnvironment();
+  const background = Object.values(registry.AGENT_REGISTRY).find(agent => agent.desktopTask?.environment);
+  const backgroundEnv = background?.desktopTask.environment() || {};
   return {
-    ...codex,
+    ...backgroundEnv,
     validDevice: async id => {
       const row = authModule.listDevices().find(device => device.id === id);
       return !!row && !authModule.needsTotp(row);
@@ -251,7 +262,7 @@ async function createRealDeps() {
         const targets = native.targets.filter(target => target.app === app && target.ws);
         const results = await Promise.allSettled(targets.map(async target => {
           const source = sourceFor({ app, windowId: target.pageId || target.id }, native);
-          if (app === 'cursor' || !requested.model) {
+          if ((agentDefinitions[app]?.task?.rendererProfile === 'editor-service') || !requested.model) {
             const state = await inspectDesktopDispatchWindow(source.cdp, source.cdp, app, sessionProject);
             if (!await sameProject(state.workspace, project.root)) return null;
           }
@@ -263,8 +274,7 @@ async function createRealDeps() {
         return resolved.size === 1 ? resolved.values().next().value : {};
       }
       if (requested.model && requested.effort) return requested;
-      if (app !== 'codex') return requested;
-      return codex.routingTarget(project, requested);
+      return app === background?.id ? backgroundEnv.routingTarget(project, requested) : requested;
     },
     async readDesktopSetting(row, native, kind) {
       const source = sourceFor(row, native);
@@ -274,14 +284,14 @@ async function createRealDeps() {
     },
     desktopRoutingSettings: (row, native, fresh) => readDesktopDispatchSettings(row, native.targets, sel => sourceFor(sel, native), fresh),
     async routingSettings(row, native, diagnostic) {
-      if (isBackendRow(row, row.app, {})) return codex.routingSettings(row, native, diagnostic);
+      if (isBackground(row)) return backgroundEnv.routingSettings(row, native, diagnostic);
       const source = sourceFor(row, native);
       return source.cdp.evaluate(helpersCall(`nativeSessionInfo(${JSON.stringify(row.app)}, ${JSON.stringify(row.threadId)}, 'settings')`),
         { timeout: timing('desktop_target_read') });
     },
     projectMatches: sameProject,
     readContext: async (sel, info) => {
-      if (isBackendRow(sel, sel.app, {})) return codex.readBackendContext(sel);
+      if (isBackground(sel)) return backgroundEnv.readBackendContext(sel);
       return readNativeContext(sourceFor(sel, info).cdp, sel.app, sel.threadId);
     },
     // The shared overview manager reads the original directory key and resolves ownership itself.
@@ -292,14 +302,14 @@ async function createRealDeps() {
       const source = sourceFor({ app: target.app, windowId: target.pageId || target.id });
       const trust = await source.cdp.evaluate(helpersCall('workspaceTrustState()'));
       if (!trust?.required) return null;
-      const roots = await files.editorRoots(source.cdp, devinEditorApp).catch(() => []);
+      const roots = await files.editorRoots(source.cdp, desktopEditorApp(target.app, IS_WIN)).catch(() => []);
       return { roots };
     },
     windowState: async (target, desktopDispatch, sessionProject = false) => {
       const source = sourceFor({ app: target.app, windowId: target.pageId || target.id });
       if (desktopDispatch) return inspectDesktopDispatchWindow(source.cdp, source.cdp, target.app, sessionProject);
       const state = await inspectNativeWindow(source.cdp, target.app);
-      if (IS_WIN && target.app === 'devin' && await source.cdp.evaluate(helpersCall('devinSurface()')) !== 'editor')
+      if (IS_WIN && (agentDefinitions[target.app]?.task?.rendererProfile === 'tabbed-session') && await source.cdp.evaluate(helpersCall('devinSurface()')) !== 'editor')
         return { ...state, creationReady: false };
       if (state.context) return { ...state, workspace: state.context.cwd, host: state.context.host,
         ambiguous: state.context.roots?.length !== 1 };
@@ -307,22 +317,22 @@ async function createRealDeps() {
       const editor = new native.NativeCdp(target.editorWs || target.ws, target.app);
       try {
         await editor.connect();
-        const roots = await files.editorRoots(editor, target.app === 'devin' ? devinEditorApp : target.app);
+        const roots = await files.editorRoots(editor, desktopEditorApp(target.app, IS_WIN));
         return { ...state, workspace: roots[0]?.root, host: roots[0]?.host, ambiguous: roots.length !== 1 };
       } finally { editor.close(); }
     },
     exactCancel: async (row, receipt, checkOnly, options) => {
-      const verified = await codex.exactBackendCancel(row, receipt, options);
+      const verified = await backgroundEnv.exactBackendCancel(row, receipt, options);
       if (checkOnly) return { supported: true, binding: verified.binding, turnId: verified.turn.turnId,
         generationId: verified.turn.generationId };
       const ack = await verified.stop();
       return { supported: true, state: ack === true ? 'ACKNOWLEDGED' : 'UNKNOWN',
         reason: ack === true ? '' : 'native_cancel_receipt_unconfirmed', basis: 'native_exact_turn_ack' };
     },
-    prepareQuestion: (row, receipt, pending, options) => prepareCursorNativeQuestion(
+    prepareQuestion: (row, receipt, pending, options) => desktopHook(row.app)?.prepareQuestion?.(
       sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, pending, options),
     preparePermission: (row, receipt, pending, options) => {
-      return prepareCursorNativePermission(sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, pending, options);
+      return desktopHook(row.app)?.preparePermission?.(sourceFor({ app: row.app, windowId: row.windowId }), row, receipt, pending, options);
     },
     newRequestId: async () => crypto.randomUUID(),
     withSession: (id, client, action) => sessionModule.withTemporarySession(client, id, action),
@@ -332,7 +342,7 @@ async function createRealDeps() {
       for (let i = 0; i < timing('desktop_event_ack_attempts') && !ready(); i++) await new Promise(resolve => setTimeout(resolve, timing('desktop_event_ack_poll')));
     },
     progress: async (id, row, args) => {
-      const readback = await codex.backendProgress(row, args);
+      const readback = await backgroundEnv.backendProgress?.(row, args);
       if (readback) return readback;
       const readPreview = async () => {
         let base;
@@ -440,15 +450,6 @@ async function createDesktopTaskSession(env, id, task, auth, reviewer, beforeCre
   }
 }
 
-export async function hasReadyCursorSession(deviceId, sessions, deps) {
-  const env = await resolveDeps(deps);
-  const native = await env.nativeInfo(deviceId, 'cursor');
-  for (const row of sessions) {
-    if ((await evaluate(row, 'cursor', native, env, deviceId)).ok) return true;
-  }
-  return false;
-}
-
 export async function readDesktopCatalog(device, reviewer, deps, options) {
   const env = await resolveDeps(deps), id = deviceIdOf(device);
   if (!await env.validDevice(id)) fail('device_pairing_revoked');
@@ -467,7 +468,7 @@ export async function probeDesktopAgent(app, { env, id, rows, reviewer, native }
   const [verdicts, base, canCreateSession] = await Promise.all([
     Promise.all(list.map(row => evaluate(row, app, native, env, id))),
     env.capabilities(app),
-    app === 'codex' ? canCreateCodexSession(env)
+    backgroundTask(app) ? canCreateCodexSession(env)
       : creationWindows(app, '', native, env, reviewer, desktopDispatchApp(app)).then(ready => ready.length > 0),
   ]);
   const sessions = [], limited = [];
@@ -610,9 +611,9 @@ export async function reusableNativeSessions(device, { app, project, model, effo
   const queueCandidates = [];
   for (const row of sessions.slice().sort((a, b) => order(a) - order(b))) {
     if (row.app !== app) continue;
-    const backendQueue = app === 'codex' && when === 'queue' && row.windowId === CODEX_BACKEND;
+    const backendQueue = when === 'queue' && isBackground(row);
     const inFlight = backendQueue && auth.inFlight?.(row) === true;
-    if (row.app === 'codex' && row.windowId === CODEX_BACKEND && row.readOnly && !inFlight) continue;
+    if (isBackground(row) && row.readOnly && !inFlight) continue;
     const filtered = routingDirectoryRejection(row, desktopDispatch, seen, auth, project);
     if (filtered) {
       diagnostic?.candidate(filtered, !row.host && row.workspace === project.root && filtered !== 'access_denied' ? row.threadId : null);
@@ -640,7 +641,7 @@ export async function reusableNativeSessions(device, { app, project, model, effo
     catch { readFailed = true; }
     if (actual) rememberRoutingSettings(row, actual);
     const reason = automaticSessionReason(target, row, actual);
-    const readback = diagnostic && codexRouteReadback(row, target, actual, readFailed);
+    const readback = diagnostic && desktopHook(app)?.routingReadback?.(row, target, actual, readFailed);
     if (!reusableSessionReason(reason)) {
       diagnostic?.candidate(reason, row.threadId, readback);
       reasons.add(reason);
@@ -666,7 +667,7 @@ export async function reusableNativeSessions(device, { app, project, model, effo
     }
     diagnostic?.candidate(reason, row.threadId, readback);
     const selected = { window_id: row.windowId, thread_id: row.threadId, sessionRoute: 'reused', reason, settings: defaults };
-    if (app !== 'codex' || when !== 'queue') return selected;
+    if (!backgroundTask(app) || when !== 'queue') return selected;
     if (reason === 'exact_tuple_queue' || inFlight) queueCandidates.push(selected);
     else idleQueueTarget ??= selected;
   }
@@ -806,7 +807,7 @@ async function readDesktopNativeSetting(device, args, auth, deps) {
 
 export const desktopTaskTransport = Object.freeze({
   resolveDeps, deviceIdOf, requireScope, selectArgs, selectSession, evaluate, creationWindows,
-  sameProject, fail, codexRouteReadback,
+  sameProject, fail,
   createDesktopTaskSession, withNativeControl, readDesktopNativeSetting, manageNativeSession,
   routeSession: reusableNativeSessions,
 });

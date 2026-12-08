@@ -1,3 +1,4 @@
+import { agentFlag } from './fixtures/pwa-driver-flags.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
@@ -22,7 +23,7 @@ function questionView(app) {
     addEventListener() {}, contains: () => false, querySelector: selector => selector === '.qnCard' ? card : null,
     querySelectorAll: () => [], setAttribute() {},
   };
-  const context = { $: () => bar, document: { body: { classList: { contains: () => false } }, querySelectorAll: () => [] },
+  const context = { agentFlag, $: () => bar, document: { body: { classList: { contains: () => false } }, querySelectorAll: () => [] },
     esc: value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]),
     I18N: { tr: value => value },
     currentApp: app, agentNames: { agy: 'Antigravity', cursor: 'Cursor', devin: 'Devin', codex: 'Codex' },

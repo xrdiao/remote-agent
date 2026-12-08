@@ -7,7 +7,7 @@ import { localFilePath } from '../../../lib/platform.mjs';
 import { Cdp } from '../../../server/cdp.mjs';
 import { CodexClient } from '../../../server/drivers/codex/app-server/client.mjs';
 import { helpersCall } from '../../../server/page/build.mjs';
-import { cursorGeneratedImagePath, cursorImageAssetDir } from '../../../server/page/chat-image-sources.mjs';
+import { cursorGeneratedImagePath, cursorImageAssetDir } from '../../../server/drivers/cursor/image-sources.mjs';
 import { OpenCodeClient } from '../../../server/drivers/opencode/client.mjs';
 import { listWindows } from '../../../server/windows.mjs';
 import { Unavailable } from '../browser.mjs';

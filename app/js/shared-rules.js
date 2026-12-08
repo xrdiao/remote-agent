@@ -33,10 +33,10 @@ globalThis.RemoteAgentRules = (() => {
     }
     return { kind, windowId: decodeURIComponent(rest.slice(0, separator)), id: decodeURIComponent(rest.slice(separator + 1)) };
   };
-  const parseSessionRef = (app, value) => {
+  const parseSessionRef = ({ compositeThreadKey, legacyTabPrefix } = {}, value) => {
     let id = String(value || '');
-    if (id.startsWith('project:') || app === 'codex' && id.startsWith('thread:')) id = parseAgentRef(id).id;
-    return app === 'devin' ? id.replace(/^tab:/, '') : id;
+    if (id.startsWith('project:') || compositeThreadKey && id.startsWith('thread:')) id = parseAgentRef(id).id;
+    return legacyTabPrefix ? id.replace(/^tab:/, '') : id;
   };
   const isLocalFileReference = href => /^(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/]|\.{1,2}\/)/.test(href)
     || (!/^[A-Za-z][\w+.-]*:/.test(href) && /\.[A-Za-z0-9]{1,10}(?:#L\d+(?:-L?\d+)?)?$/.test(href));

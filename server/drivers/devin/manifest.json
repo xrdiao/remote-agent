@@ -9,13 +9,21 @@
     "overviewOrder": 5,
     "composer": {
       "actionProfile": "devinActions",
-      "countAttachmentPreviews": true
+      "countAttachmentPreviews": true,
+      "localReferenceFallback": true,
+      "scopeCancellation": true,
+      "resyncOnInput": true,
+      "convertWebpAttachments": true
     },
     "queue": {
       "edit": "takeBack",
       "clear": true,
       "send": "immediate",
-      "steer": false
+      "steer": false,
+      "refreshAfterMutation": true,
+      "matchEchoByText": true,
+      "scopedDetails": true,
+      "confirmActiveTurn": true
     },
     "editorBin": "devin",
     "terminalLaunchWithoutProxy": true,
@@ -26,7 +34,12 @@
     },
     "window": {
       "verifyInitialSession": true,
-      "recoverEmpty": true
+      "recoverEmpty": true,
+      "desktopEditorFallback": true,
+      "conversationTitle": "Devin agent",
+      "legacyTabPrefix": true,
+      "notificationReplies": true,
+      "bodyClass": "devin"
     },
     "project": {
       "grouped": true,
@@ -44,13 +57,19 @@
       "thinkingIcon": true,
       "mediaDiff": true,
       "mathUserText": true,
-      "inlineRunDetails": true
+      "inlineRunDetails": true,
+      "commandOutputDetails": true,
+      "maintainBottomFollow": true,
+      "locateRevertEditor": true,
+      "showNativeEditCard": true,
+      "branchHistoryOrder": 0
     },
     "menu": {
       "threadBoundFast": true,
       "fusionPicker": true,
       "confirmListedModel": true,
-      "hideMode": true
+      "hideMode": true,
+      "modeAsPermission": true
     },
     "kind": "window",
     "connection": true,
@@ -77,7 +96,47 @@
       "usage": true,
       "fork": false,
       "extraActions": true
-    }
+    },
+    "icons": {
+      "dark": "logo-devin-dark.svg",
+      "light": "logo-devin-light.svg"
+    },
+    "assets": [
+      "logo-devin-dark.svg",
+      "logo-devin-light.svg"
+    ],
+    "translations": {
+      "en": {
+        "Devin 未提供该会话的后台删除能力": "Devin does not provide background deletion for this conversation",
+        "告诉 Devin 下一步…": "Tell Devin what to do next…",
+        "电脑端 Devin 界面": "Desktop Devin interface",
+        "Devin 设置": "Devin settings",
+        "发给 Devin…": "Message Devin…",
+        "Devin 在问你": "Devin is asking you",
+        "没找到这个标签的关闭按钮（可能 Devin 版本不同）": "Close button for this tab not found (your Devin version may differ)",
+        "没有关掉，Devin 可能在等你确认，请到电脑上看一下": "Not closed; Devin may be waiting for confirmation, check the computer",
+        "Devin 会切换工作区并重新载入这个文件夹，需要几秒钟，正在运行的任务可能被打断。": "Devin will switch workspace and reload this folder, which takes a few seconds; running tasks may be interrupted.",
+        "正在切换工作区，Devin 会重新载入文件夹…": "Switching workspace; Devin is reloading the folder…",
+        "没有停下来：电脑上的输入框里还有没发出的文字，Devin 没有停止按钮。清空输入框，或在电脑上按 Ctrl+Alt+C": "It did not stop: the prompt on the computer holds unsent text, so Devin has no stop button. Clear the prompt or press Ctrl+Alt+C on the computer",
+        "清空 Devin 的排队消息？": "Clear Devin's queued messages?",
+        "没找到清空排队消息的按钮（可能 Devin 版本不同）": "Clear button not found (your Devin version may differ)",
+        "没找到会话搜索按钮（可能 Devin 版本不同）": "Session search button not found (your Devin version may differ)",
+        "没找到回退按钮（可能 Devin 版本不同）": "Revert button not found (your Devin version may differ)",
+        "没找到回退确认按钮（可能 Devin 版本不同）": "Revert confirm button not found (your Devin version may differ)",
+        "没找到排队消息的操作按钮（可能 Devin 版本不同）": "Could not find the queue buttons (your Devin version may differ)"
+      },
+      "patterns": [
+        [
+          "^Devin 在问你（(\\d+)\\/(\\d+)）$",
+          "Devin is asking you ($1/$2)"
+        ],
+        [
+          "^把 Devin 的工作目录换成「(.+)」？$",
+          "Change Devin's working directory to \"$1\"?"
+        ]
+      ]
+    },
+    "quotaLabel": "Devin"
   },
   "task": {
     "order": 3,
@@ -127,7 +186,8 @@
       "steer": true,
       "sharedSessionDirectory": true,
       "crossTransportActiveInteraction": false
-    }
+    },
+    "rendererProfile": "tabbed-session"
   },
   "fusion": {
     "kind": "backend",
@@ -141,5 +201,92 @@
       }
     }
   },
-  "registryOrder": 1
+  "registryOrder": 1,
+  "page": {
+    "fragments": [
+      [
+        2,
+        "page/devin-composer.js"
+      ],
+      [
+        3,
+        "page/devin.js"
+      ],
+      [
+        5,
+        "page/menus.js"
+      ],
+      [
+        8,
+        "page/chat-devin-transcript.js"
+      ],
+      [
+        13,
+        "page/chat-extract.js"
+      ],
+      [
+        16,
+        "page/composer.js"
+      ],
+      [
+        20,
+        "page/agents.js"
+      ],
+      [
+        23,
+        "page/settings.js"
+      ],
+      [
+        25,
+        "page/turn-receipt.js"
+      ],
+      [
+        28,
+        "page/session-actions.js"
+      ],
+      [
+        31,
+        "page/compatibility.js"
+      ]
+    ],
+    "focusPrelude": "page/devin-composer.js",
+    "profile": "tabbed-session"
+  },
+  "platform": {
+    "workspaceStorage": "devin",
+    "userDir": "Devin",
+    "workspaceOrder": 2,
+    "titleStyle": "named-shell",
+    "binaryEnv": "DEVIN_BIN",
+    "linuxName": "devin-desktop",
+    "linuxBinaries": [
+      "/usr/share/devin-desktop/bin/devin-desktop",
+      "/usr/share/devin-desktop/devin-desktop"
+    ],
+    "windowsExe": "Devin",
+    "pathName": "devin-desktop",
+    "ignoreOwnedDesktopShell": true,
+    "windowsEditor": "code",
+    "notificationWindow": "native",
+    "installDirs": {
+      "linux": [
+        "/usr/share/devin-desktop",
+        "/usr/lib/devin",
+        "/opt/Devin"
+      ],
+      "win32": [
+        "<LOCALAPPDATA>/Programs/Devin",
+        "C:\\Program Files\\Devin",
+        "C:\\Program Files (x86)\\Devin"
+      ],
+      "darwin": [
+        "/Applications/Devin.app/Contents/Resources/app"
+      ]
+    }
+  },
+  "diagnostics": {
+    "acpExecutables": [
+      "devin"
+    ]
+  }
 }

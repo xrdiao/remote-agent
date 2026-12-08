@@ -21,12 +21,12 @@
   const normKey = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   // Prop-based model list: no visible menu is opened. Returns null when only the DOM path can answer.
   const agentModelName = () => {
-    if (remoteContext?.app === 'devin' || devinSurface() && activeThread()) return devinSessionModel()?.name || null;
+    if (rendererUses(remoteContext?.app, 'tabbed-session') || tabbedSurface() && activeThread()) return devinSessionModel()?.name || null;
     const cloud = devinCloudPickerProps();
     if (cloud) return devinCloudModels(cloud).find(row => row.checked)?.label || null;
 
 
-    const cp = devinSurface() ? null : cursorPickerProps();
+    const cp = tabbedSurface() ? null : editorPickerProps();
     if (cp) {
       const sel = (cp.selections || cp.initialSelections || [])[0];
       const model = cp.models.find(m => m.name === sel?.modelId || m.id === sel?.modelId);
@@ -40,33 +40,33 @@
   const modelItemsFast = (capabilities = false) => {
     if (capabilities) {
 
-      if (remoteContext?.app === 'devin') {
+      if (rendererUses(remoteContext?.app, 'tabbed-session')) {
         const models = devinAcpModelItems(remoteContext.threadId);
         if (models?.length) return models;
         if (remoteContext.threadId) throw new Error('该原生 Devin 会话尚未提供模型配置');
       }
 
 
-      const cursor = !devinSurface() && cursorPickerProps(true);
+      const cursor = !tabbedSurface() && editorPickerProps(true);
       if (cursor) return cursorModelRows(cursor).map(item => {
         const model = cursor.models.find(value => value.name === item.id);
         const values = model?.parameterDefinitions?.find(value => value.id === 'reasoning_effort')?.parameterType?.enumParameter?.values || [];
         return { id: item.id, label: item.label, checked: item.checked, pricing: item.pricing,
           efforts: values.filter(value => value.displayName).map(value => ({ label: value.displayName })) };
       });
-      const devin = devinSurface() && devinPickerProps(true);
+      const devin = tabbedSurface() && devinPickerProps(true);
       if (devin) return devinConfigs(devin, true).filter(config => !config.disabled && (config.isDefaultModelInFamily || config.displayOption === 'model-router'))
         .map(config => ({ id: config.modelUid, family: config.familyUid, label: config.familyLabel || config.label, pricing: devinPricing(config),
           efforts: devinConfigs(devin).filter(value => !value.disabled && value.familyUid === config.familyUid)
             .flatMap(value => { const effort = value.familyMetadata?.['Reasoning Effort'] || value.familyMetadata?.Effort; return effort ? [{ label: effort.name, pricing: devinPricing(value) }] : []; }) }));
-      if (remoteContext?.app === 'devin' || devinSurface()) return devinAcpModelItems();
+      if (rendererUses(remoteContext?.app, 'tabbed-session') || tabbedSurface()) return devinAcpModelItems();
     }
-    if (remoteContext?.app === 'cursor') {
-      const picker = cursorPickerProps(true);
+    if (rendererUses(remoteContext?.app, 'editor-service')) {
+      const picker = editorPickerProps(true);
       return picker ? cursorModelRows(picker) : null;
     }
 
-    if (devinSurface()) {
+    if (tabbedSurface()) {
       const cloud = devinCloudPickerProps();
       if (cloud) return devinCloudModels(cloud);
       const p = devinPickerProps();
@@ -79,7 +79,7 @@
     return null;
   };
   const nativeSettingMenu = (app, id, kind) => {
-    if (app === 'cursor') {
+    if (rendererUses(app, 'editor-service')) {
       const picker = cursorTaskPicker(id);
       if (!picker) return null;
       const { model, selections } = picker;
@@ -113,17 +113,17 @@
   const effortItems = (includePricing = false) => {
 
 
-    const cp = devinSurface() ? null : cursorPickerProps();
+    const cp = tabbedSurface() ? null : editorPickerProps();
     const cursorRows = cursorEffortRows(cp);
     if (cursorRows.length) return cursorRows;
     return devinVariants('effort', includePricing).sort((a, b) => a.order - b.order).map(({ label, checked, pricing }) => ({ label, checked, ...(pricing ? { pricing } : {}) }));
   };
-  const effortName = () => remoteContext?.app === 'devin' || devinSurface() && activeThread() ? null : effortItems().find(x => x.checked)?.label || (doc.querySelector('.vscode-model-picker__trigger') ? /\b(Low|Medium|High|Max|Extra High|Ultra)(?: Fast)?$/i.exec(normLabel(modelButton()?.innerText))?.[1] || 'Effort' : null);
+  const effortName = () => rendererUses(remoteContext?.app, 'tabbed-session') || tabbedSurface() && activeThread() ? null : effortItems().find(x => x.checked)?.label || (doc.querySelector('.vscode-model-picker__trigger') ? /\b(Low|Medium|High|Max|Extra High|Ultra)(?: Fast)?$/i.exec(normLabel(modelButton()?.innerText))?.[1] || 'Effort' : null);
   const pickEffort = label => {
 
 
-    if (remoteContext?.app === 'cursor') {
-      const props = cursorPickerProps(true), selections = props.selections, selected = selections[0];
+    if (rendererUses(remoteContext?.app, 'editor-service')) {
+      const props = editorPickerProps(true), selections = props.selections, selected = selections[0];
       const model = props.models.find(model => model.name === selected.modelId || model.id === selected.modelId);
       const value = model?.parameterDefinitions?.find(definition => definition.id === 'reasoning_effort')?.parameterType?.enumParameter?.values.find(value => value.displayName === label);
       if (!value) return false;
@@ -134,7 +134,7 @@
     const row = devinVariants('effort').find(x => x.label === label);
     if (!row) return false;
     const selected = setDevinWindowSetting({ picker: devinPickerProps() }, row.config);
-    return remoteContext?.app === 'devin' ? Promise.resolve(selected).then(() => true) : true;
+    return rendererUses(remoteContext?.app, 'tabbed-session') ? Promise.resolve(selected).then(() => true) : true;
   };
   const effortTrigger = () => {
     const el = [...doc.querySelectorAll('[role=menuitem], .ui-menu__row')].find(e => vis(e) && /^Effort\b/.test(normLabel(e.innerText)));
@@ -153,7 +153,7 @@
       return current && native.rows.some(row => (row.order === 1) !== (current.order === 1))
         ? { on: current.order === 1 } : null;
     }
-    const cp = devinSurface() ? null : cursorPickerProps();
+    const cp = tabbedSurface() ? null : editorPickerProps();
     if (cp) {
       const sel = (cp.selections || cp.initialSelections || [])[0];
       const model = cp.models.find(m => m.name === sel?.modelId || m.id === sel?.modelId);
@@ -174,8 +174,8 @@
       if (target[0].checked) return true;
       return changeDevinModelOption(session.providerId, id, config.id, target[0].config.modelUid).then(() => true);
     }
-    if (remoteContext?.app === 'cursor') {
-      const props = cursorPickerProps(true), selections = props?.selections, selected = selections?.[0];
+    if (rendererUses(remoteContext?.app, 'editor-service')) {
+      const props = editorPickerProps(true), selections = props?.selections, selected = selections?.[0];
       const model = props?.models.find(model => model.name === selected?.modelId || model.id === selected?.modelId);
       if (!model?.parameterDefinitions?.some(definition => definition.id === 'fast')) return false;
       const parameters = [...(selected.parameters || []).filter(parameter => parameter.id !== 'fast'), { id: 'fast', value: String(on) }];
@@ -186,7 +186,7 @@
     const row = devinVariants('fast').find(x => (x.order === 1) === on);
     if (!row) return false;
     const selected = setDevinWindowSetting({ picker: devinPickerProps() }, row.config);
-    return remoteContext?.app === 'devin' ? Promise.resolve(selected).then(() => true) : true;
+    return rendererUses(remoteContext?.app, 'tabbed-session') ? Promise.resolve(selected).then(() => true) : true;
   };
   const normLabel = s => (s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
   // Fusion is a lead + sidekick pairing. The detail panel only exists while that model menu is open.
@@ -203,7 +203,7 @@
       const m = current.familyMetadata;
       return { lead: m.Lead.name, effort: m.Effort.name, sidekick: m.Sidekick.name, fast: m['Fast Mode']?.order === 1, fastSupported: devinVariants('fast').some(x => x.order === 1), ...(includePricing ? { pricing: devinPricing(current) } : {}) };
     }
-    if (remoteContext?.app === 'devin') return null;
+    if (rendererUses(remoteContext?.app, 'tabbed-session')) return null;
     const panel = fusionPanel();
     if (!panel) return null;
     const boxes = [...panel.querySelectorAll('[role=combobox]')].filter(vis);

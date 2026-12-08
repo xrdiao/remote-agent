@@ -33,7 +33,43 @@
       "extraActions": false,
       "permissionReceipt": true
     },
-    "brand": "logo-agy.svg"
+    "brand": "logo-agy.svg",
+    "uiContext": {
+      "cachePerTransportProject": true,
+      "orderingTransports": {
+        "desktop": "agy:desktop",
+        "default": "agy:acp"
+      }
+    },
+    "icons": {
+      "dark": "logo-agy.svg",
+      "light": "logo-agy.svg"
+    },
+    "assets": [
+      "logo-agy.svg"
+    ],
+    "versionedIcons": true,
+    "translations": {
+      "en": {
+        "请在电脑上安装 Antigravity CLI": "Install Antigravity CLI on the computer",
+        "请在电脑上安装 Antigravity 桌面应用": "Install the Antigravity desktop app on the computer",
+        "请在电脑上登录 Antigravity CLI": "Sign in to Antigravity CLI on the computer",
+        "请在电脑上登录 Antigravity 桌面应用": "Sign in to the Antigravity desktop app on the computer",
+        "请在 Antigravity 桌面应用中添加本地项目": "Add a local project in the Antigravity desktop app",
+        "找不到可执行的 Antigravity CLI 包装器": "Antigravity CLI wrapper is missing or not executable",
+        "请选择受保护的 Antigravity CLI 包装器": "Select the protected Antigravity CLI wrapper",
+        "Antigravity CLI 启动目标必须是可执行包装脚本": "Antigravity CLI requires an executable wrapper script",
+        "Antigravity CLI 的 ACP 握手失败": "Antigravity CLI ACP handshake failed",
+        "当前 Antigravity CLI 的 ACP 版本不受支持": "This Antigravity CLI ACP version is unsupported",
+        "Antigravity CLI 尚未登录，请在本机通过包装器登录": "Sign in to Antigravity CLI locally through its wrapper",
+        "Antigravity CLI 的 ACP 连接已退出": "The Antigravity CLI ACP connection closed",
+        "该 Antigravity 会话不存在或项目已变更": "The Antigravity session is missing or its project changed",
+        "Antigravity CLI 当前不支持该操作": "This action is unavailable in Antigravity CLI",
+        "图片或项目文件无法作为 Antigravity 附件读取": "Could not read the Antigravity image or project attachment",
+        "Antigravity 原生发送回执待确认": "Waiting for the native Antigravity send receipt"
+      },
+      "patterns": []
+    }
   },
   "task": {
     "order": 5,
@@ -102,5 +138,11 @@
       }
     }
   },
-  "registryOrder": 6
+  "registryOrder": 6,
+  "diagnostics": {
+    "acpExecutables": [
+      "agy",
+      "agent"
+    ]
+  }
 }

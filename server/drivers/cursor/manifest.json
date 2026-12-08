@@ -23,14 +23,20 @@
     },
     "chat": {
       "prefetchThinking": true,
-      "reopenComposer": true
+      "reopenComposer": true,
+      "pruneEmptyToolDetails": true,
+      "nativeQuestionReceipt": true,
+      "readOnlyQuestions": true,
+      "branchHistoryOrder": 1
     },
     "menu": {
       "sharedRead": [
         "model",
         "effort"
       ],
-      "hideMode": true
+      "hideMode": true,
+      "modeWhenToolbarHidden": true,
+      "autoCloseEffort": true
     },
     "kind": "window",
     "connection": true,
@@ -61,7 +67,38 @@
     "uiContext": {
       "windowScopedCache": true,
       "unprefixedNativeThreadId": true
-    }
+    },
+    "queue": {
+      "restoreDraftAfterSend": true,
+      "steerOnSend": true
+    },
+    "window": {
+      "desktopEditorFallback": true,
+      "preferredDesktop": true
+    },
+    "icons": {
+      "dark": "logo-cursor-dark.svg",
+      "light": "logo-cursor-light.svg"
+    },
+    "assets": [
+      "logo-cursor-dark.svg",
+      "logo-cursor-light.svg"
+    ],
+    "translations": {
+      "en": {
+        "Cursor 当前只有一个原生会话，清空不能代替删除或归档": "Cursor has only one native conversation here. Clearing it is not deletion or archiving.",
+        "没有找到 Agent 列表。请在电脑上打开 Cursor 的 Agents 窗口。": "No agent list found. Open Cursor's Agents window on the computer.",
+        "直接看电脑上的 Cursor": "Look at Cursor on the computer",
+        "Cursor 设置": "Cursor settings",
+        "切换 Cursor 窗口": "Switch Cursor window",
+        "「Agents」是 Cursor 专门跑 Agent 的窗口；其他是普通编辑器窗口（IDE 模式），SSH 远程窗口也在这里。": "\"Agents\" is Cursor's dedicated Agent window; the others are regular editor windows (IDE mode), including SSH remotes.",
+        "这个 Cursor 版本没有 MAX Mode 开关": "This Cursor version has no MAX Mode toggle",
+        "没有找到 Cursor 窗口，确认 Cursor 是以 --remote-debugging-port=9222 启动的": "No Cursor window found; make sure Cursor was started with --remote-debugging-port=9222",
+        "连不上 Cursor：Cursor 没有用 start-cursor.sh 启动（调试端口未开启）": "Cannot reach Cursor: it was not started with start-cursor.sh (debug port is off)"
+      },
+      "patterns": []
+    },
+    "quotaLabel": "Cursor"
   },
   "task": {
     "order": 2,
@@ -118,7 +155,8 @@
       "closeSession": true,
       "sharedSessionDirectory": false,
       "crossTransportActiveInteraction": false
-    }
+    },
+    "rendererProfile": "editor-service"
   },
   "fusion": {
     "kind": "acp",
@@ -139,7 +177,93 @@
         "controller": true,
         "worker": true
       }
+    },
+    "referenceSources": [
+      {
+        "id": "cursor-billing",
+        "url": "https://prod.cursor.com/help/models-and-usage/usage-limits",
+        "kind": "official-software-document",
+        "order": 1
+      }
+    ]
+  },
+  "registryOrder": 0,
+  "page": {
+    "fragments": [
+      [
+        4,
+        "page/menus.js"
+      ],
+      [
+        9,
+        "page/chat-cursor-times.js"
+      ],
+      [
+        10,
+        "page/chat-native-items.js"
+      ],
+      [
+        12,
+        "page/chat-extract.js"
+      ],
+      [
+        15,
+        "page/composer.js"
+      ],
+      [
+        19,
+        "page/agents.js"
+      ],
+      [
+        22,
+        "page/settings.js"
+      ],
+      [
+        26,
+        "page/turn-receipt.js"
+      ],
+      [
+        27,
+        "page/session-actions.js"
+      ],
+      [
+        30,
+        "page/compatibility.js"
+      ]
+    ],
+    "profile": "editor-service"
+  },
+  "platform": {
+    "workspaceStorage": "cursor",
+    "userDir": "Cursor",
+    "workspaceOrder": 1,
+    "titleStyle": "branded-editor",
+    "binaryEnv": "CURSOR_BIN",
+    "linuxName": "cursor",
+    "linuxBinaries": [
+      "/usr/share/cursor/bin/cursor"
+    ],
+    "windowsExe": "Cursor",
+    "notificationWindow": "native",
+    "pathName": "cursor",
+    "installDirs": {
+      "linux": [
+        "/usr/share/cursor",
+        "/opt/Cursor",
+        "/usr/lib/cursor"
+      ],
+      "win32": [
+        "<LOCALAPPDATA>/Programs/cursor",
+        "C:\\Program Files\\Cursor"
+      ],
+      "darwin": [
+        "/Applications/Cursor.app/Contents/Resources/app"
+      ]
     }
   },
-  "registryOrder": 0
+  "diagnostics": {
+    "acpExecutables": [
+      "grok"
+    ]
+  }
 }

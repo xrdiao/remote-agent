@@ -1,3 +1,4 @@
+import { desktopEditorApp } from '../../agents/platform-catalog.mjs';
 import { readDevinDesktopQuota } from './quota.mjs';
 import { timing } from '../../task-timing.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
@@ -14,7 +15,7 @@ import { ConversationRef, SessionBinding } from '../../session/binding.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { editorRoots } from '../../../lib/files.mjs';
-import { IS_WIN, devinEditorApp, mod, localFilePath, samePath } from '../../../lib/platform.mjs';
+import { IS_WIN, mod, localFilePath, samePath } from '../../../lib/platform.mjs';
 import { listWindows } from '../../windows.mjs';
 import { cdpRead, awaitCdpRead, pollUntil } from '../../cdp.mjs';
 import { PAGE_SRC, helpersCall } from '../../page/build.mjs';
@@ -318,7 +319,7 @@ export const adapter = {
     }
     const session = await this.cdp.evaluate(helpersCall('devinSession()'));
     if (session?.surface === 'agent') return session.cwd ? [{ root: localFilePath(session.cwd), host: null, source: 'devin', workspaceFile: '' }] : [];
-    return (await editorRoots(this.editorCdp, devinEditorApp)).filter(w => !w.host);
+    return (await editorRoots(this.editorCdp, desktopEditorApp('devin', IS_WIN))).filter(w => !w.host);
   },
 
   async queueAction(id, action) {
@@ -496,7 +497,7 @@ async openDevinProjectSession(threadId, createdRoot = '', projectRoot = createdR
 },
 
 async devinWindowRoots(cdp = this.editorCdp) {
-  return (await editorRoots(cdp, devinEditorApp)).map(root => ({ ...root, source: 'devin' }));
+  return (await editorRoots(cdp, desktopEditorApp('devin', IS_WIN))).map(root => ({ ...root, source: 'devin' }));
 },
 async readWindowsDevinMode(requestId) {
   const sel = this.sel, thread = this.threadId;
@@ -701,7 +702,7 @@ async ensureDevinIde(threadId = '', project = '', observed) {
   const id = threadId || (!project && session?.key) || '';
   const row = !project && id ? await this.devinProjectRow(id) : null;
   const cwd = project || row?.workspace || (id === session?.key ? session.cwd : '')
-    || (!id && (await editorRoots(this.editorCdp, devinEditorApp))[0]?.root);
+    || (!id && (await editorRoots(this.editorCdp, desktopEditorApp('devin', IS_WIN)))[0]?.root);
   if (!cwd) throw new Error('尚未确定 Devin 目标项目，请选择项目后进入 IDE');
   await this.setSurface('editor', { key: id, cwd });
   return true;

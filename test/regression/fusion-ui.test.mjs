@@ -86,7 +86,9 @@ test('the session menu offers read for an identifiable failed run', () => {
     ovCompName: () => 'fixture', ovAgName: () => 'Claude', ovFailureMarker: run => run?.id,
     openSheet: (_kind, value) => { html = value; },
   });
-  vm.runInContext(header + "\n}\nshowAgentActions('thread', 'Fixture', [], { app: 'claude', state: 'err', run: { status: 'error', id: 'failed-turn' } });", context);
+  const core = read('js/core.js');
+  const catalog = read('js/agent-catalog.js') + '\n' + core.slice(core.indexOf('const agentNames'), core.indexOf('const store'));
+  vm.runInContext(catalog + '\n' + header + "\n}\nshowAgentActions('thread', 'Fixture', [], { app: 'claude', state: 'err', run: { status: 'error', id: 'failed-turn' } });", context);
   assert.match(html, /data-agent-action="read"/);
 });
 

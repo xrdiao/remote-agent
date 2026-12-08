@@ -3,7 +3,7 @@
     if (!run) return null;
     let tokens = null, counter = null, usageId = run.id, runId = run.id, startedAt = run.startedAt, completedAt = run.completedAt;
     let busy = run.status === 'running';
-    if (app === 'cursor') {
+    if (rendererUses(app, 'editor-service')) {
       const usage = data.turnTokenUsage;
       if (usage) tokens = { input: usage.inputTokens, output: usage.outputTokens,
         cacheRead: usage.cacheReadTokens, cacheWrite: usage.cacheWriteTokens };

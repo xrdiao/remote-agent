@@ -220,7 +220,7 @@ test('PWA account display updates the quota cache without invalidating native op
   const menuCache = new Map([['native:model', ['still available']]]), quotaCache = new Map([['active', { account: 'cached-display' }]]);
   const sandbox = { menuCache, quotaCache, menuRequest: 17, menuPending: { kind: 'model' },
     menuCachePrefix: () => 'native:', showMenuError: () => assert.fail('native menu must remain available'),
-    quotaKey: () => 'active', quotaChanged() {}, currentComputer: () => ({ id: 'machine' }), viewSel: 'active', updateTitle() {}, appPlans: {} };
+    quotaKey: () => 'active', quotaChanged() {}, currentComputer: () => ({ id: 'machine' }), viewSel: 'active', currentApp: 'codex', updateTitle() {}, appPlans: {} };
   vm.runInNewContext(invalidate + display + '\ncodexAccounts.set("active", "cached-display"); applyCodexAccount({account:"", plan:""});', sandbox);
   assert.equal(menuCache.size, 1);
   assert.equal(sandbox.menuRequest, 17);

@@ -10,7 +10,7 @@
     return [...doc.querySelectorAll('.tab.active')].some(tab => onScreen(tab) && /settings/i.test(tab.getAttribute('aria-label') || tab.innerText || ''));
   };
   const clickSettingsButton = (shell = false) => {
-    if (shell || IS_WIN && devinSurface()) {
+    if (shell || IS_WIN && tabbedSurface()) {
       const api = rendererFiberProps(document.querySelector('#chat'), Infinity).find(props => props.vscodeAPI?.executeCommand)?.vscodeAPI;
       return api ? api.executeCommand('workbench.action.openWindsurfSettings').then(() => true) : false;
     }
@@ -41,14 +41,14 @@
   const cellText = e => (e.innerText || '').trim() || (e.textContent || '').replace(/\s+/g, ' ').trim();
   const desktopSettingsLayouts = {
     __proto__: null,
-    cursor: { panel: settingsPanel, selector: '.cursor-settings-sidebar-nav-cell' },
-    devin: { panel: devinSettingsRoot, shell: devinShellSettings, selector: 'button', scrollSections: IS_WIN },
+    ...(typeof settingsPanel === 'function' && { cursor: { panel: settingsPanel, selector: '.cursor-settings-sidebar-nav-cell' } }),
+    ...(typeof devinSettingsRoot === 'function' && { devin: { panel: devinSettingsRoot, shell: devinShellSettings, selector: 'button', scrollSections: IS_WIN } }),
   };
   const desktopSettingsData = (section = '', app = '') => {
     const layout = desktopSettingsLayouts[app];
-    const cursor = layout?.shell ? null : settingsPanel();
+    const cursor = layout?.shell ? null : typeof settingsPanel === 'function' ? settingsPanel() : null;
     const shell = layout?.shell?.();
-    const root = cursor || shell || devinSettingsRoot();
+    const root = cursor || shell || (typeof devinSettingsRoot === 'function' ? devinSettingsRoot() : null);
     if (!root) return { sections: [], nav: [], current: '', choices: [] };
     const mark = el => { el.dataset.remoteSetting ||= crypto.randomUUID(); return el.dataset.remoteSetting; };
     const shellRows = shell && devinShellSections(shell);
@@ -118,15 +118,15 @@
   const settingsReaders = {
     __proto__: null,
     open: { read: settingsOpen, ready: data => data },
-    cursor: { read: readSettings, ready: data => data?.length },
-    devin: { read: devinSettingsCards, ready: data => data?.length },
+    ...(typeof readSettings === 'function' && { cursor: { read: readSettings, ready: data => data?.length } }),
+    ...(typeof devinSettingsCards === 'function' && { devin: { read: devinSettingsCards, ready: data => data?.length } }),
 
   };
   const waitSettings = (kind, before = '', timeout = 1200, shell = false) => new Promise(resolve => {
     const started = Date.now();
     const read = () => {
       const reader = settingsReaders[kind];
-      const data = reader.read(shell), ready = settingsReaders[kind]?.ready(data) ?? data?.length;
+      const data = reader?.read(shell), ready = settingsReaders[kind]?.ready(data) ?? data?.length;
       if ((ready && (!before || JSON.stringify(data) !== before)) || Date.now() - started >= timeout) return resolve(data);
       setTimeout(read, 30);
     };

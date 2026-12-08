@@ -7,22 +7,23 @@
     'read_settings', 'write_settings', 'queue', 'steer', 'manage_session',
   ].map(action => [action, { status: 'degraded', reason }]));
   const rendererCompatibility = {
-    cursor: inspectCursorCompatibility, devin: inspectDevinCompatibility,
+    ...(typeof inspectCursorCompatibility === 'function' && { cursor: inspectCursorCompatibility }),
+    ...(typeof inspectDevinCompatibility === 'function' && { devin: inspectDevinCompatibility }),
   };
   // Read-only metadata: no menu opening, composer reveal, focus or native actions.
   const agentCompatibility = app => {
     const p = window.vscode?.context?.configuration?.()?.product;
     const versions = {
-      application: app === 'devin' ? p?.windsurfVersion || null : app === 'cursor' ? p?.cursorVersion || p?.version || null : p?.version || null,
-      base: app === 'devin' || p?.cursorVersion ? p?.version || null : null,
+      application: rendererUses(app, 'tabbed-session') ? p?.windsurfVersion || null : rendererUses(app, 'editor-service') ? p?.cursorVersion || p?.version || null : p?.version || null,
+      base: rendererUses(app, 'tabbed-session') || p?.cursorVersion ? p?.version || null : null,
       extension: null,
     };
 
     const input = [...doc.querySelectorAll('[contenteditable="true"]')].some(el => vis(el) && !el.closest(`.monaco-editor, ${ITEM_SEL}`));
     let options, rows = [], actions;
     try {
-      const models = app === 'devin' ? devinPickerProps(true) : cursorPickerProps(true);
-      options = app === 'devin' ? models?.visibleModelConfigs : models?.models;
+      const models = rendererUses(app, 'tabbed-session') ? devinPickerProps(true) : editorPickerProps(true);
+      options = rendererUses(app, 'tabbed-session') ? models?.visibleModelConfigs : models?.models;
       rows = agentList();
     } catch { /* A missing menu/catalog does not conceal a detected protocol change. */ }
     try { actions = rendererCompatibility[app]?.(); }

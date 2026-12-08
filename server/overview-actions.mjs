@@ -9,7 +9,8 @@ import { catalogSessions, storedProjectSession } from './project-windows.mjs';
 import { manageFusionWorkbench } from './fusion/owner.mjs';
 
 export async function inspectCodexOverviewSession(deviceId, request) {
-  if (request.computer !== computerId() || request.win !== 'codex') throw new Error('Codex 会话核对目标不一致');
+  if (request.computer !== computerId() || !AGENT_REGISTRY[request.win]?.definition.ui?.window?.legacyReview)
+    throw new Error('Codex 会话核对目标不一致');
   const { session, target } = overviewSession(deviceId, request);
   return AGENT_REGISTRY[session.app].overview.inspect(session, target);
 }

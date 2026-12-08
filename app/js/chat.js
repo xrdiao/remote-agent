@@ -5,7 +5,7 @@ const openCodeTools = new Set();
 $('cachedMore').onclick = () => loadOlderMessages();
 itemsEl.addEventListener('click', async e => {
   const branch = e.target.closest('[data-claude-fork]');
-  if (branch && currentApp === 'claude') {
+  if (branch && agentFlag(currentApp, 'chat', 'openForkedThread')) {
     const sel = viewSel, id = lastChat?.thread;
     if (id && await ask('从这轮的原生消息分叉会话？', '分叉') && sel === viewSel && lastChat?.thread === id)
       send({ t: 'sessionManage', action: 'fork', id, sel, upToMessageId: branch.dataset.claudeFork });
@@ -34,7 +34,7 @@ itemsEl.addEventListener('click', async e => {
     box.classList.toggle('open');
     const children = box.querySelector(':scope > .taskChildren');
     if (children) children.hidden = !box.classList.contains('open');
-    if (['opencode', 'codex', 'claude'].includes(currentApp) && tr.dataset.lazy) {
+    if (agentFlag(currentApp, 'chat', 'lazyToolDetails') && tr.dataset.lazy) {
       const open = box.classList.contains('open');
       if (open) openCodeTools.add(box.dataset.i);
       else openCodeTools.delete(box.dataset.i);
@@ -253,7 +253,7 @@ function legacyAsyncQuestionRole(request, label, n) {
   return role && request.buttons.findLastIndex(button => button.label === label) === n ? role : undefined;
 }
 function questionOptionHtml({ label, value, description }, type, attrs, checked, legacyAction) {
-  return '<label class="opencode-option ovRaw"><input type="' + type + '" ' + attrs
+  return '<label class="native-question-option ovRaw"><input type="' + type + '" ' + attrs
     + ' value="' + esc(value) + '"' + (checked ? ' checked' : '')
     + (legacyAction != null ? ' data-legacy-action="' + legacyAction + '"' : '') + '>'
     + '<span>' + esc(label) + (description ? '<small>' + esc(description) + '</small>' : '') + '</span></label>';
@@ -584,7 +584,7 @@ function paintThinking(el, it) {
   const body = loading ? '加载中…' : more && full === null ? '内容未保存' : rest;
   box.classList.toggle('loading', loading);
   box.classList.toggle('markdown', agentFlag(currentApp, 'chat', 'markdown'));
-  if (currentApp === 'codex') {
+  if (agentFlag(currentApp, 'chat', 'nativeFileChangePanel')) {
     const html = codexReplyHtml({ t: body });
     if (box._thinkingHtml !== html) {
       box.innerHTML = html;
@@ -638,15 +638,15 @@ function renderTool(el, it) {
     return;
   }
   if (it.kind === 'edit') {
-    const stats = it.src === 'devin' && it.add == null && it.del == null ? ''
-      : it.src === 'codex' && (it.add == null || it.del == null) ? '<span class="stat">差异行数未获取</span>'
-      : it.src === 'codex' && it.add === 0 && it.del === 0 ? '<span class="stat">无文本行变化</span>'
+    const stats = agentFlag(it.src, 'chat', 'commandOutputDetails') && it.add == null && it.del == null ? ''
+      : agentFlag(it.src, 'chat', 'explainMissingDiffCounts') && (it.add == null || it.del == null) ? '<span class="stat">差异行数未获取</span>'
+      : agentFlag(it.src, 'chat', 'explainMissingDiffCounts') && it.add === 0 && it.del === 0 ? '<span class="stat">无文本行变化</span>'
         : `<span class="stat add">+${it.add || 0}</span><span class="stat del">-${it.del || 0}</span>`;
     const diff = (it.diff || []).map(([ty, text]) => `<div class="dl ${ty === '+' ? 'di' : ty === '-' ? 'dd' : ty === '…' ? 'dm' : ''}">${esc(ty === '…' ? text : ty + ' ' + text)}</div>`).join('');
     el.innerHTML = `<div class="trow toggle" data-ttoggle${it.lazy ? ' data-lazy="1"' : ''}>${badgeHtml}<code class="chip" data-file="${esc(it.f || '')}">${esc(it.f || '')}</code>`
       + stats + '<span class="chev">▾</span></div>'
-      + (diff || it.src !== 'devin' ? `<div class="tdiff">${diff}</div>` : '')
-      + (it.src === 'devin' && it.output ? `<pre class="tcmd">${esc(it.output)}</pre>` : '');
+      + (diff || !agentFlag(it.src, 'chat', 'commandOutputDetails') ? `<div class="tdiff">${diff}</div>` : '')
+      + (agentFlag(it.src, 'chat', 'commandOutputDetails') && it.output ? `<pre class="tcmd">${esc(it.output)}</pre>` : '');
     return;
   }
   const label = TOOL_LABEL[it.kind] || ((it.t || '').match(/^\S+/) || [''])[0];
@@ -691,7 +691,7 @@ function tasksHtml(it) {
 let codexRetryConfig = '';
 function cancelCodexAutoRetry() { codexRetryConfig = ''; }
 function syncCodexAutoRetry(chat, stale = false, sel = viewSel) {
-  if (stale || !windowReady || currentApp !== 'codex' || sel !== viewSel) return;
+  if (stale || !windowReady || !agentFlag(currentApp, 'chat', 'nativeFileChangePanel') || sel !== viewSel) return;
   const settings = { t: 'codexRetry', sel, enabled: codexAutoRetryEnabled(), count: codexAutoRetryCount() };
   const signature = JSON.stringify(settings);
   if (signature !== codexRetryConfig && send(settings)) codexRetryConfig = signature;
@@ -773,7 +773,7 @@ function renderItem(it, readOnly = false) {
   else if (it.k === 'tool') {
     el.copyText = it.t || '';
     if (it.kind && (executionAppIds.includes(it.src)
-      && (it.src !== 'cursor' || it.kind === 'command' || it.kind === 'edit' && it.diff?.length))) {
+      && (!agentFlag(it.src, 'chat', 'pruneEmptyToolDetails') || it.kind === 'command' || it.kind === 'edit' && it.diff?.length))) {
       renderTool(el, it); el.classList.add('toolrow');
       if (transcriptToolStatus(it) === 'live' || (it.lazy ? openCodeTools.has(it.i) : it.kind !== 'command' || it.keep)) el.classList.add('open');
     }
@@ -921,6 +921,7 @@ function modelEffortLabel(model, effort) {
 }
 function updateTitle() {
   document.body.dataset.app = currentApp || '';
+  document.body.toggleAttribute('data-wrap-native-questions', agentFlag(currentApp, 'chat', 'nativeTextQuestion'));
   const first = lastChat?.items?.find(it => it.k === 'user');
   const conversation = mode === 'terminal' ? currentTerminal : (lastChat?.title || first?.t || '');
   if (mode === 'terminal') {

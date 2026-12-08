@@ -247,7 +247,8 @@ function checkImports() {
 }
 
 /* 5. app-shell versions and core precache entries */
-function checkAppShell() {
+async function checkAppShell() {
+  const { agentAppearanceAssets, agentAppearanceCss } = await import('../server/agents/appearance.mjs');
   const indexHtml = fs.readFileSync(path.join(ROOT, 'app', 'index.html'), 'utf8');
   const coreJs = fs.readFileSync(path.join(ROOT, 'app', 'js', 'core.js'), 'utf8');
   const workerJs = fs.readFileSync(path.join(ROOT, 'app', 'sw.js'), 'utf8');
@@ -257,6 +258,8 @@ function checkAppShell() {
   const shellSource = /const SHELL = \[([\s\S]*?)\];/.exec(workerJs)?.[1];
   if (!shellSource) fail('app shell: cannot read the SHELL precache list');
   const shell = [...(shellSource || '').matchAll(/'([^']+)'/g)].map(m => m[1]);
+  const driverAssets = agentAppearanceAssets(appVersion?.slice(1));
+  shell.push(...driverAssets.map(asset => asset.ref));
   const coreRefs = [...indexHtml.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)="([^\"]+)"/g)]
     .map(m => m[1]).filter(ref => /^(?:js\/|css\/|katex\/|vendor\/(?:xterm\.|(?:preact|htm|d3-overview)\.mjs(?:\?|$))|(?:app\.css|i18n\.js)(?:\?|$))/.test(ref));
   const coreRef = coreRefs.find(ref => ref.split('?')[0] === 'js/core.js');
@@ -297,9 +300,13 @@ function checkAppShell() {
       expected.add(path.posix.normalize(path.posix.join(path.posix.dirname(file), ref)));
     for (const [, ref] of source.matchAll(/['"]((?:js\/|logo-)[\w./-]+\?v=\d+)['"]/g)) expected.add(ref);
   }
-  // The UI computes light/dark logo URLs from registered app names.
-  for (const file of fs.readdirSync(path.join(ROOT, 'app')).filter(name => /^logo-.*-(?:light|dark)\.svg$/.test(name)))
-    if (coreJs.includes('`logo-${app}-${theme}.svg`')) expected.add(file);
+  for (const { name, url, ref } of driverAssets) {
+    expected.add(ref);
+    if (!fs.readFileSync(path.join(ROOT, 'app', name)).equals(fs.readFileSync(url)))
+      fail('app shell: stale driver icon: ' + name);
+  }
+  if (reads('css/driver-appearance.css') !== agentAppearanceCss(appVersion?.slice(1)))
+    fail('app shell: regenerate driver appearance');
   for (const ref of expected) if (!shell.includes(ref)) fail(`app shell: required asset missing from precache: ${ref}`);
   for (const ref of shell) if (!expected.has(ref)) fail(`app shell: unused precache entry: ${ref}`);
   console.log(`ok   app shell: ${shell.length} precache entries, ${katexFonts.length} KaTeX fonts and ${coreRefs.length} core references checked`);
@@ -350,7 +357,7 @@ async function checkDriverBoundary() {
   const catalog = fs.readFileSync(path.join(ROOT, 'app/js/agent-catalog.js'), 'utf8');
   if (!catalog.endsWith(agentCatalogScript())) errors.push('regenerate app/js/agent-catalog.js from the driver manifests');
   for (const message of errors) fail('driver boundary: ' + message);
-  if (!errors.length) console.log('ok   driver boundary: driver registration, Rust and host modules');
+  if (!errors.length) console.log('ok   driver boundary: manifests, Rust, Relay, shared renderer and PWA');
 }
 
 const checks = new Map([

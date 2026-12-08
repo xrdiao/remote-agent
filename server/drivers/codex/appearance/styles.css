@@ -1,0 +1,4 @@
+body[data-app="codex"] .appAvatar { background-image: url(../logo-codex-dark.svg); }
+:root[data-theme="light"] body[data-app="codex"] .appAvatar { background-image: url(../logo-codex-light.svg); }
+[data-logo="codex"], .railRow[data-app="codex"] .railLogo { background-image: url(../logo-codex-dark.svg); }
+:root[data-theme="light"] [data-logo="codex"], :root[data-theme="light"] .railRow[data-app="codex"] .railLogo { background-image: url(../logo-codex-light.svg); }

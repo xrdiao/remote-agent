@@ -15,7 +15,7 @@ import { editorRoots } from '../../../lib/files.mjs';
 import { helpersCall, PAGE_SRC } from '../../page/build.mjs';
 import { normalizeQuota, quotaUnavailable } from '../../agent/quota.mjs';
 import { activateQueuedAction } from '../../agent/queued-action.mjs';
-import { ownedProjectWindow, rememberCursorSessionProject, storedProjectSession } from '../../project-windows.mjs';
+import { ownedProjectWindow, rememberSessionProject, storedProjectSession } from '../../project-windows.mjs';
 
 // Phone viewers of the same window share its native menu/thought UI.
 const cursorUiReads = new Map();
@@ -284,7 +284,7 @@ export const adapter = {
         const context = await cursorThreadContext(this.cdp, chat.thread);
         if (!context.roots.some(root => !root.host && samePath(root.root, project)))
           throw new Error('Cursor 新会话的原生工作区与所选项目不一致');
-        rememberCursorSessionProject(chat.thread, project, this.windowId);
+        rememberSessionProject('cursor', chat.thread, project, this.windowId);
       }
       origin.assertCurrent(this);
       cdpRead.getStore()?.throwIfAborted();
