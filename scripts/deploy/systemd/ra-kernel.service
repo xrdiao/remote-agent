@@ -1,5 +1,5 @@
 [Unit]
-Description=Remote Agent kernel
+Description=Remote Agent single-process daemon
 After=network-online.target
 
 [Service]

@@ -1,5 +1,24 @@
 # Remote Agent 当前交接
 
+## Core 统一 · 第一步：单进程正式验收收尾
+
+2026-12-08（UTC+8），lihe 与 NUC 正式运行 `aa3c37e7cfc0e96b0c3e243237857695a501e76d`，产品 SHA-256 `a1df2140bfb5663d7331f25919e50527e4ad8e2a08139acac6ec27d98002978c`。lihe 10:49:07、NUC 10:54:54 由 `ra-kernel.service` 接管 3939。两台的正式 MCP 执行与原回执读回、PWA 配对与签名会话列表均通过。冻结分支为 `refactor/kernel-monolith`。
+
+六个真实驱动覆盖新建、复用、取消和原生审批，观察到的重复派发为 0。回归 878 项通过。隔离复测提交 P95 186.249 ms、列表 P95 2.562 ms、最高空闲 RSS 140,600 KiB、SIGKILL 到 3939 可用 1.307 s，按原 ID 对账完成。双机切换前的源码和账本快照校验通过。见 [单进程内核验收与回滚](docs/refactor/kernel-monolith.md)。
+
+| 主机 | Driver | 新建 | 复用 | 运行中取消 | 原生审批 |
+| --- | --- | --- | --- | --- | --- |
+| lihe | Codex | 通过 | 通过 | 通过 | 通过 |
+| lihe | Cursor | 通过 | 通过 | 通过 | 通过 |
+| lihe | Devin | 通过 | 通过 | 通过 | 通过 |
+| NUC | Claude | 通过 | 通过 | 通过 | 通过 |
+| NUC | AGY | 通过 | 通过 | 通过 |
+| lihe | OpenCode（补充） | 通过 | 通过 | 通过 | 通过 |
+
+两台用户服务的描述已统一为 `Remote Agent single-process daemon`。通过 systemd 重新加载单元配置，lihe PID 300658 与 NUC PID 1811510 保持，两台 3939 健康检查通过。阶段一复用已完成的同一提交实机证据。
+
+## 历史验收记录
+
 ## 原生运行时重构 · 阶段 E 跨链路取消与恢复通过
 
 2026-12-08（UTC+8），候选分支 refactor/kernel-phase-e。直连 OAuth 可预领限定原 Task 和取消请求的执行票据。签名 Peer 和 Hub 使用原取消 ID 和原生轮次。rong 完整链路 19 项、Linux Lite 17 项、OpenCode 接口夹具 25 项、强杀后恢复 1 项、Lite 镜像冒烟 1 项均通过。原生中断只发送一次，证据不足保留 UNKNOWN。完整回归 873 项通过。见 [跨链路取消与执行恢复](docs/refactor/kernel-phase-e-cancel-recovery.md) 和 [跨链路回执恢复](docs/refactor/kernel-phase-e-receipt-recovery.md)。

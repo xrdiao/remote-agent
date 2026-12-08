@@ -41,15 +41,15 @@
 4. 实机验收在已上线版本上进行，按受影响软件从 PWA、MCP、Fusion 各入口覆盖新建、发送、插话/排队、取消、审批、设置、历史，核对真实原生结果。测试只用 `_shots/` 下的隔离项目，稳定 client_request_id，结束后归档或关闭本轮会话与窗口。未变化的 PASS 沿用；FAIL 定向定位；BLOCKED 写清前置；未验证不宣称通过。执行环境受限（沙箱 EPERM、CDP 不可达）时先申请所需权限或改由已授权的宿主机终端执行，不误判为产品失败。原生软件未运行时记 BLOCKED，不当作 RA 缺陷。配对浏览器验收用独立身份/profile/registry；lihe 上串行单 worker，rong 按可用资源调节。
 5. 回调核验沿原 event/task/project/thread/native message/turn ID，区分原生完成、业务验收、HTTP 投递、Work 唤醒与已处理；对重复、遗漏、乱序、错误归属去重并记录恢复动作。只有发布或明确要求才跑全量。
 
-## 正式中继操作
-- 正式 RA 中继（lihe 3939，`remote-agent.service`）的切版、重启和回退，由获授权的执行者按以下流程进行：
+## 正式服务操作
+- 正式 RA 服务（lihe、NUC 3939，`ra-kernel.service`）的切版、重启和回退，由获授权的执行者按以下流程进行：
   1. 前置核对：当前指纹、没有 RUNNING/WAITING/ACKNOWLEDGED 在途任务、补丁 sha256、`git apply --check` 正反向均通过；备份正式目录未提交改动与 `~/.agent-remote` 状态（不含 asr、聊天图片和归档）。
-  2. 用独立 systemd 用户单元（`systemd-run --user`）执行切换脚本，不能在中继自身的终端里直接重启：应用补丁 → 核对目标指纹 → check → 重启 → HTTP 版本与进程稳定性检查 → 等待验收确认，超时或任一步失败自动回滚。
+  2. 用独立 systemd 用户单元（`systemd-run --user`）执行切换脚本，不能在正式服务自身的终端里直接重启：应用补丁 → 核对目标指纹 → check → 重启 → HTTP 版本与进程稳定性检查 → 等待验收确认，超时或任一步失败自动回滚。
   3. 执行后核对 PID、HTTP、版本、指纹、项目订阅和隧道，并以真实原生回执和实机读回确认结果。
-- 中继重启会结束从中继终端启动的子进程（例如临时启动的 `opencode serve`）；需要长期运行的原生服务用独立单元或 setsid 启动。
+- 正式服务重启会结束从其终端启动的子进程（例如临时启动的 `opencode serve`）；需要长期运行的原生服务用独立单元或 setsid 启动。
 
 ## 文件与交付
-- `server/` 为 relay/Agent/MCP/Hub（驱动在 `server/drivers/`），`lib/` 为共用能力，`app/` 为 PWA，`cli/` 为本机管理，`scripts/` 为验收/启动，`test/regression/` 为离线回归，`android/`、`ios/` 为原生壳，`push-service/` 为通知。
+- `server/` 为内核/Agent/MCP/Hub（驱动在 `server/drivers/`），`lib/` 为共用能力，`app/` 为 PWA，`cli/` 为本机管理，`scripts/` 为验收/启动，`test/regression/` 为离线回归，`android/`、`ios/` 为原生壳，`push-service/` 为通知。
 - 测试临时材料放 `_shots`；保留必要原始回执、真实配对、关键日志、冻结补丁和可执行回退。部署补丁、回滚补丁与切换前备份放 对应版本的交付目录。历史源码副本、重复日志和废弃方案及时归档压缩，校验可恢复后清理；不删身份、用户历史、UNKNOWN 台账及有效证据。
 - 每轮更新 HANDOFF 和 AGENTS 时先核对现有条目：替换过时版本、状态、规则和下一步，合并重复或冲突内容，删除已失效要求与已关闭待办，不只追加。HANDOFF 只写实际版本、当前任务、剩余问题、证据与下一步；AGENTS 只写现行长期规则。
 - 安卓发布按项目 versionName/tag 和 AgentRemote.apk 约定；iOS 使用 TestFlight 脚本；未经用户明确授权不发布、不推送。
