@@ -144,7 +144,7 @@
 ### P1-3：Windows 文件接口拒绝反斜杠相对路径，且 NTFS 符号链接/Junction 校验需兜底
 
 **代码位置与根因**
-- `server/integrations/chatgpt/local-files.mjs` 的 `resolve()` 会用 `relative_path_required` 拒绝任何包含 `\` 的相对路径（例如 `server\index.mjs`）。
+- `server/integrations/ra-mcp/local-files.mjs` 的 `resolve()` 会用 `relative_path_required` 拒绝任何包含 `\` 的相对路径（例如 `server\index.mjs`）。
 - `readBytes()` 使用的 `O_NOFOLLOW | O_NONBLOCK` 在 Windows 上无效，需确保 `lstatSync` + `realpathSync` 能够完整拦截 NTFS 符号链接与目录联接（Junction）。
 
 **修复方案**
@@ -163,7 +163,6 @@
 
 ### P2：明确边界（本轮不改）
 
-- `server/integrations/chatgpt/auth.mjs` 的 `loadPolicy()`（`linux_bridge_only`）：属于旧版 Linux Unix Socket 桥接，已被新 RA-MCP 取代，无需移植到 Windows。
 - `server/integrations/ra-mcp/workspace.mjs` 在配置了 `workspaceRoot` 时过滤空工作区会话：属于既定目录边界策略，不默认放宽。
 - `OpenCode` 当前在 Windows 未启动（`native_api_unavailable`）：保持 `BLOCKED`。
 

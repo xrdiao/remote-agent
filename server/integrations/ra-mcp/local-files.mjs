@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readTextBytes, writeVersionedText } from '../../../lib/versioned-text.mjs';
 export { digest } from '../../../lib/versioned-text.mjs';
-import { fail, inside } from './auth.mjs';
+import { insidePath as inside } from '../../../lib/platform.mjs';
+import { fail } from './errors.mjs';
 
 export const MAX_TEXT = 256 * 1024;
 function resolve(root, input, create = false, list = false) {

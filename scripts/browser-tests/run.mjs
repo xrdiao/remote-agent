@@ -36,7 +36,7 @@ async function assertIsolatedMobile(registry) {
         || ['3939', '4096', '9222', '9223', '9224'].includes(upstream.port))
       throw new Unavailable(`${name} 必须明确指向独立测试端口`);
   }
-  if (env.RA_HUB_ADAPTER_URL !== '' || env.RA_CHATGPT_CONFIG !== '')
+  if (env.RA_HUB_ADAPTER_URL !== '')
     throw new Unavailable('候选 relay 必须显式关闭 Hub 与本机 MCP bridge 配置');
 }
 

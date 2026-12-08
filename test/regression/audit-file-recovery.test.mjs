@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { writeTextFile } from '../../lib/files.mjs';
 import { digest } from '../../lib/versioned-text.mjs';
-import { writeFile } from '../../server/integrations/chatgpt/local-files.mjs';
+import { writeFile } from '../../server/integrations/ra-mcp/local-files.mjs';
 import { readCheckpoints, writeCheckpoint } from '../../server/http/transfer/checkpoints.mjs';
 import { receiveUploadChunk, uploadChunkStatus } from '../../server/http/transfer/resumable.mjs';
 

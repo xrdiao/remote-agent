@@ -7,3 +7,5 @@ export function publicErrorCode(error) {
   for (const code of [error?.code, error?.message]) if (mcpCodes.has(code)) return code;
   return sharedErrorCode(error);
 }
+
+export const fail = (code, status = 400) => Object.assign(new Error(code), { status });

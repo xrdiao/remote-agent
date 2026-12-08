@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { DATA_DIR } from '../../../../lib/auth.mjs';
 import { CONFIG } from '../../../config.mjs';
-import { fail } from '../../chatgpt/auth.mjs';
+import { fail } from '../errors.mjs';
 import { samePath } from '../../../../lib/platform.mjs';
 import { windowsMcpPath } from './windows.mjs';
 

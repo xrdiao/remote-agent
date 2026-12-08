@@ -5,7 +5,7 @@
 | 安装、配对和第一次连接 | [快速开始](getting-started.md) · [English](getting-started.en.md) |
 | 使用会话、工作台与手机功能 | [使用指南](usage.md) · [English](usage.en.md) · [语音输入](voice-input.md) |
 | 管理配对与安全边界 | [安全说明](security.md) · [English](security.en.md) |
-| 对接 Work、MCP 或其他电脑 | [RA MCP 协议](integrations/ra-mcp.md) · [ChatGPT 接入](integrations/chatgpt.md) · [Peer 任务](peer-tasks.md) |
+| 对接 Work、MCP 或其他电脑 | [RA MCP 协议](integrations/ra-mcp.md) · [Peer 任务](peer-tasks.md) |
 | 接手开发 | [当前交接](../HANDOFF.md) · [仓库协作约定](../AGENTS.md) |
 | 进行测试、全项目主动排查 | [全项目主动审计（默认测试 Prompt）](testing/full-project-audit.md) |
 | 查架构和用户可见行为 | [Core 统一](refactor/core-unify.md) · [Core RPC](refactor/kernel-contract.md) · [模块所有者](refactor/kernel-current-owners.md) · [运行架构](refactor/ra-native-runtime-architecture.md) · [驱动接入](refactor/adding-an-app.md) · [工作区 API](architecture/ra-core-v1.md) · [RA UI](architecture/ra-ui-v1.md) · [功能基线目录](baselines/README.md) · [Fusion 基线](baselines/07-fusion.md) |

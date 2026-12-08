@@ -106,7 +106,6 @@
 | 修改 | `server/fusion/owner.mjs` |
 | 修改 | `server/fusion/presenter.mjs` |
 | 修改 | `server/index.mjs` |
-| 修改 | `server/integrations/chatgpt/session.mjs` |
 | 修改 | `server/integrations/ra-mcp/native-apps.mjs` |
 | 修改 | `server/integrations/ra-mcp/task-adapter.d.mts` |
 | 修改 | `server/integrations/ra-mcp/tasks.mjs` |

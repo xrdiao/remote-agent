@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { computerId, computerName } from '../../lib/auth.mjs';
 import { insidePath as inside } from '../../lib/platform.mjs';
-import * as local from '../integrations/chatgpt/local-files.mjs';
+import * as local from '../integrations/ra-mcp/local-files.mjs';
 import { publishWindowsMcpFile, windowsMcpPath } from '../integrations/ra-mcp/platform/windows.mjs';
 import { windowsFileOperation, windowsFileRoot } from '../integrations/ra-mcp/platform/windows-secure-files.mjs';
 import { workspaceIsRestricted, workspaceRoot } from '../integrations/ra-mcp/workspace.mjs';

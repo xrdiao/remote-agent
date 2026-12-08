@@ -2,7 +2,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { textFromBytes } from '../../../lib/versioned-text.mjs';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
-import * as local from '../chatgpt/local-files.mjs';
+import * as local from './local-files.mjs';
 import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure-files.mjs';
 import { windowsMcpPath } from './platform/windows.mjs';
 import { workspaceRoot } from './workspace.mjs';

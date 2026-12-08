@@ -38,7 +38,7 @@ import { createMcpAuthorization } from './integrations/ra-mcp/authorization.mjs'
 
 const recovery = new SessionRecovery();
 const stopDriverLifecycles = [];
-let core, chatgptBridge, hubAdapter, pairedHub, pairedHubInstance;
+let core, hubAdapter, pairedHub, pairedHubInstance;
 const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 let taskPort;
 const hubAuthority = createRustHubAuthority();
@@ -86,7 +86,6 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   workWakeupSocket?.close();
   hubAdapter?.close();
   pairedHubInstance?.close();
-  try { chatgptBridge?.close(); } catch (error) { console.error('[chatgpt] bridge cleanup failed'); }
   try { stopPeerJobs(); } catch (error) { console.error('[peer]', error.message); }
   terminalService.dispose();
   for (const stop of stopDriverLifecycles) stop?.();
@@ -206,15 +205,6 @@ server.listen(PORT, HOST, async () => {
         getAuthorization: async () => remoteMcpUrl ? (await getRemoteMcp()).auth : null, taskPort,
       });
     }).catch(() => console.error('[hub-adapter] startup rejected'));
-  }
-  // Optional, local-only integration. An owner-approved policy is required.
-  // Normal RA startup exposes no additional service or tools by default.
-  if (process.env.RA_CHATGPT_CONFIG) {
-    try {
-      const { startChatgptBridge } = await import('./integrations/chatgpt/bridge.mjs');
-      chatgptBridge = await startChatgptBridge(process.env.RA_CHATGPT_CONFIG);
-      console.log('[chatgpt] private Unix socket bridge ready');
-    } catch (error) { console.error('[chatgpt] bridge disabled: ' + (error.code || 'policy_or_startup_error')); }
   }
   console.log(`Remote Agent 已启动，端口 ${PORT}`);
   console.log(`数据目录：${DATA_DIR}`);

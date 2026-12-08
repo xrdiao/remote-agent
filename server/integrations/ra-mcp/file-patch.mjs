@@ -1,5 +1,5 @@
 import { IS_WIN } from '../../../lib/platform.mjs';
-import * as local from '../chatgpt/local-files.mjs';
+import * as local from './local-files.mjs';
 import { rangeFileLimit } from './file-reads.mjs';
 import { windowsFileOperation, windowsFileRoot } from './platform/windows-secure-files.mjs';
 import { workspaceRoot } from './workspace.mjs';
