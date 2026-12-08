@@ -16,6 +16,7 @@ export async function createFixture(external, { extended = false } = {}) {
   await fs.mkdir(project);
   const { addDevice, computerId, saveConfig } = await import('../../lib/auth.mjs');
   const { openExecutionCore } = await import('../../server/core/lifecycle.mjs');
+  const { closeTaskDiagnostics } = await import('../../server/agent/task-diagnostics.mjs');
   const { createCoreInterface } = await import('../../server/core/index.mjs');
   const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const { device } = addDevice('Core contract owner', { publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url') });
@@ -161,6 +162,7 @@ export async function createFixture(external, { extended = false } = {}) {
     },
     async close() {
       await api.close(); service?.close(); restoreNative?.();
+      closeTaskDiagnostics();
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;

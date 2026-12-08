@@ -267,6 +267,7 @@ export function createTaskDiagnosticStore(directory, { capacity = 96, retentionD
 
 const store = createTaskDiagnosticStore(path.join(DATA_DIR, 'task-diagnostics'));
 export const readTaskDiagnostics = store.read;
+export const closeTaskDiagnostics = store.close;
 export function taskDiagnostic(row, operationId) {
   const active = context.getStore();
   const matching = active?.taskId === row.task_id && active.device === row.device ? active : undefined;
@@ -285,5 +286,5 @@ export function startTaskDiagnosticRetention() {
   store.maintain();
   const timer = setInterval(() => store.maintain(), 60 * 60 * 1000);
   timer.unref();
-  return () => { clearInterval(timer); store.close(); };
+  return () => { clearInterval(timer); closeTaskDiagnostics(); };
 }
