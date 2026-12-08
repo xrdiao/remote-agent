@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DATA_DIR } from '../../lib/auth.mjs';
 import { settled } from './task-state.mjs';
 import { publishLedgerRecord, writeLedgerFile, fileReadReason } from '../integrations/ra-mcp/ledger-file.mjs';
+import { rustHostJournal } from './rust-host-journal.mjs';
 import { currentCoreDatabase } from './database.mjs';
 import { diskRecord, pathFor, storageRoot, taskOperations, writeTaskBinding } from './ledger.mjs';
 
@@ -84,6 +85,7 @@ export function readOperationRecord(id, root) {
 }
 
 export function writeOperationRecord(id, row, create = false) {
+  if (rustHostJournal()) throw Error('kernel_unavailable');
   const original = opPath(id);
   const db = currentCoreDatabase();
   if (db) {
@@ -122,7 +124,7 @@ export function canArchiveOperation(row, taskSettled = () => false) {
 }
 
 export function archiveOperationReceipt(id, row, taskSettled) {
-  if (currentCoreDatabase()) return false;
+  if (currentCoreDatabase() || rustHostJournal()) return false;
   const root = storageRoot();
   if (root && fs.existsSync(pathFor('operation', id, root)) || !canArchiveOperation(row, taskSettled)) return false;
   const active = opPath(id);
@@ -168,6 +170,7 @@ export function readClientRequestBinding(file, root) {
 }
 
 export function archiveClientRequestBinding(file, operation, taskSettled) {
+  if (rustHostJournal()) return false;
   if (currentCoreDatabase()) return false;
   if (!canArchiveOperation(operation, taskSettled)) return false;
   const name = path.basename(file);
@@ -185,7 +188,7 @@ export function archiveClientRequestBinding(file, operation, taskSettled) {
 
 export async function archiveOperationHistory(taskSettled, report) {
   const result = { operations: 0, bindings: 0, invalid: 0 };
-  if (currentCoreDatabase()) return result;
+  if (currentCoreDatabase() || rustHostJournal()) return result;
   async function sweep(directory, valid, action, key) {
     let entries;
     try { entries = await fs.promises.opendir(directory); }
@@ -220,6 +223,7 @@ export function getRequestKey(id) {
 }
 
 export function createRequestKey(id, record, task) {
+  if (rustHostJournal()) throw Error('kernel_unavailable');
   validBinding(record);
   if (currentCoreDatabase() || task) writeTaskBinding(id, record);
   else publishLedgerRecord(requestBindingFile(id), record, true);

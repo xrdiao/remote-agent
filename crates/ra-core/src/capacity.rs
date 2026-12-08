@@ -27,6 +27,7 @@ pub struct Capacity {
     replays: HashMap<([String; 4], String), (Value, Value)>,
     limit: u64,
     durable: HashMap<(String,String),HashSet<String>>,
+    shared: HashMap<String,HashSet<String>>,
 }
 
 fn domain(auth: Authority<'_>, args: &Value) -> Result<[String; 4]> {
@@ -43,7 +44,7 @@ fn address(row: &Value) -> Option<&str> {
 
 impl Capacity {
     pub fn new(limit: u64) -> Self {
-        Self { reports: HashMap::new(), claims: HashMap::new(), replays: HashMap::new(), limit, durable: HashMap::new() }
+        Self { reports: HashMap::new(), claims: HashMap::new(), replays: HashMap::new(), limit, durable: HashMap::new(), shared: HashMap::new() }
     }
 
     fn occupied(&self, device: &str, app: &str) -> HashSet<String> {
@@ -71,8 +72,10 @@ impl Capacity {
         seats
     }
 
-    pub fn set_durable(&mut self, rows: Vec<(String,String,String)>) {
+    pub fn set_durable(&mut self, rows: Vec<(String,String,String)>, shared: Vec<(String,String)>) {
         self.durable.clear();
+        self.shared.clear();
+        for (app,seat) in shared { self.shared.entry(app).or_default().insert(seat); }
         for (device,app,seat) in rows {
             self.durable.entry((device,app)).or_default().insert(seat);
         }
@@ -80,6 +83,7 @@ impl Capacity {
 
     fn all_occupied(&self, device: &str, app: &str) -> HashSet<String> {
         let mut occupied = self.occupied(device,app);
+        if let Some(shared) = self.shared.get(app) { occupied.extend(shared.iter().cloned()); }
         if let Some(durable) = self.durable.get(&(device.to_owned(),app.to_owned())) {
             occupied.extend(durable.iter().cloned());
         }

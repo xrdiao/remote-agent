@@ -11,8 +11,9 @@ import { checkArgs } from '../integrations/ra-mcp/schemas.mjs';
 import { grepWorkspaceFiles, readWorkspaceFile } from '../integrations/ra-mcp/file-reads.mjs';
 import { publicErrorCode } from '../integrations/ra-mcp/errors.mjs';
 import { controlLogEntry, controlLogOutcome } from '../control-log.mjs';
-import { readOperationRecord as record, writeOperationRecord as persist, archiveOperationReceipt } from './operation-archive.mjs';
-import { getValidDevice, operationFence, operationMatches, operationReceipt, ownedOperationRecord, persistOperationOutcome } from './operation-receipt.mjs';
+import { archiveOperationReceipt } from './operation-archive.mjs';
+import { getValidDevice, operationFence, operationMatches, operationReceipt, readOwnedOperation, readCurrentOperation as record,
+  writeCurrentOperation as persist, persistOperationOutcome } from './operation-receipt.mjs';
 
 export const hostActions = new Set(['list_devices', 'list_files', 'read_file', 'grep_files',
   'create_file', 'save_file', 'run_command', 'transfer_file', 'manage_transfer']);
@@ -54,19 +55,19 @@ function currentTransfer(row, status) {
 }
 
 function retainTransferResult(device, id, agentTransferStatus, completion) {
-  const retain = () => {
+  const retain = async () => {
     const status = agentTransferStatus({ device, id });
     if (!transferTerminal.has(status?.state)) return;
-    const row = record(id);
+    const row = await record(id);
     if (row?.device !== device.id || !row.transfer_intent || row.current_transfer
         || !['STARTED', 'RUNNING', 'UNKNOWN'].includes(row.state)) return;
     const next = { ...row, current_transfer: transferSnapshot(row.transfer_intent, status) };
-    persist(id, next);
+    await persist(id, next);
     archiveReceipt(next);
   };
   const report = error => reportArchiveError(id, error.code || 'transfer_receipt_update_failed');
   if (completion) void completion.then(retain).catch(report);
-  else try { retain(); } catch (error) { report(error); }
+  else void retain().catch(report);
 }
 
 export async function transferOperationSnapshot(device, row) {
@@ -82,7 +83,7 @@ async function mutating(device, name, args, action, options) {
   getValidDevice(device.id);
   const { operation_id: id } = args;
   const key = createHash('sha256').update(JSON.stringify([device.id, name, options?.operationInput ?? args])).digest('hex');
-  const previous = record(id);
+  const previous = await record(id);
   if (previous) {
     if (!operationMatches(previous, device, options, [key])) throw Error('operation_id_conflict');
     archiveReceipt(previous);
@@ -90,18 +91,19 @@ async function mutating(device, name, args, action, options) {
   }
   const row = operationFence(device, name, args, options, key,
     options?.transferIntent && { transfer_intent: options.transferIntent });
-  // The same on-disk exclusive fence is shared by both entry points. Nothing may run before it is published.
-  persist(id, row, true);
+  // Both entry points share the exclusive fence before running the action.
+  await persist(id, row, true);
   const audit = controlLogEntry({ source: options?.source ?? 'mcp', client: options?.controllerClient,
     device: device.id, id, action: name, at: row.at });
   let done;
   try {
+    if (options?.authorized?.() === false) throw Error('device_pairing_revoked');
     const result = await action({ operationId: id });
     done = { ...row, state: result?.state || 'SUCCEEDED', result, completedAt: Date.now() };
   } catch (error) {
     done = { ...row, state: error.outcomeUnknown ? 'UNKNOWN' : 'FAILED', error: publicErrorCode(error), completedAt: Date.now() };
   }
-  done = persistOperationOutcome(row, done);
+  done = await persistOperationOutcome(row, done);
   archiveReceipt(done);
   controlLogOutcome(audit, name, done.state, done.error || done.result?.reason || done.result?.error);
   return done;
@@ -115,7 +117,7 @@ export async function executeHostTool(device, name, args, options, runCommand) {
 }
 
 export async function readHostOperation(device, args, options) {
-  const row = ownedOperationRecord(device, args.operation_id, options?.operationOwner,
+  const row = await readOwnedOperation(device, args.operation_id, options?.operationOwner,
     options?.controllerClient, options?.receiptAction);
   if (!receiptActions.has(row.name)) throw Error('operation_not_found');
   const value = row.name === 'transfer_file' && row.transfer_intent
@@ -156,7 +158,7 @@ async function exec(device, name, args, options, runCommand) {
       const current_transfer = currentTransfer(row, agentTransferStatus({ device, id: row.id }));
       return { ...row, ...(current_transfer && { current_transfer }) };
     }
-    const original = ownedOperationRecord(device, args.transfer_id, operationOwner, controllerClient, 'transfer_file');
+    const original = await readOwnedOperation(device, args.transfer_id, operationOwner, controllerClient, 'transfer_file');
     const prepared = original.transfer_intent;
     if (!prepared) throw Error('transfer_not_found');
     return mutate(async () => {

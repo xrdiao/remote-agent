@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getRequestKey, createRequestKey } from './operation-archive.mjs';
+import { rustHostJournal } from './rust-host-journal.mjs';
 import { taskWrites } from '../integrations/ra-mcp/result-view.mjs';
 
 const taskActions = new Set(['create_task', 'submit_task']);
@@ -22,21 +23,24 @@ export function requestConflict(saved) {
   throw Object.assign(Error('operation_id_conflict'), { operationId: saved.id });
 }
 
+export const getCurrentRequestKey = target => rustHostJournal()?.binding(target) ?? getRequestKey(target);
+
 export function reserveRequestId(access, action, clientRequestId, args, options) {
   const proposed = args.operation_id;
   if (!clientRequestId) return proposed;
   const fingerprint = requestFingerprint(action, args, options);
   const portable = options.routedIntent && { routed_intent: options.routedIntent };
   const target = requestKeyDigest(access, action, clientRequestId);
-  const binding = () => {
-    const saved = getRequestKey(target);
+  const record = { id: proposed, fingerprint, ...portable,
+    ...(action === 'set_session_setting' && args.window_id && { window_id: args.window_id }) };
+  const validate = saved => {
     if (saved.fingerprint !== fingerprint) requestConflict(saved);
     return saved.id;
   };
+  if (rustHostJournal()) return rustHostJournal().binding(target, record).then(validate);
+  const binding = () => validate(getRequestKey(target));
   try { return binding(); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const record = { id: proposed, fingerprint, ...portable,
-    ...(action === 'set_session_setting' && args.window_id && { window_id: args.window_id }) };
   try {
     createRequestKey(target, record, taskWrites.has(action));
   } catch (error) {

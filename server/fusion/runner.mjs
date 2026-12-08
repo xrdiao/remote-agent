@@ -140,6 +140,7 @@ export class FusionRunner {
       const attempt = run.attempts.find(row => row.id === job.attemptId);
       if (attempt?.taskId === action.taskId) job.priority = action.priority;
     }
+    await stateOfFusionRun(run).flush();
     this.wake();
     if (action.action === 'wait' && run.stopRequested) return { cancelled: true };
     const deliveryAction = ['wait', 'review'].includes(action.action)

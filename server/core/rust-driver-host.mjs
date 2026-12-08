@@ -2,7 +2,7 @@ import net from 'node:net';
 import fs from 'node:fs/promises';
 import { once } from 'node:events';
 import path from 'node:path';
-import { agentDefinitions, hasTaskAddress, taskTransport } from '../agents/definitions.mjs';
+import { agentDefinitions, hasTaskAddress, taskTransport, waitsForIdleQueue } from '../agents/definitions.mjs';
 import { getValidDevice } from './operation-receipt.mjs';
 import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
 import { localFilePath, samePath } from '../../lib/platform.mjs';
@@ -63,7 +63,7 @@ async function rustDriverAction(method, params, coreSocket, authorizeDispatch) {
     if (!task.native_message_id) {
       const receipt = await adapter.readNativeSendAcknowledgement(device, {
         app: task.app, project_path: workspace, window_id: task.window_id, thread_id: task.thread_id,
-        operation_id: task.native_request_id,
+        operation_id: task.native_request_id, nativeQueueId: task.native_queue_id,
       }, { scope: 'ra:read', allowSession: workspaceAllowsSession, assertDevice });
       const exact = receipt?.request_id === task.native_request_id && receipt.app === task.app &&
         receipt.thread_id === task.thread_id && receipt.window_id === task.window_id &&
@@ -95,11 +95,11 @@ async function rustDriverAction(method, params, coreSocket, authorizeDispatch) {
     return { ...identity, ...reply, thread_id: task.thread_id, native_message_id: task.native_message_id };
   }
   const input = params.arguments;
-  if (params.action !== 'submit_task' || input?.when && input.when !== 'idle')
+  if (params.action !== 'submit_task')
     throw Error('native_route_not_supported');
   const allowed = ['model', 'effort', 'fast', 'approval_mode'];
   const requested = Object.fromEntries(allowed.filter(key => input[key] !== undefined).map(key => [key, input[key]]));
-  const row = { ...task, ...requested, project: workspace, when: 'idle',
+  const row = { ...task, ...requested, project: workspace, when: input?.when || 'idle',
     ...(input.approval_mode && { requested_approval_mode: input.approval_mode }) };
   adapter.validateNativeTask(row);
   const explicit = !!row.thread_id;
@@ -153,7 +153,7 @@ async function rustDriverAction(method, params, coreSocket, authorizeDispatch) {
   }
   const receipt = await adapter.sendNativeMessage(device, {
     app: row.app, project_path: workspace, project_scope: row.project_scope, window_id: row.window_id,
-    thread_id: row.thread_id, message: row.prompt, operation_id: taskId, when: 'idle',
+    thread_id: row.thread_id, message: row.prompt, operation_id: taskId, when: waitsForIdleQueue(row) ? 'idle' : row.when,
     task_dispatch: true, model: row.model, effort: row.effort, fast: row.fast,
     ...(route?.settings && { routing_settings: route.settings }),
     ...(creation && { created_session: { ...creation, task_id: taskId, app: row.app, project: workspace },

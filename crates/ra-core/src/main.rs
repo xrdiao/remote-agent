@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use uuid::Uuid;
 use wire::{Authority, Request, string};
 
-const MAX_FRAME: usize = 256 * 1024;
+const MAX_FRAME: usize = 16 * 1024 * 1024;
 const CAPABILITIES: &[&str] = &["get_task", "list_tasks", "operation_status", "cancel_task",
     "capacity_snapshot", "capacity_report", "dispatch_claim", "event_read", "retry_task", "reconcile"];
 
@@ -33,6 +33,24 @@ impl Core {
                 return Err(Error::invalid("unsupported_schema_version"));
             }
             return Ok(json!({"selected_version":1,"boot_generation":self.generation,"capabilities": if self.driver.is_some() { CAPABILITIES.iter().copied().chain(["submit_task", "approve_task", "driver_checkpoint", "driver_execute", "driver_observe", "driver_report"]).collect::<Vec<_>>() } else { CAPABILITIES.to_vec() }}));
+        }
+        if let Some(action) = method.strip_prefix("host_journal_") {
+            return self.ledger.lock().map_err(|_| Error::unavailable())?.host_journal(action,params);
+        }
+        if let Some(action) = method.strip_prefix("delivery_") {
+            return self.ledger.lock().map_err(|_| Error::unavailable())?.delivery(action,params);
+        }
+        if let Some(action) = method.strip_prefix("workspace_") {
+            return self.ledger.lock().map_err(|_| Error::unavailable())?.workspace(action,params);
+        }
+        if let Some(action) = method.strip_prefix("pwa_") {
+            return self.ledger.lock().map_err(|_| Error::unavailable())?.pwa(action,params);
+        }
+        if let Some(action) = method.strip_prefix("peer_") {
+            return self.ledger.lock().map_err(|_| Error::unavailable())?.peer(action,params);
+        }
+        if let Some(action) = method.strip_prefix("fusion_") {
+            return self.ledger.lock().map_err(|_| Error::unavailable())?.fusion(action,params);
         }
         let access = Authority::read(method, params)?;
         if matches!(method,"submit_task"|"retry_task") { return self.submit(access, params).await; }
@@ -58,6 +76,7 @@ impl Core {
             if capacity.dispatch_constraints()["occupied"].as_array().is_some_and(|occupied| {
                 occupied.iter().any(|seat| seat[1] == app && seat[2] == session)
             }) { return Err(Error::invalid("native_session_claimed")); }
+            ledger.check_external_session(app,wire::required(params,"thread_id")?)?;
             return ledger.checkpoint_driver(access, params);
         }
         if method.starts_with("driver_") {
@@ -66,7 +85,7 @@ impl Core {
         if matches!(method, "capacity_snapshot" | "capacity_report" | "dispatch_claim") {
             let ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
             let mut capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
-            capacity.set_durable(ledger.occupied_dispatch_seats()?);
+            capacity.set_durable(ledger.occupied_dispatch_seats()?, ledger.shared_dispatch_seats()?);
             return match method {
                 "capacity_snapshot" => Ok(capacity.snapshot(access.device_id,string(params, "app"))),
                 "capacity_report" => capacity.report(access, params),
@@ -74,18 +93,19 @@ impl Core {
                 _ => unreachable!(),
             };
         }
-        let ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
+        let mut ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
         match method {
             "list_tasks" => {
                 let mut reply = ledger.list_tasks(access, params)?;
                 if params["include_capacity"] == true {
                     let mut capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
-                    capacity.set_durable(ledger.occupied_dispatch_seats()?);
+                    capacity.set_durable(ledger.occupied_dispatch_seats()?, ledger.shared_dispatch_seats()?);
                     reply["capacity"] = capacity.snapshot(access.device_id,string(params, "app"))["capacity"].clone();
                 }
                 Ok(reply)
             }
             "operation_status" => ledger.operation_status(access, params),
+            "receipt_binding" => ledger.receipt_binding(access,params),
             "event_read" => ledger.events(&self.generation, access, params),
             _ => Err(Error::invalid("method_not_found")),
         }
@@ -129,7 +149,9 @@ impl Core {
     fn claim(&self, preferred: Option<&str>) -> Result<Option<Dispatch>> {
         let mut ledger = self.ledger.lock().map_err(|_| Error::unavailable())?;
         let capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
-        ledger.claim_dispatch(preferred,self.dispatch_limit,&capacity.dispatch_constraints())
+        let mut constraints = capacity.dispatch_constraints();
+        constraints["shared"] = json!(ledger.shared_dispatch_seats()?);
+        ledger.claim_dispatch(preferred,self.dispatch_limit,&constraints)
     }
 
     async fn execute_submit(&self, work: Dispatch) -> Result<Value> {
@@ -392,6 +414,7 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let config = options()?;
     let mut ledger = Ledger::open(&config.database)?;
+    ledger.recover_workspace(wire::timestamp() as i64)?;
     if config.driver_socket.is_some() {
         ledger.recover_pending_dispatches()?;
     }

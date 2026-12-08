@@ -28,6 +28,8 @@ export function desktopAction(session, message) {
   return isDesktopAction(message, session.app, session.mode);
 }
 
+const after = (value, apply) => typeof value?.then === 'function' ? value.then(apply) : apply(value);
+
 const approvalActions = new Set(['question', 'codexRequest', 'opencodeQuestion']);
 function beginPwaDiagnostic(session, message, originOperationId) {
   const action = message.t;
@@ -80,6 +82,8 @@ class DesktopOperation {
   #done = false;
   #publish;
   #audit;
+  #pendingDurable;
+  #durabilityFailed = false;
 
   constructor(session, message, publish, diagnostic, coreId) {
     const computerAction = computerActions.has(message.t);
@@ -118,7 +122,22 @@ class DesktopOperation {
       requestId: this.requestId, done: this.#done, events: [...this.#events.values()] };
   }
 
-  publish(client) { this.#publish(this.packet(), client); }
+  publish(client) {
+    return after(this.#pendingDurable, () => this.#publish(this.#durabilityFailed
+      ? { ...this.packet(), done: true, unknown: true, events: [] } : this.packet(), client));
+  }
+
+  #store(frame, message) {
+    const effect = () => !this.#durabilityFailed
+      && commitPwaSendReceipt(this.coreId, frame, message, this.deviceId);
+    const pending = after(this.#pendingDurable, effect);
+    if (typeof pending?.then === 'function') {
+      this.#pendingDurable = pending.catch(error => {
+        this.#durabilityFailed = true;
+        diagnosticEvent('receipt', { reason: 'native_receipt_unconfirmed', native_reason: error }, this.diagnostic);
+      });
+    }
+  }
 
   emit(message) {
     if (this.#done) return;
@@ -132,7 +151,7 @@ class DesktopOperation {
     this.#events.set(message.t, { revision: ++this.#revision, message: { ...message, sel, app: this.app } });
     if (terminalResults.has(message.t) || message.t === 'sent' && !message.pending) this.#complete();
     if (this.kind === 'send' && ['sent', 'sendFailed'].includes(message.t))
-      commitPwaSendReceipt(this.coreId, this.#done ? this.packet() : undefined, message);
+      this.#store(this.#done ? this.packet() : undefined, message);
     this.publish();
   }
 
@@ -140,7 +159,7 @@ class DesktopOperation {
     if (!this.#awaitingReceipt) {
       if (!this.#done && this.kind === 'send' && !this.#events.has('sent') && !this.#events.has('sendFailed'))
         diagnosticEvent('state', { from: this.diagnostic?.state, to: 'UNKNOWN', reason: 'native_receipt_unconfirmed' }, this.diagnostic);
-      if (!this.#done && this.kind === 'send' && !this.#events.size) commitPwaSendReceipt(this.coreId);
+      if (!this.#done && this.kind === 'send' && !this.#events.size) this.#store();
       this.#complete();
     }
     this.publish();
@@ -191,9 +210,8 @@ export class OperationRegistry {
   begin(session, message) {
     const id = message.operationId;
     if (!id) {
-      const durable = reservePwaSend(session, message);
-      return durable?.conflict ? { collision: true }
-        : durable?.replay ? { duplicate: true } : durable ? { coreId: durable.id } : null;
+      return after(reservePwaSend(session, message), durable => durable?.conflict ? { collision: true }
+        : durable?.replay ? { duplicate: true } : durable ? { coreId: durable.id } : null);
     }
     const submittedSend = message.t === 'send' && message.submit !== false;
     const eligible = desktopAction(session, message);
@@ -218,20 +236,21 @@ export class OperationRegistry {
       return { duplicate: true };
     }
     if (!eligible) return null;
-    const durable = reservePwaSend(session, message);
-    if (durable?.conflict) return { collision: true };
-    if (durable?.replay) {
-      if (durable.frame && session.client) this.#publish([session.client], durable.frame);
-      else this.#unknown(session.client, id, 'send');
-      return { duplicate: true };
-    }
-    const entry = owner || this.#entry(session.deviceId);
-    const operation = new DesktopOperation(session, message, (packet, client) => {
-      this.#publish(client ? [client] : entry.clients, packet);
-      if (packet.done) this.#trim(entry);
-    }, this.diagnostic(session, message), durable?.id);
-    entry.requests.set(id, operation);
-    return { operation, duplicate: false };
+    return after(reservePwaSend(session, message), durable => {
+      if (durable?.conflict) return { collision: true };
+      if (durable?.replay) {
+        if (durable.frame && session.client) this.#publish([session.client], durable.frame);
+        else this.#unknown(session.client, id, 'send');
+        return { duplicate: true };
+      }
+      const entry = owner || this.#entry(session.deviceId);
+      const operation = new DesktopOperation(session, message, (packet, client) => {
+        this.#publish(client ? [client] : entry.clients, packet);
+        if (packet.done) this.#trim(entry);
+      }, this.diagnostic(session, message), durable?.id);
+      entry.requests.set(id, operation);
+      return { operation, duplicate: false };
+    });
   }
 
   capture(session, message) {
@@ -240,8 +259,16 @@ export class OperationRegistry {
       const trace = currentTaskDiagnostic();
       if (trace?.device === session.deviceId) {
         pwaReceipt(trace, message);
-        if (trace.action === 'send' && ['sent', 'sendFailed'].includes(message.t))
-          commitPwaSendReceipt(trace.coreOperationId, undefined, message);
+        if (trace.action === 'send' && ['sent', 'sendFailed'].includes(message.t)) {
+          const pending = commitPwaSendReceipt(trace.coreOperationId, undefined, message, trace.device);
+          if (typeof pending?.then === 'function') {
+            const deliver = bindConnectionDelivery(frame => this.run(undefined, () => withTaskDiagnostic(undefined,
+              () => session.emit(frame))));
+            void pending.then(() => deliver(message), () => deliver({ t: 'sendFailed', requestId: message.requestId,
+              sel: message.sel, unknown: true, message: '提交回执待确认' }));
+            return true;
+          }
+        }
       }
       return false;
     }
@@ -266,8 +293,9 @@ export class OperationRegistry {
         request.publish(client);
       } else {
         const frame = (!kinds || kinds.includes('send')) && replayPwaSend(deviceId, id);
-        if (frame) this.#publish([client], frame);
-        else this.#unknown(client, id, kinds?.[0]);
+        const deliver = resolved => resolved ? this.#publish([client], resolved) : this.#unknown(client, id, kinds?.[0]);
+        if (typeof frame?.then === 'function') void frame.then(deliver, () => deliver(null));
+        else deliver(frame);
       }
     }
   }

@@ -36,20 +36,23 @@ class SendRequest {
   }
 }
 
-// Called synchronously at the native write, after any cancellable preparation.
+// The native caller waits for the durable fence after cancellable preparation.
 export function markSendSubmitted(proof) {
   const signal = cdpRead.getStore();
   signal?.throwIfAborted();
   const request = requestsBySignal.get(signal);
-  if (request) {
-    commitPwaNativeFence(request.operation?.coreId || request.diagnostic?.coreOperationId,
-      request.session, request.message, proof);
+  if (!request) return;
+  const mark = () => {
+    signal?.throwIfAborted();
     request.submit();
-  }
-  if (request?.diagnostic) {
-    diagnosticEvent('submit', { from: request.diagnostic.state, to: 'SUBMITTING', reason: 'native_write_started' }, request.diagnostic);
-    request.diagnostic.state = 'SUBMITTING';
-  }
+    if (request.diagnostic) {
+      diagnosticEvent('submit', { from: request.diagnostic.state, to: 'SUBMITTING', reason: 'native_write_started' }, request.diagnostic);
+      request.diagnostic.state = 'SUBMITTING';
+    }
+  };
+  const fence = commitPwaNativeFence(request.operation?.coreId || request.diagnostic?.coreOperationId,
+    request.session, request.message, proof);
+  return typeof fence?.then === 'function' ? fence.then(mark) : mark();
 }
 
 export class SendLifecycle {

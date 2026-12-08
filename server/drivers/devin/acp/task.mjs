@@ -215,7 +215,7 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
         beforeSubmit() {
           forWrite(binding, context)();
           context.auth?.beforeAction?.();
-          context.auth?.beforeSubmit?.({ requestId: id, threadId: binding.threadId, method: 'session/prompt', messageId: id });
+          return context.auth?.beforeSubmit?.({ requestId: id, threadId: binding.threadId, method: 'session/prompt', messageId: id });
         },
       } });
       return { ...response(binding, result.nativeResult, result.outcome), approvalInitialization: approval };

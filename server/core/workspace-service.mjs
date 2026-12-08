@@ -36,20 +36,20 @@ export function createRaCoreService({ journal, origins, nodes, now = Date.now })
   }
 
   return {
-    snapshot(device, originId) {
+    async snapshot(device, originId) {
       const activations = [];
       if (originId !== null) {
         origins.require(device, originId);
-        activations.push(...journal.activations(device, originId).map(publicActivation));
+        activations.push(...(await journal.activations(device, originId)).map(publicActivation));
       }
       return { version: 1, nodes: nodes.list(device), origins: origins.list(device), activations };
     },
 
-    work(device, originId, id) {
+    async work(device, originId, id) {
       if (!digestId(originId) || id !== null && !operationId(id)) throw new RaCoreError(400, 'invalid_work_query');
-      const rows = journal.work(device, originId, id);
-      if (!rows.length && !journal.activations(device, originId).length
-        && !(id && journal.work(device, originId, null).length)) origins.require(device, originId);
+      const rows = await journal.work(device, originId, id);
+      if (!rows.length && !(await journal.activations(device, originId)).length
+        && !(id && (await journal.work(device, originId, null)).length)) origins.require(device, originId);
       return rows.map(operationView);
     },
 
@@ -63,7 +63,7 @@ export function createRaCoreService({ journal, origins, nodes, now = Date.now })
         || !Number.isInteger(maxUses) || maxUses < 1 || maxUses > 100) throw new RaCoreError(400, 'invalid_activation_limits');
       requirePaired(stillPaired);
       origins.require(device, originId);
-      journal.assertCanActivate(device, originId, nodeId, workspaceId, now());
+      await journal.assertCanActivate(device, originId, nodeId, workspaceId, now());
       const peer = workspace(workspaceId, nodeId);
       let reply;
       try { reply = await peer.request('inspect', {}); }
@@ -81,15 +81,15 @@ export function createRaCoreService({ journal, origins, nodes, now = Date.now })
       requirePaired(stillPaired);
       if (workspace(workspaceId, nodeId).key !== peer.key) throw new RaCoreError(409, 'binding_stale');
       const activatedAt = now();
-      return activationView(journal.activate({ device, origin: originId, node: nodeId, workspace: workspaceId,
+      return activationView(await journal.activate({ device, origin: originId, node: nodeId, workspace: workspaceId,
         bindingKey: peer.key, actions, verifiedAt, expiresAt: activatedAt + ttlSeconds * 1000, maxUses }, activatedAt), activatedAt);
     },
 
-    revoke(device, body, stillPaired) {
+    async revoke(device, body, stillPaired) {
       fields(body, ['originId', 'activationId']);
       if (!digestId(body.originId) || !peerGrantId(body.activationId)) throw new RaCoreError(400, 'invalid_scope');
       requirePaired(stillPaired);
-      const { row, inFlight } = journal.revoke(device, body.originId, body.activationId, now());
+      const { row, inFlight } = await journal.revoke(device, body.originId, body.activationId, now());
       return { activation: activationView(row, now()), inFlight: inFlight.map(operationView), inFlightCount: inFlight.length };
     },
 
@@ -102,20 +102,21 @@ export function createRaCoreService({ journal, origins, nodes, now = Date.now })
         throw new RaCoreError(400, 'invalid_operation');
       const args = actionArgs(action, body.args);
       requirePaired(stillPaired);
-      const { view: activation } = journal.requireAction(device, originId, activationId, nodeId, workspaceId, action, now());
+      const { view: activation } = await journal.requireAction(device, originId, activationId, nodeId, workspaceId, action, now());
       const origin = await origins.verify(device, originId);
       requirePaired(stillPaired);
       const peer = workspace(workspaceId, nodeId);
-      const { row, replay } = journal.reserve({ id, origin, activationId, node: nodeId, workspace: workspaceId,
+      const { row, replay } = await journal.reserve({ id, origin, activationId, node: nodeId, workspace: workspaceId,
         bindingKey: peer.key, action, args }, now);
       if (replay) return { status: 200, body: { operation: operationView(row), replayed: true } };
 
-      let rejected = journal.start(row, now);
+      let rejected = await journal.start(row, now);
       if (!rejected) {
         // The STARTED commit can cross the activation deadline before the request is sent.
         const dispatchAt = now();
-        if (activation.expiresAt <= dispatchAt)
-          rejected = journal.finish(row, { state: 'FAILED', error: 'action_not_activated' }, dispatchAt);
+        if (activation.expiresAt <= dispatchAt || !stillPaired())
+          rejected = await journal.finish(row, { state: 'FAILED',
+            error: stillPaired() ? 'action_not_activated' : 'pairing_unavailable' }, dispatchAt);
       }
       if (rejected) return { status: 403, body: { operation: operationView(rejected), replayed: false, error: rejected.error_code } };
       let reply, transportStatus;
@@ -127,7 +128,7 @@ export function createRaCoreService({ journal, origins, nodes, now = Date.now })
       const outcome = result ? { state: 'SUCCEEDED', result: result.summary, peerStatus: 200 }
         : rejection ? { state: 'FAILED', error: rejection === 403 ? 'peer_denied' : 'peer_rejected', peerStatus: reply.status }
         : { state: 'UNKNOWN', error: 'peer_outcome_unknown' };
-      const operation = operationView(journal.finish(row, outcome, now()));
+      const operation = operationView(await journal.finish(row, outcome, now()));
       requirePaired(stillPaired);
       return { status: result ? 200 : rejection || transportStatus || 502,
         body: { operation, replayed: false, ...(result?.data ? { result: result.data } : {}), ...(outcome.error ? { error: outcome.error } : {}) } };

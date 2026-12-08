@@ -199,7 +199,7 @@ export class AgyDesktopRuntime extends EventEmitter {
       await this.client.request('Input.insertText', { text }, this.target.session);
       const ready = await this.waitFor(async () => (await this.page('commitStatus', binding, { text }))?.ok);
       if (!ready) throw definite((await this.page('commitStatus', binding, { text }))?.reason || 'agy_desktop_send_disabled');
-      authorizeCommit?.();
+      await authorizeCommit?.();
       const turn = { binding, requestId, text, baseline: baseline.map(signature),
         previous: state.rows.map(row => row.sessionId), state: 'running', pending: new Map(), onMaterialized,
         directReceipt: input.directReceipt,

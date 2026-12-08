@@ -113,7 +113,7 @@ export function agyDesktopOperations(definition, driver = agyDesktopDriver, runt
         beforeSubmit(exact) {
           authorize(context);
           context.auth.beforeAction?.();
-          context.auth.beforeSubmit?.({ threadId: exact.threadId, requestId: args.operation_id,
+          return context.auth.beforeSubmit?.({ threadId: exact.threadId, requestId: args.operation_id,
             ...(!context.taskId && { messageId: args.operation_id }), method: 'desktop/send-button' });
         },
         authorizeCommit: () => authorize(context),

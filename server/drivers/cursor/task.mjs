@@ -131,7 +131,7 @@ export function createCursorTaskAdapter(definition) {
         }
         await view.controlAuthorization();
         context.auth?.beforeAction?.();
-        context.auth?.beforeSubmit?.({ requestId, threadId: sel.threadId, method: 'send' });
+        await context.auth?.beforeSubmit?.({ requestId, threadId: sel.threadId, method: 'send' });
         // The bound Session is the existing Cursor composer transport. The
         // adapter owns the evidence and the external operation identity.
         view.cursorTaskSend = { requestId, steerGenerationId: steerTarget?.generationId, settings };

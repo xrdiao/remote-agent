@@ -3,9 +3,12 @@ import { currentCoreDatabase } from './database.mjs';
 import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskTransport } from '../agents/definitions.mjs';
 import { settled } from './task-state.mjs';
 
-let taskPipeline;
+let taskPipeline, rust;
 
-export function installPwaTaskPipeline(pipeline) { taskPipeline = pipeline; }
+export function installPwaTaskPipeline(pipeline, runtime) {
+  taskPipeline = pipeline;
+  rust = runtime;
+}
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -17,10 +20,12 @@ function key(device, id) {
 
 export function reservePwaSend(session, message) {
   const db = currentCoreDatabase();
-  if (!db || !session.deviceId || message.t !== 'send' || message.submit === false || session.app === 'fusion') return;
+  if ((!db && !rust) || !session.deviceId || message.t !== 'send' || message.submit === false || session.app === 'fusion') return;
   const pwaId = message.operationId || message.requestId || randomUUID();
   const id = key(session.deviceId, pwaId);
   const hash = digest(JSON.stringify(message));
+  if (rust) return rust.request('pwa_reserve', { device: session.deviceId, pwa_id: pwaId, hash,
+    app: session.app || '', request_id: message.requestId });
   return db.transaction(() => {
     const previous = db.operation(id);
     if (previous) return previous.hash === hash && previous.source === 'pwa'
@@ -32,47 +37,51 @@ export function reservePwaSend(session, message) {
 }
 
 export function replayPwaSend(device, pwaId) {
+  if (rust) return rust.request('pwa_replay', { device, pwa_id: pwaId });
   const db = currentCoreDatabase();
   const row = db?.operation(key(device, pwaId));
   return row?.source === 'pwa' ? row.frame : undefined;
 }
 
+function pwaTask(id, session, message, proof, at) {
+  const app = session.app;
+  const thread = proof.threadId || session.threadId || '';
+  const viewWindow = session.windowId || '';
+  const window = hasTaskAddress(app, viewWindow, thread) ? viewWindow
+    : isWindowlessTask(app, '') && !proof.windowId ? '' : proof.windowId || viewWindow;
+  const request = proof.requestId || message.requestId;
+  if (!hasTaskAddress(app, window, thread)) return;
+  let project, scope;
+  try {
+    project = taskPipeline.projectRoot(proof.project || session.nativeProject || session.currentProject);
+    scope = taskPipeline.projectScope(project);
+  } catch { return; } // PWA sessions can exist outside the MCP task root.
+  const prompt = String(message.text ?? '');
+  return { task_id: uuid.test(request || '') ? request : randomUUID(), device: session.deviceId, app, project, project_scope: scope,
+    window_id: window, thread_id: thread, transport: taskTransport(agentDefinitions[app]?.task, window, thread)?.transportId,
+    prompt, prompt_sha256: digest(prompt), model: '', effort: '', fast: '', when: message.when || 'idle',
+    operation_id: id, execution_source: 'pwa', attempt: 1, updated: at, state: 'SUBMITTING', pending: null, output: '', error: '', note: '',
+    mode: 'existing_session', ...(request && { native_request_id: request }),
+    dispatch_boundary: { phase: 'submitting', at, thread_id: thread, request_id: request, message_id: proof.messageId, method: proof.method } };
+}
+
 export function commitPwaNativeFence(id, session, message, proof = {}) {
   const db = currentCoreDatabase();
-  if (!db || !id) return;
+  if ((!db && !rust) || !id) return;
+  const at = Date.now();
+  const task = pwaTask(id, session, message, proof, at);
+  if (rust) return rust.request('pwa_fence', { id, device: session.deviceId, computer_id: taskPipeline.computerId(), task, proof });
   db.transaction(() => {
     const row = db.operation(id);
     if (!row || row.device !== session.deviceId || row.source !== 'pwa' || row.state !== 'RECEIVED')
       throw Object.assign(Error('operation_already_started'), { outcomeUnknown: true });
-    const at = Date.now();
-    const app = session.app;
-    const thread = proof.threadId || session.threadId || '';
-    const viewWindow = session.windowId || '';
-    const window = hasTaskAddress(app, viewWindow, thread) ? viewWindow
-      : isWindowlessTask(app, '') && !proof.windowId ? '' : proof.windowId || viewWindow;
-    const request = proof.requestId || message.requestId;
-    let project, scope;
-    if (hasTaskAddress(app, window, thread)) try {
-      project = taskPipeline.projectRoot(proof.project || session.nativeProject || session.currentProject);
-      scope = taskPipeline.projectScope(project);
-    } catch { /* The PWA can operate sessions outside the MCP task root. */ }
-    // Preserve the adapter's exact stable native request as the Task identity
-    // when it already uses UUIDs. UI-only request aliases are never sent again.
-    const taskId = project && scope ? (uuid.test(request || '') ? request : randomUUID()) : undefined;
-    db.putOperation(id, { ...row, state: 'STARTED', app, task_id: taskId, boundary: { at, ...proof } }, false);
-    if (!taskId) return;
-    const prompt = String(message.text ?? '');
-    taskPipeline.storePwaTask({ task_id: taskId, device: row.device, app, project, project_scope: scope,
-      window_id: window, thread_id: thread, transport: taskTransport(agentDefinitions[app]?.task, window, thread)?.transportId,
-      prompt, prompt_sha256: digest(prompt), model: '', effort: '', fast: '', when: message.when || 'idle',
-      operation_id: id, operation_input_sha256: row.hash, execution_source: 'pwa',
-      attempt: 1, created: row.at, updated: at, state: 'SUBMITTING', pending: null, output: '', error: '', note: '',
-      mode: 'existing_session', ...(request && { native_request_id: request }),
-      dispatch_boundary: { phase: 'submitting', at, thread_id: thread, request_id: request, message_id: proof.messageId, method: proof.method } }, true);
+    db.putOperation(id, { ...row, state: 'STARTED', app: session.app, task_id: task?.task_id, boundary: { at, ...proof } }, false);
+    if (task) taskPipeline.storePwaTask({ ...task, created: row.at, operation_input_sha256: row.hash }, true);
   });
 }
 
-export function commitPwaSendReceipt(id, frame, message) {
+export function commitPwaSendReceipt(id, frame, message, device) {
+  if (rust && id) return rust.request('pwa_finish', { id, frame, message, device });
   const db = currentCoreDatabase();
   if (!db || !id) return;
   db.transaction(() => {
@@ -96,7 +105,7 @@ export function commitPwaSendReceipt(id, frame, message) {
 }
 
 export function executePwaSend(id, dispatch) {
-  if (id && currentCoreDatabase()?.operation(id)?.state !== 'RECEIVED')
+  if (!rust && id && currentCoreDatabase()?.operation(id)?.state !== 'RECEIVED')
     throw Object.assign(Error('operation_already_started'), { outcomeUnknown: true });
   return dispatch();
 }

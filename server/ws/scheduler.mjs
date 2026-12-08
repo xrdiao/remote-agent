@@ -20,6 +20,7 @@ export class CommandScheduler {
   #retired = false;
   #sends;
   #queue = Promise.resolve();
+  #accepting;
   #questions = Promise.resolve();
   #barrier = Promise.resolve();
   #generation = 0;
@@ -42,10 +43,23 @@ export class CommandScheduler {
 
   accept(msg) {
     if (!this.#canRun()) return;
-    const session = this.#session, route = resolveRoute(session, msg.t);
+    if (this.#accepting) return this.#track(this.#accepting.then(() => this.accept(msg)));
+    const route = resolveRoute(this.#session, msg.t);
     let request;
-    try { request = beginOperation(session, msg); }
+    try { request = beginOperation(this.#session, msg); }
     catch (error) { return this.#fail(route, msg, error); }
+    if (typeof request?.then === 'function') {
+      const admission = request.then(reserved => { this.#acceptReserved(msg, route, reserved); },
+        error => this.#fail(route, msg, error)).finally(() => { if (this.#accepting === admission) this.#accepting = undefined; });
+      this.#accepting = admission;
+      return this.#track(admission);
+    }
+    return this.#acceptReserved(msg, route, request);
+  }
+
+  #acceptReserved(msg, route, request) {
+    if (!this.#canRun()) { request?.operation?.finish(); return; }
+    const session = this.#session;
     if (request?.duplicate) return;
     if (request?.collision) {
       this.#fail(route, msg, new Error('操作编号已用于另一种操作，请使用新的编号'));

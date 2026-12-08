@@ -1,4 +1,4 @@
-use super::{Ledger, binding, binding_id, row_operation, row_task};
+use super::{Ledger, binding, binding_id, request_binding, row_operation, row_task};
 use crate::contract::{operation_view, receipt_result, task_view};
 use crate::error::{Error, Result};
 use crate::wire::{Authority, hash, request_key, required, string, timestamp};
@@ -79,6 +79,7 @@ impl Ledger {
             "controller_client":auth.principal_id,"hash":hash(&json!([auth.device_id,method,arguments])),
             "dispatch_attempt_id":attempt,"rust_managed":true,
         });
+        if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
         if terminal { operation["completedAt"] = json!(at); }
         if approval {
             let native = required(&arguments,"request_id")?;
@@ -104,7 +105,7 @@ impl Ledger {
             task["cancel_native_generation_id"] = task["native_generation_id"].clone();
             task["note"] = json!("native_cancel_requested_unconfirmed");
         }
-        tx.execute("INSERT INTO request_keys VALUES (?1,?2)",params![key,json!({"id":id,"fingerprint":digest}).to_string()])?;
+        tx.execute("INSERT INTO request_keys VALUES (?1,?2)",params![key,request_binding(&id,&digest,input).to_string()])?;
         tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp',?3,?4)",params![id,auth.device_id,state,operation.to_string()])?;
         if !terminal {
             tx.execute("UPDATE tasks SET payload=?2 WHERE id=?1",params![task_id,task.to_string()])?;

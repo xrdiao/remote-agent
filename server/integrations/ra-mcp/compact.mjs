@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { writeTicketReference } from './receipt-tickets.mjs';
-import { getValidDevice, operationReceipt, ownedOperationRecord } from '../../core/receipts.mjs';
-import { getRequestKey, archiveRequestKey, requestConflict, requestFingerprint, requestKeyDigest, reserveRequestId } from '../../core/receipts.mjs';
+import { getValidDevice, operationReceipt, readOwnedOperation } from '../../core/receipts.mjs';
+import { getCurrentRequestKey, archiveRequestKey, requestConflict, requestFingerprint, requestKeyDigest, reserveRequestId } from '../../core/receipts.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { definitions, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema, declaredSessionAddress, detail,
   internalActions, needsSessionWindow, routedWriteActions, phoneNames, publicSessionSchema, transferActions, usesImplicitSessionAddress } from './schemas.mjs';
@@ -311,20 +311,20 @@ async function pollTask(access, args, ms, signal, authorized, readTask) {
   }
 }
 
-function lookupOperationId(access, action, clientRequestId) {
+async function lookupOperationId(access, action, clientRequestId) {
   if (typeof clientRequestId !== 'string' || !requestIdPattern.test(clientRequestId))
     fail('invalid_client_request_id');
   const target = requestKeyDigest(access, action, clientRequestId);
-  try { return getRequestKey(target).id; }
+  try { return (await getCurrentRequestKey(target)).id; }
   catch (error) {
     if (error.code === 'ENOENT') fail('operation_not_found');
     throw error;
   }
 }
 
-function settingRequestBinding(access, action, clientRequestId) {
+async function settingRequestBinding(access, action, clientRequestId) {
   if (action !== 'set_session_setting') return undefined;
-  try { return getRequestKey(requestKeyDigest(access, action, clientRequestId)); }
+  try { return await getCurrentRequestKey(requestKeyDigest(access, action, clientRequestId)); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
@@ -458,7 +458,7 @@ async function normalizeCallArgs(action, args, device, settingBinding) {
 export async function resolveForwardedSessionAddress(action, params, access) {
   if (!usesImplicitSessionAddress(action)) return params;
   const def = byAction.get(action);
-  const binding = settingRequestBinding(access, action, params.client_request_id);
+  const binding = await settingRequestBinding(access, action, params.client_request_id);
   return normalizeCallArgs(action, { ...definitionArgs(def, params), operation_id: randomUUID() }, access.device, binding);
 }
 
@@ -588,7 +588,7 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
 
 export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall, authorizeBackground, canonicalInput,
   allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions,
-  loadTools = () => import('../../core/mcp.mjs'), onPreflightRejected, receiptTickets, taskPort } = {}) {
+  loadTools = () => import('../../core/mcp.mjs'), onPreflightRejected, receiptTickets, taskPort, pairedAuthority } = {}) {
   let def, inputSchema, id, mayHaveReserved = false;
   try {
     const reading = name === 'ra_read';
@@ -621,7 +621,6 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     validateDetail(params);
     if (params.recovery_ticket !== undefined && params.write_ticket === undefined) fail('invalid_receipt_reference');
     if (delegatedWrite(action, params)) {
-      if (taskPort?.handles(action)) fail('kernel_unavailable');
       const cancel = action === 'cancel_task';
       if (cancel) checkArgs(def, { ...definitionArgs(def, params), operation_id: randomUUID() });
       else if (!validRouteTicket(params.write_ticket) ||
@@ -643,7 +642,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       const transfer = action === 'manage_transfer';
       const transferTransport = transfer && input.action === 'resume' ? receiptTickets.originTransferTransport?.() : pairedHub;
       const execute = () => dispatchCompact(original, name, { action, params: input },
-        { signal, authorized: allowed, describedTools, allowAction, loadTools, pairedHub: transferTransport,
+        { signal, authorized: allowed, describedTools, allowAction, loadTools, taskPort, pairedHub: transferTransport,
           authorizeBackground: () => receiptTickets.valid(claim, routeRoot) && (!authorizeBackground || authorizeBackground()) });
       const delegated = await (transfer ? withPeerWorkspace(claim.workspace, execute) : execute());
       const result = toolPayload(delegated);
@@ -654,7 +653,6 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined ||
         params.issue_cancel_ticket !== undefined || params.receipt_ticket !== undefined || params.prepare_write !== undefined)) {
-      if (taskPort?.handles(action)) fail('kernel_unavailable');
       checkArgs(def, params);
       if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
       if (params.issue_receipt_ticket === true || params.issue_cancel_ticket === true || params.prepare_write !== undefined) {
@@ -664,8 +662,9 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         if (!hasControl(access.scope)) fail('scope_required');
         let workspace_path;
         if (params.issue_cancel_ticket) {
-          const tools = await loadTools();
-          const task = tools.taskLedgerRecord(access.device, params.task_id);
+          const task = taskPort?.handles(params.action)
+            ? await taskPort.taskRow(access, params.task_id, { signal, authorized })
+            : (await loadTools()).taskLedgerRecord(access.device, params.task_id);
           if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
           workspace_path = task.project;
           if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
@@ -678,19 +677,23 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
           const input = { ...raw, client_request_id: params.client_request_id };
           intent = preparedIntent(params.action, input);
           try {
-            const bound = getRequestKey(requestKeyDigest(access, params.action, params.client_request_id));
+            const rust = taskPort?.handles(params.action);
+            const bound = rust ? await taskPort.receiptBinding(access, params.action, params.client_request_id, { signal, authorized })
+              : await getCurrentRequestKey(requestKeyDigest(access, params.action, params.client_request_id));
             if (bound.routed_intent !== intent) requestConflict(bound);
           } catch (error) {
-            if (error.code !== 'ENOENT') throw error;
+            if (error.code !== 'ENOENT' && !(taskPort?.handles(params.action) && error.code === 'operation_not_found')) throw error;
           }
           if (params.action === 'manage_transfer') {
-            const original = ownedOperationRecord(access.device, input.transfer_id, undefined, access.client, 'transfer_file');
+            const original = await readOwnedOperation(access.device, input.transfer_id, undefined, access.client, 'transfer_file');
             if (!original.transfer_intent) fail('transfer_not_found');
             workspace_path = path.dirname(original.transfer_intent.destination_path);
           } else if (params.action === 'submit_task' && typeof input.project_path === 'string') {
             workspace_path = localFilePath(normalizeMcpPaths(params.action, input).project_path);
           } else {
-            const task = (await loadTools()).taskLedgerRecord(access.device, input.task_id ?? input.continue_task_id);
+            const id = input.task_id ?? input.continue_task_id;
+            const task = taskPort?.handles(params.action) ? await taskPort.taskRow(access, id, { signal, authorized })
+              : (await loadTools()).taskLedgerRecord(access.device, id);
             if (!workspaceAllowsSession({ workspace: task.project })) fail('task_not_found');
             workspace_path = task.project;
           }
@@ -707,12 +710,28 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
             || preparedIntent(claim.action, params.receipt_request) !== claim.intent)
           fail('invalid_receipt_reference');
       }
+      if (taskPort?.handles(claim.action)) {
+        const original = { device: getValidDevice(claim.device), client: claim.client, scope: 'ra:read' };
+        const options = { signal, authorized: () => !signal?.aborted && authorized() && receiptTickets.valid(claim) };
+        let bind;
+        try { bind = await taskPort.receiptBinding(original, claim.action, claim.client_request_id, options); }
+        catch (error) {
+          if (error.code === 'operation_not_found')
+            return claim.write_ref ? toolResult({ ...toolPayload(hubUnknown()), write_ref: claim.write_ref }, true) : hubUnknown();
+          throw error;
+        }
+        if (claim.write_ref && bind.routed_intent !== claim.intent || claim.task_id && bind.task_id !== claim.task_id)
+          fail('invalid_receipt_reference');
+        const receipt = await taskPort.run(original, 'operation_status', { operation_id: bind.id }, options);
+        if (!options.authorized()) fail('device_pairing_revoked');
+        return toolResult({ ...presentReceipt(safeReceipt(receipt), params.detail), ...(claim.write_ref && { write_ref: claim.write_ref }) });
+      }
       let row;
       try {
-        const binding = getRequestKey(requestKeyDigest(
+        const binding = await getCurrentRequestKey(requestKeyDigest(
           { device: originalDevice, client: claim.client }, claim.action, claim.client_request_id));
         if (claim.write_ref && binding.routed_intent !== claim.intent) fail('invalid_receipt_reference');
-        row = ownedOperationRecord(originalDevice, binding.id, undefined, claim.client, claim.action);
+        row = await readOwnedOperation(originalDevice, binding.id, undefined, claim.client, claim.action);
         if (claim.task_id && row.task_id !== claim.task_id) fail('invalid_receipt_reference');
       } catch (error) {
         if (error.code === 'ENOENT' || error.message === 'operation_not_found')
@@ -754,19 +773,19 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       if (missing.length) {
         if (!params.continue_task_id) fail('missing_required_argument', missing);
         const defaults = rust
-          ? await taskPort.continuationDefaults(access, params.continue_task_id, { signal, authorized, operationOwner })
+          ? await taskPort.continuationDefaults(access, params.continue_task_id, { signal, authorized, operationOwner, pairedAuthority })
           : tools.taskContinuationDefaults(access.device, params.continue_task_id);
         args = definitionArgs(def, { ...defaults, ...args });
       }
     }
-    const settingBinding = settingRequestBinding(access, action, clientRequestId);
+    const settingBinding = await settingRequestBinding(access, action, clientRequestId);
     args = await normalizeCallArgs(action, args, access.device, settingBinding);
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, publicCall: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground };
+      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground, pairedAuthority };
     if (!rust && action === 'operation_status' && clientRequestId !== undefined) {
       if (!isReceiptAction(args.action) || !access.client) fail('invalid_receipt_reference');
-      args.operation_id = lookupOperationId(access, args.action, clientRequestId);
+      args.operation_id = await lookupOperationId(access, args.action, clientRequestId);
       options.receiptAction = args.action;
       delete args.action;
       delete args.client_request_id;
@@ -778,10 +797,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     if (canonicalInput && canonicalInput !== forwardedControlIdentity(action, params, options.transferIntent, args))
       fail('workspace_authorization_changed');
+    if (!reading && routedWriteActions.has(action)) options.routedIntent = preparedIntent(action, params);
     if (!reading && !rust) {
-      if (routedWriteActions.has(action)) options.routedIntent = preparedIntent(action, params);
       mayHaveReserved = true;
-      args.operation_id = id = settingBinding?.id ?? reserveRequestId(access, action, clientRequestId, args, options);
+      args.operation_id = id = settingBinding?.id ?? await reserveRequestId(access, action, clientRequestId, args, options);
     }
     let result;
     if (settingBinding) {

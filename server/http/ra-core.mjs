@@ -14,16 +14,16 @@ export async function handleRaCore(req, res, route, device, stillPaired, service
   try {
     const query = new URL(req.url, 'http://relay').searchParams;
     const originId = query.get('originId');
-    if (route === '/api/ra-core/snapshot') return json(req, res, 200, service.snapshot(device, originId));
+    if (route === '/api/ra-core/snapshot') return json(req, res, 200, await service.snapshot(device, originId));
     if (route === '/api/ra-core/work' || route === '/api/ra-core/links') {
-      const operations = service.work(device, originId, query.get('operationId'));
+      const operations = await service.work(device, originId, query.get('operationId'));
       return json(req, res, 200, route.endsWith('/work') ? { operations } : {
         links: operations.map(({ id, origin, nodeId, workspaceId, artifacts }) => ({ operationId: id, origin, nodeId, workspaceId, artifacts })),
       });
     }
     const body = await readJson(req);
     if (route === '/api/ra-core/activate') return json(req, res, 200, { activation: await service.activate(device, body, stillPaired) });
-    if (route === '/api/ra-core/revoke') return json(req, res, 200, service.revoke(device, body, stillPaired));
+    if (route === '/api/ra-core/revoke') return json(req, res, 200, await service.revoke(device, body, stillPaired));
     const reply = await service.invoke(device, body, stillPaired);
     return json(req, res, reply.status, reply.body);
   } catch (error) {

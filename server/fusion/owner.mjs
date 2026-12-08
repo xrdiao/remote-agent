@@ -4,7 +4,7 @@ import { computerId } from '../../lib/auth.mjs';
 import { workspaces } from '../../lib/files.mjs';
 import { safeHomePath, projectList, createProjectFolder } from '../agent/project-paths.mjs';
 import { fusionState, savedFusion, findFusionRun, allFusionRuns, newFusionRun, fusionProject,
-  commitFusion, fusionEvent, assertFusionReady } from './state.mjs';
+  commitFusion, flushFusion, pendingFusionWrite, fusionEvent, assertFusionReady } from './state.mjs';
 import { fusionBindingView, fusionControllerView, fusionRunView, safeFusionControllerView } from './presenter.mjs';
 import { fusionRunner, fusionRuntime } from './runner.mjs';
 import { FUSION_TIERS, validateExecution } from './cost.mjs';
@@ -68,6 +68,7 @@ export async function manageFusionWorkbench(body) {
   } else if (body.action === 'stop') await fusionRunner(run).stop();
   else if (body.action === 'remove') await fusionRunner(run).remove();
   else throw new Error('不支持的工作台操作');
+  await flushFusion(run);
   return { ok: true, run: fusionControllerView(run) };
 }
 export const FUSION_OWNER = {
@@ -89,14 +90,20 @@ export const FUSION_OWNER = {
     if (message.computer !== computerId()) throw new Error('新建主工作台前必须明确执行电脑');
     if (!message.requestId) throw new Error('新建主工作台缺少请求身份');
     const previous = savedFusion(this.deviceId).runs.find(run => run.createRequestId === message.requestId);
-    if (previous) return previous;
+    if (previous) {
+      const pending = pendingFusionWrite(previous);
+      return pending ? flushFusion(previous).then(() => previous) : previous;
+    }
     const tier = message.tier || 'balanced';
     if (!FUSION_TIERS[tier]) throw new Error('请选择省钱、均衡或性能档位');
     const project = projectOf(message.project);
     const run = fusionState.create({ ...newFusionRun(this.deviceId, project, mainOf(message.main, project), tier),
       createRequestId: message.requestId });
-    if (emit) emitFusionView(this, run, message, 'fusionCreated');
-    return run;
+    const deliver = () => {
+      if (emit) emitFusionView(this, run, message, 'fusionCreated');
+      return run;
+    };
+    return pendingFusionWrite(run) ? flushFusion(run).then(deliver) : deliver();
   },
   async fusionProject(message) {
     assertFusionReady();
@@ -109,7 +116,7 @@ export const FUSION_OWNER = {
       const previous = savedFusion(this.deviceId).runs.find(value => value.createRequestId === message.requestId);
       if (previous) return emitFusionView(this, previous, message, 'fusionCreated');
       const root = message.action === 'newProject' ? createProjectFolder(message.parent, String(message.name || '').trim()) : message.path;
-      run = this.fusionCreate({ ...message, project: { root, host: '' } }, false);
+      run = await this.fusionCreate({ ...message, project: { root, host: '' } }, false);
       emitFusionView(this, run, message, 'fusionCreated');
     }
     await prepare(this, run, message, true);
@@ -160,6 +167,7 @@ export const FUSION_OWNER = {
         await runner.start();
       } else runner.wake();
     });
+    await flushFusion(run);
     emitFusionView(this, run, message);
   },
   fusionPrepare(message) {
@@ -176,14 +184,17 @@ export const FUSION_OWNER = {
     }
     return prepare(this, run, message);
   },
-  fusionConfirm(message) {
+  async fusionConfirm(message) {
     const run = requestedRun(this, message);
     fusionRunner(run).confirm(String(message.planId || ''), message.decision, message.text || '');
+    await flushFusion(run);
     this.emit({ t: 'fusionInputDone', computer: computerId(), requestId: message.requestId });
   },
-  fusionInput(message) {
+  async fusionInput(message) {
     if (!message.requestId) throw new Error('补充内容缺少请求身份');
-    fusionRunner(requestedRun(this, message)).input(message);
+    const run = requestedRun(this, message);
+    fusionRunner(run).input(message);
+    await flushFusion(run);
     this.emit({ t: 'fusionInputDone', computer: computerId(), requestId: message.requestId });
   },
   fusionStop(message = {}) { return fusionRunner(requestedRun(this, message)).stop(message); },

@@ -1,4 +1,4 @@
-use super::{Ledger, binding, binding_id, row_operation, row_task};
+use super::{Ledger, binding, binding_id, request_binding, row_operation, row_task};
 use crate::contract::{operation_view, receipt_result, task_view};
 use crate::error::{Error, Result};
 use crate::wire::{Authority, hash, request_key, required, string, timestamp};
@@ -40,6 +40,7 @@ impl Ledger {
         }
         if let Some(mode) = string(&row,"requested_approval_mode") { input["approval_mode"] = json!(mode); }
         if explicit { input["continue_task_id"] = json!(previous); }
+        if let Some(intent) = args.get("routed_intent") { input["routed_intent"] = intent.clone(); }
         self.stage_submit(auth,&input,Some(previous))
     }
 
@@ -100,11 +101,12 @@ impl Ledger {
         let attempt = Uuid::new_v4().to_string();
         let identity = hash(&json!([auth.device_id,auth.action,input,
             {"session_policy":policy,"continue_task_id":previous}]));
-        let operation = json!({
+        let mut operation = json!({
             "id":operation_id, "device":auth.device_id, "controller_client":auth.principal_id,
             "name":auth.action,"hash":identity,"state":"QUEUED","at":at,"task_id":task_id,
             "dispatch_attempt_id":attempt,"rust_managed":true
         });
+        if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
         let who = reference.or(inherited.as_ref()).unwrap_or(&Value::Null);
         let task = json!({
             "task_id":task_id,"operation_id":operation_id,"operation_input_sha256":identity,"device":auth.device_id,
@@ -125,7 +127,7 @@ impl Ledger {
         if input["exclusive_approval"] == true {
             task["exclusive_approval_client"] = json!(auth.principal_id);
         }
-        tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![key,json!({"id":operation_id,"fingerprint":digest}).to_string()])?;
+        tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![key,request_binding(&operation_id,&digest,args).to_string()])?;
         tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp','QUEUED',?3)", params![operation_id,auth.device_id,operation.to_string()])?;
         tx.execute("INSERT INTO tasks VALUES (?1,?2,?3,'QUEUED',0,?4)", params![task_id,auth.device_id,app,task.to_string()])?;
         tx.commit()?;
@@ -153,7 +155,8 @@ impl Ledger {
         });
         let state = evidence.and_then(|reply| match string(reply,"state") {
             Some("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "COMPLETED" | "FAILED" | "CANCELLED")
-                if string(reply,"native_message_id").is_some() => string(reply,"state"),
+                if string(reply,"native_message_id").is_some()
+                    || reply["queued"] == true && string(reply,"native_queue_id").is_some() => string(reply,"state"),
             _ => None,
         }).unwrap_or("UNKNOWN");
         if let Some(evidence) = evidence {
@@ -332,9 +335,11 @@ impl Ledger {
         }
         let recovering_send = task["rust_native_checkpoint"] == true && string(&task,"native_message_id").is_none()
             && operation["state"] == "UNKNOWN" && string(observed,"native_message_id").is_some();
+        let queued_delivered = task["native_queued"] == true && string(&task,"native_message_id").is_none()
+            && string(observed,"native_message_id").is_some();
         if operation["rust_managed"] != true || observed["attempt_id"] != operation["dispatch_attempt_id"]
             || observed["operation_id"] != operation["id"] || observed["thread_id"] != task["thread_id"]
-            || !recovering_send && observed["native_message_id"] != task["native_message_id"]
+            || !recovering_send && !queued_delivered && observed["native_message_id"] != task["native_message_id"]
             || observed["native_request_id"] != task["native_request_id"]
         {
             return Err(Error::invalid("native_observation_identity_mismatch"));
@@ -350,7 +355,8 @@ impl Ledger {
         for field in ["native_result_id", "native_turn_id", "native_submission", "output", "error"] {
             if let Some(value) = observed.get(field) { task[field] = value.clone(); }
         }
-        if recovering_send {
+        if recovering_send || queued_delivered {
+            task["native_queued"] = json!(false);
             task["native_message_id"] = observed["native_message_id"].clone();
             task["dispatch_boundary"]["message_id"] = observed["native_message_id"].clone();
             if task["note"] == "native_submit_unconfirmed" { task["note"] = json!(""); }
@@ -358,17 +364,32 @@ impl Ledger {
         task["pending"] = observed.get("pending").cloned().unwrap_or(Value::Null);
         if &task == expected { return Ok(()); }
         task["updated"] = json!(at);
-        let interest = match state { "COMPLETED" => Some("completed"),"FAILED"=>Some("failed"),"CANCELLED"=>Some("cancelled"),_=>None };
-        if let Some(interest) = interest.filter(|_| previous != state) {
+        let terminal = match state { "COMPLETED" => Some("completed"),"FAILED"=>Some("failed"),"CANCELLED"=>Some("cancelled"),_=>None };
+        let mut attention = Vec::new();
+        if let Some(terminal) = terminal.filter(|_| previous != state) {
             if let Some(row) = task.as_object_mut() { row.remove("rust_dispatch"); }
-            let name = format!("task.{interest}");
-            let event_id = format!("evt_{}", hash(&json!([auth.device_id,"mcp",id,null,null,name,interest])));
-            let event = json!({"owner":auth.device_id,"source":"mcp","app":task["app"],"taskId":id,
+            attention.push((format!("task.{terminal}"), terminal, terminal.to_string()));
+        }
+        if state == "WAITING" {
+            if let Some(request) = string(&task["pending"], "id").filter(|_| task["pending"]["native"] == true) {
+                let (name,status) = match string(&task["pending"],"kind") {
+                    Some("question") => ("task.question_required","waiting_question"),
+                    _ => ("task.approval_required","waiting_approval"),
+                };
+                attention.push((name.to_owned(),status,request.to_owned()));
+            }
+        }
+        for (name, state, occurrence) in attention {
+            let source = "mcp";
+            let event_id = format!("evt_{}", hash(&json!([auth.device_id,source,id,null,null,name,occurrence])));
+            let event = json!({"owner":auth.device_id,"source":source,"app":task["app"],"taskId":id,
                 "threadId":task["thread_id"],"project":task["project"],"projectScope":task["project_scope"],
-                "nativeMessageId":task["native_message_id"],"name":name,"state":interest,"occurrence":interest,"at":at,"deliveries":{}});
-            if !task["outbound_events"].is_array() { task["outbound_events"] = json!([]); }
-            if let Some(events) = task["outbound_events"].as_array_mut() { events.push(event.clone()); }
-            tx.execute("INSERT INTO outbox VALUES (?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![event_id,id,event.to_string()])?;
+                "nativeMessageId":task["native_message_id"],"nativeTurnId":task["native_turn_id"],
+                "name":name,"state":state,"occurrence":occurrence,"at":at,"deliveries":{}});
+            if tx.execute("INSERT INTO outbox VALUES (?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![event_id,id,event.to_string()])? == 1 {
+                if !task["outbound_events"].is_array() { task["outbound_events"] = json!([]); }
+                if let Some(events) = task["outbound_events"].as_array_mut() { events.push(event); }
+            }
         }
         tx.execute("DELETE FROM interactions WHERE task_id=?1",[id])?;
         if let Some(pending) = observed.get("pending") {

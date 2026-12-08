@@ -239,7 +239,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       const fields = { requestId: message.requestId, sel: current.key, ...(current.key !== draft && { materializedFrom: draft }) };
       if (message.when === 'queue') {
         if (main) throw Error('Fusion 主会话请在空闲时发送');
-        markSendSubmitted({ threadId: binding.threadId, project: binding.projectPath, requestId: id });
+        await markSendSubmitted({ threadId: binding.threadId, project: binding.projectPath, requestId: id });
         const row = queue.enqueue(binding, { requestId: id, text });
         if (!drafts && current.isCurrent(this) && this.acpWindowView.draft === text) this.acpWindowView.draft = '';
         this.emit({ t: 'sent', ...fields, draft: message.draft, queued: row.state === 'QUEUED',
@@ -253,7 +253,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         requestId: id, content,
         ...(prepared?.options || (main && { mcpServers: [main.fusionMcp.stdio || main.fusionMcp.config] })),
         ...(diagnostic && { diagnostic }),
-        beforeSubmit: () => {
+        beforeSubmit: async () => {
           current.assertCurrent(this);
           if (prepared) prepared.beforeSubmit?.(this);
           else {
@@ -262,7 +262,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
             if (main && mainContext(this, true) !== main) throw Error('Fusion 主会话已改变');
             assertNativeSessionUnclaimedByTask(binding);
           }
-          markSendSubmitted({ threadId: binding.threadId, project: binding.projectPath, requestId: id, messageId: id, method: 'session/prompt' });
+          await markSendSubmitted({ threadId: binding.threadId, project: binding.projectPath, requestId: id, messageId: id, method: 'session/prompt' });
         },
       } });
       if (deferred) {

@@ -10,6 +10,7 @@ const APP_ID: u32 = 0x52414332;
 
 pub struct Ledger {
     db: Connection,
+    task_index: task_index::TaskIndex,
 }
 
 fn parse(value: String) -> Result<Value> {
@@ -42,7 +43,7 @@ fn row_operation(db: &Connection, authority: Authority<'_>, id: &str) -> Result<
         params![id, authority.device_id], |r| r.get::<_, String>(0)).optional()?;
     let row = parse(raw.ok_or(Error::invalid("operation_not_found"))?)?;
     if string(&row, "controller_client").is_some_and(|owner| owner != authority.principal_id)
-        || row.get("operation_owner").is_some_and(|owner| !owner.is_null())
+        || string(&row, "operation_owner") != authority.operation_owner()
     {
         return Err(Error::invalid("operation_not_found"));
     }
@@ -57,6 +58,12 @@ fn binding(db: &Connection, id: &str) -> Result<Option<Value>> {
     storage_issue(db, "binding", id)?;
     db.query_row("SELECT payload FROM request_keys WHERE id = ?1", [id], |r| r.get::<_, String>(0)).optional()?
         .map(parse).transpose()
+}
+
+fn request_binding(id: &str, digest: &str, args: &Value) -> Value {
+    let mut row = json!({"id":id,"fingerprint":digest});
+    if let Some(intent) = string(args,"routed_intent") { row["routed_intent"] = json!(intent); }
+    row
 }
 
 fn task_result(db: &Connection, auth: Authority<'_>, row: &Value) -> Result<Option<Value>> {
@@ -85,9 +92,15 @@ impl Ledger {
             if (app, version) != (APP_ID, 1) {
                 return Err(Error::invalid("invalid_core_database_identity"));
             }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS operations_peer_native ON operations(id) WHERE source='peer-native';
+                 CREATE INDEX IF NOT EXISTS tasks_dispatch_active ON tasks(app, device) WHERE archived=0
+                     AND state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING');"
+            )?;
             tx.commit()?;
         }
-        Ok(Self { db })
+        task_index::TaskIndex::initialize(&db)?;
+        Ok(Self { db, task_index: task_index::TaskIndex::default() })
     }
 
     pub fn get_task(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
@@ -96,7 +109,7 @@ impl Ledger {
         Ok(json!({"task": task_view(&row, archived, auth)?}))
     }
 
-    pub fn list_tasks(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+    pub fn list_tasks(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
         let app = string(args, "app");
         let scope = string(args, "project_path");
         let exact = string(args, "project_match") == Some("directory");
@@ -104,13 +117,18 @@ impl Ledger {
         let canonical = string(args, "state");
         let attention = string(args, "order") == Some("attention");
         let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
-        let mut stmt = self.db.prepare_cached("SELECT payload FROM tasks WHERE device = ?1 AND archived = 0 AND (?2 IS NULL OR app = ?2)")?;
-        let rows = stmt.query_map(params![auth.device_id, app], |r| r.get::<_, String>(0))?;
+        self.task_index.refresh(&self.db)?;
+        let page_key = json!([auth.as_json(), args]);
+        if let Some((_, snapshot)) = self.task_index.page.as_ref().filter(|(key,_)| *key == page_key) {
+            let mut snapshot = snapshot.clone();
+            snapshot["observed_at"] = json!(timestamp());
+            return Ok(snapshot);
+        }
         let mut tasks = Vec::new();
-        for row in rows {
-            let row = parse(row?)?;
-            let state = required(&row, "state")?;
-            let matches = valid_scope(&row, auth)
+        for row in self.task_index.rows.values() {
+            if row["device"] != auth.device_id || app.is_some_and(|app| row["app"] != app) { continue; }
+            let state = required(row, "state")?;
+            let matches = valid_scope(row, auth)
                 && scope.is_none_or(|s| {
                     let project = string(&row, "project");
                     let workspace = if exact { project } else { string(&row, "project_scope").or(project) };
@@ -149,21 +167,26 @@ impl Ledger {
             counts[phase] = json!(counts[phase].as_u64().unwrap_or_default() + 1);
         }
         let rows = tasks[offset..end].iter().map(|row| {
-            if args["mcp_v3"] == true {
-                let mut projection = mcp_task_row(row,false);
-                if let Some(fields) = projection.as_object_mut() {
-                    fields.remove("output");
-                    fields.remove("progress");
-                }
-                Ok(projection)
-            } else { task_view(row,false,auth) }
+            if args["mcp_v3"] == true { Ok(mcp_task_row(row,false)) } else { task_view(row,false,auth) }
         }).collect::<Result<Vec<_>>>()?;
-        Ok(json!({
+        let page = json!({
             "tasks": rows, "next_cursor": (end < count).then(|| format!("{end}.{cursor_id}")), "matched": count,
             "active": counts["executing"].as_u64().unwrap_or_default() + counts["waiting"].as_u64().unwrap_or_default(),
             "counts": counts, "complete": true, "invalid_record_count": 0, "observed_at": timestamp(),
             "state_source": "task_ledger", "fresh": false
-        }))
+        });
+        self.task_index.page = Some((page_key,page.clone()));
+        Ok(page)
+    }
+
+    pub fn receipt_binding(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+        let action = required(args,"action")?;
+        let key = request_key(args)?;
+        let row = binding(&self.db,&binding_id(auth,action,key))?.ok_or(Error::invalid("operation_not_found"))?;
+        let operation = row_operation(&self.db,auth,required(&row,"id")?)?;
+        if operation["name"] != action { return Err(Error::invalid("operation_not_found")); }
+        if let Some(task_id) = string(&operation,"task_id") { row_task(&self.db,auth,task_id)?; }
+        Ok(json!({"id":operation["id"],"task_id":operation["task_id"],"routed_intent":row["routed_intent"]}))
     }
 
     pub fn operation_status(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
@@ -239,13 +262,15 @@ impl Ledger {
             if affected != 1 { return Err(Error::unknown()); }
             if let Some(row) = task.as_object_mut() { row.remove("rust_dispatch"); }
         }
-        let operation = json!({
+        let mut operation = json!({
             "id": op_id, "name":"cancel_task", "device":auth.device_id, "controller_client":auth.principal_id,
             "state":"CANCELLED", "at":at, "completedAt":at, "task_id":id,
             "hash": hash(&json!([auth.device_id,"cancel_task",{"task_id":id,"operation_id":op_id}])),
             "result":{"task_id":id,"state":"CANCELLED","app":task["app"],"project":task["project"]}
         });
-        tx.execute("INSERT INTO request_keys VALUES (?1, ?2)", params![key, json!({"id":op_id,"fingerprint":digest}).to_string()])?;
+        if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
+        let saved = request_binding(&op_id,&digest,args);
+        tx.execute("INSERT INTO request_keys VALUES (?1, ?2)", params![key,saved.to_string()])?;
         tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp','CANCELLED',?3)", params![op_id, auth.device_id, operation.to_string()])?;
         tx.execute("UPDATE tasks SET state = 'CANCELLED', payload = ?1 WHERE id = ?2 AND device = ?3 AND archived = 0 AND state = 'QUEUED'",
             params![task.to_string(), id, auth.device_id])?;
@@ -393,12 +418,13 @@ impl Ledger {
         if string(&task, "state") != Some("UNKNOWN") { return Err(Error::unavailable()); }
         let op = Uuid::new_v4().to_string();
         let now = timestamp();
-        let operation = json!({
+        let mut operation = json!({
             "id":op, "device":auth.device_id, "controller_client":auth.principal_id, "name":"retry_task",
             "hash":hash(&json!([auth.device_id,"retry_task",{"task_id":id,"operation_id":op}])),
             "state":"FAILED", "at":now, "completedAt":now, "error":"task_retry_requires_confirmed_terminal"
         });
-        tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![bind_id,json!({"id":op,"fingerprint":digest}).to_string()])?;
+        if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
+        tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![bind_id,request_binding(&op,&digest,args).to_string()])?;
         tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp','FAILED',?3)", params![op,auth.device_id,operation.to_string()])?;
         tx.commit()?;
         Ok(json!({"operation":operation_view(&operation,auth,Some(key))?}))
@@ -416,3 +442,24 @@ pub use control::Control;
 #[path = "schedule.rs"]
 mod schedule;
 pub use schedule::Dispatch;
+
+#[path = "workspace.rs"]
+mod workspace;
+
+#[path = "pwa.rs"]
+mod pwa;
+
+#[path = "delivery.rs"]
+mod delivery;
+
+#[path = "client_journal.rs"]
+mod client_journal;
+
+#[path = "host_journal.rs"]
+mod host_journal;
+
+#[path = "client_seats.rs"]
+mod client_seats;
+
+#[path = "task_index.rs"]
+mod task_index;

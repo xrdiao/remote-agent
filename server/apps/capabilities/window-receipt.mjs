@@ -47,7 +47,7 @@ export async function submitPromptKey(key, queued, submit, target, {
   const queues = new Set(before.queued.map(it => it.id));
   const queueText = norm(text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000));
   const queuedMatches = rows => rows.filter(it => norm(it.t) === queueText).length;
-  markSendSubmitted();
+  await markSendSubmitted();
   this.lastDraft = text;
   let result, submitError, transportError;
   const dispatch = async () => {

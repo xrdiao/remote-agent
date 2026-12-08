@@ -147,7 +147,7 @@ export function createCoreInterface({ authorize, drivers } = {}) {
         kind: params.kind, ...(params.decision && { decision: params.decision }),
         ...(params.answers !== undefined && { answers_json: JSON.stringify(params.answers) }) });
     }
-    args.operation_id = reserveRequestId({ client: authority.principal_id, device }, action, requestId, args, options);
+    args.operation_id = await reserveRequestId({ client: authority.principal_id, device }, action, requestId, args, options);
     const receipt = await runTool(device, access.scope, action, args, options);
     const saved = ownedOperation(device, args.operation_id, authority, options.operationOwner);
     let task;

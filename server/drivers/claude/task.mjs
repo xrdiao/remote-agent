@@ -392,7 +392,7 @@ export function createClaudeTaskAdapter(definition, {
             scope(context, true);
             context.auth?.authorizeDispatch?.();
             context.auth?.beforeAction?.();
-            context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId, method: 'query', messageId });
+            return context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId, method: 'query', messageId });
           }
         },
       });
@@ -420,10 +420,10 @@ export function createClaudeTaskAdapter(definition, {
         mode: 'steer',
         native: {
           id, text: args.message, allowOwnedTask: true,
-          beforeSubmit: original => {
+          beforeSubmit: async original => {
             scope(context, true);
             context.auth.authorizeDispatch?.();
-            context.auth.beforeSubmit({ threadId: exact.threadId, requestId: id, messageId: id, originalNativeMessageId: original });
+            await context.auth.beforeSubmit({ threadId: exact.threadId, requestId: id, messageId: id, originalNativeMessageId: original });
             beginNativeAppend(exact, id, original, args.message, { mcp: true });
           },
           update: change => {

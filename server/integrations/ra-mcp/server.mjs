@@ -2,9 +2,9 @@ import { createMcpAuthorization } from './authorization.mjs';
 import { createMcpEvents } from './events.mjs';
 import { createMcpHttpServer } from './http-server.mjs';
 
-function startEvents(auth) {
+function startEvents(auth, taskEventPort) {
   if (typeof auth.canSubscribe !== 'function') return null;
-  try { return createMcpEvents({ auth }); }
+  try { return createMcpEvents({ auth, taskEventPort }); }
   catch { console.error('[ra-events] subscription store unavailable'); return null; }
 }
 // Omitted or false keeps phone actions out of the catalog. A non-boolean must not reject
@@ -18,6 +18,6 @@ export function configuredMcpPhones(config, warn = message => console.error(mess
   return false;
 }
 export function createRemoteMcpServer(publicUrl, { auth = createMcpAuthorization(publicUrl),
-  events = startEvents(auth), ...options } = {}) {
+  taskEventPort, events = startEvents(auth, taskEventPort), ...options } = {}) {
   return createMcpHttpServer(publicUrl, { auth, events, ...options });
 }

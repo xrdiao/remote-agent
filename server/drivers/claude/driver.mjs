@@ -91,7 +91,7 @@ export function createClaudeDriver(state = claudeCode) {
           });
         }
         if (mode === 'steer') {
-          state.appendNext(binding, native);
+          await state.appendNext(binding, native);
           return receipt('submission', binding, 'unknown', {
             ids: { nativeRequestId: native.id }, reason: 'native_receipt_pending',
           });

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileReadReason, publishLedgerRecord } from '../integrations/ra-mcp/ledger-file.mjs';
+import { rustHostJournal } from './rust-host-journal.mjs';
 import { currentCoreDatabase } from './database.mjs';
 import { pathFor, storageRoot, writeTaskRecord } from './ledger.mjs';
 import { ledgerTaskPhase, settled, taskStates } from './task-state.mjs';
@@ -123,6 +124,7 @@ export function createTaskStore(directory, { attentionFor, resolveScope, resolve
   }
 
   function write(row, create) {
+    if (rustHostJournal()) throw Error('kernel_unavailable');
     initialize();
     const db = currentCoreDatabase();
     const target = db ? null : filename(row.task_id);

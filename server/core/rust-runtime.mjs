@@ -28,7 +28,7 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
   const args = ['--database', path.join(dataDir, 'core.sqlite'), '--socket', socket,
     '--driver-socket', driverSocket, '--capacity', String(capacity)];
   const clients = new Set();
-  let driver, child, exited, restartTimer, closed = false, closing;
+  let driver, child, exited, restartTimer, closed = false, closing, pageReader;
 
   function launch() {
     if (closed) return;
@@ -37,6 +37,10 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
     current.on('error', error => console.error('[rust-core] process unavailable', error.code || 'spawn_failed'));
     exited = new Promise(resolve => current.once('close', (code, signal) => {
       if (child === current) child = null;
+      if (pageReader?.child === current) {
+        void pageReader.connection.then(client => client.close(), () => {});
+        pageReader = undefined;
+      }
       if (!closed) {
         console.error('[rust-core] restarting', signal || code);
         restartTimer = setTimeout(launch, restartDelay);
@@ -45,9 +49,31 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
     }));
   }
 
+  async function pageRequest(current, method, params) {
+    if (pageReader?.child !== current) {
+      const connection = connectRustCore(socket, { connectTimeout: linkTimeout, timeout: 3000 });
+      pageReader = { child: current, connection };
+    }
+    const reader = pageReader;
+    let client;
+    try {
+      client = await reader.connection;
+      if (closed || current !== child) throw unavailable();
+      return await client.request(method, params);
+    } catch (error) {
+      if (!client || error.code === 'kernel_unavailable') {
+        if (pageReader === reader) pageReader = undefined;
+        client?.close();
+      }
+      throw error.code ? error : unavailable();
+    }
+  }
+
   async function request(method, params) {
     if (closed || !child) throw unavailable();
     const current = child;
+    // A list scan must not sit behind a native submit or approval on the same socket.
+    if (method === 'list_tasks' || method === 'capacity_snapshot') return pageRequest(current, method, params);
     let client;
     try {
       client = await connectRustCore(socket, { connectTimeout: linkTimeout, timeout: 34000 });
@@ -69,6 +95,8 @@ export async function startRustExecutionCore(dataDir, { binary, capacity = 3, au
     closed = true;
     clearTimeout(restartTimer);
     for (const client of clients) client.close();
+    if (pageReader) void pageReader.connection.then(client => client.close(), () => {});
+    pageReader = undefined;
     const current = child;
     const driverClosed = driver && new Promise((resolve, reject) =>
       driver.close(error => error ? reject(error) : resolve()));

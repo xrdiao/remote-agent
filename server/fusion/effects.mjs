@@ -1,4 +1,4 @@
-import { commitFusion, fusionEffect } from './state.mjs';
+import { commitFusion, flushFusion, fusionEffect } from './state.mjs';
 
 export async function runNativeEffect(run, { id, kind, data, canSettle = () => true }, perform, accept) {
   const existing = run.effects.find(row => row.id === id);
@@ -19,9 +19,11 @@ export async function runNativeEffect(run, { id, kind, data, canSettle = () => t
       Object.assign(effect, { status, endedAt: Date.now(), ...(error ? { error: error.message } : {}) });
     });
   };
+  await flushFusion(run);
   try { await perform(); }
-  catch (error) { settle('outcomeUnknown', error); throw error; }
+  catch (error) { settle('outcomeUnknown', error); await flushFusion(run); throw error; }
   settle('done');
+  await flushFusion(run);
 }
 
 export function recordNativeTerminal(run, attempt, terminal) {

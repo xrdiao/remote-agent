@@ -23,7 +23,7 @@ function endpoint(value) {
   return url;
 }
 
-export async function handleHubRequest(frame, { id, getAuthorization, signal }) {
+export async function handleHubRequest(frame, { id, getAuthorization, signal, taskPort }) {
   const reply = { type: 'result', request_id: frame.request_id };
   const reject = error => ({ ...reply, error });
   if (frame.protocol_version !== protocolVersion) return reject('unsupported_protocol_version');
@@ -41,11 +41,11 @@ export async function handleHubRequest(frame, { id, getAuthorization, signal }) 
     const current = recheck();
     return current?.device.id === access.device.id && current.client === access.client && current.scope === access.scope;
   };
-  return dispatchHubFrame(frame, { access, authorized, signal, receiptTickets: auth.receiptTickets });
+  return dispatchHubFrame(frame, { access, authorized, signal, receiptTickets: auth.receiptTickets, taskPort });
 }
 
 export async function dispatchHubFrame(frame, { access, authorized, signal, operationOwner, pairedHub, authorizeBackground,
-  describedTools = forwardedToolDefinitions, loadTools, receiptTickets }) {
+  describedTools = forwardedToolDefinitions, loadTools, receiptTickets, taskPort, pairedAuthority }) {
   const [readActions, controlActions] = describedTools.map(tool => new Set(tool.inputSchema.properties.action.enum));
   const reply = { type: 'result', request_id: frame.request_id };
   const reject = error => ({ ...reply, error });
@@ -94,7 +94,7 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     pairedHub, authorizeBackground: authorizeBackground ?? authorized,
     canonicalInput: frame.canonical_input,
     onPreflightRejected: () => { preflight_rejected = true; },
-    describedTools, loadTools, receiptTickets,
+    describedTools, loadTools, receiptTickets, taskPort, pairedAuthority,
     allowAction: args.action === 'describe' && !hasControl(access.scope) ? action => readActions.has(action) : allowAction });
   const code = frame.type === 'receipt' && result.isError ? toolPayload(result)?.error : undefined;
   if (frame.type === 'receipt' && frame.client_request_id !== undefined && code) {
@@ -105,7 +105,7 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     ? { state: 'UNKNOWN' } : {}) };
 }
 
-export function startHubAdapter(value, { getAuthorization } = {}) {
+export function startHubAdapter(value, { getAuthorization, taskPort } = {}) {
   if (!value) return null;
   const url = endpoint(value);
   const id = computerId();
@@ -125,7 +125,7 @@ export function startHubAdapter(value, { getAuthorization } = {}) {
     try { frame = JSON.parse(raw.toString()); } catch { return; }
     if (!validHubRequestId(frame?.request_id)) return;
     try {
-      send(await handleHubRequest(frame, { id, getAuthorization, signal: connection.signal }));
+      send(await handleHubRequest(frame, { id, getAuthorization, signal: connection.signal, taskPort }));
     } catch {
       send({ type: 'result', request_id: frame.request_id, error: 'hub_dispatch_unavailable',
         ...(frame.type === 'call' && frame.tool === 'ra_control' ? { state: 'UNKNOWN' } : {}) });

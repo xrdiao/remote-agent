@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { commitRustJournal } from './rust-journal-commit.mjs';
 import { currentCoreDatabase } from './database.mjs';
 import { DATA_DIR } from '../../lib/auth.mjs';
 import { IS_WIN } from '../../lib/platform.mjs';
@@ -69,6 +70,14 @@ function validateRun(run, deviceId) {
   }
 }
 
+let rust;
+export async function installRustFusionJournal(runtime) {
+  const snapshot = await runtime.request('fusion_load');
+  const journal = { runtime, snapshot, tail: Promise.resolve() };
+  rust = journal;
+  return () => { if (rust === journal) rust = undefined; };
+}
+
 export class FusionStore {
   constructor(file = sourceFile) {
     this.file = file;
@@ -81,6 +90,12 @@ export class FusionStore {
     return path.join(this.directory, key + '.json');
   }
   load(report = () => {}) {
+    if (this.file === sourceFile && rust) {
+      const { owners, issues } = rust.snapshot;
+      for (const [device, owner] of Object.entries(owners)) for (const run of owner.runs) validateRun(run, device);
+      for (const { id, detail } of issues) report(this.file, new Error(detail), { runId: id });
+      return owners;
+    }
     const db = this.file === sourceFile ? currentCoreDatabase() : null;
     if (!db) return this.loadLegacy(report);
     const owners = Object.create(null);
@@ -150,7 +165,16 @@ export class FusionStore {
     }
     return owners;
   }
-  write(run, current) {
+  write(run, current, activity) {
+    if (this.file === sourceFile && rust) {
+      validateRun(run, run.deviceId);
+      const journal = rust;
+      const seats = (activity?.() || []).map(({ id, app, threadId, occupies }) => ({
+        id, app, threadId, occupies: occupies !== false,
+      }));
+      journal.tail = journal.tail.then(() => commitRustJournal(journal.runtime, 'fusion_commit', { run, current, seats }));
+      return journal.tail;
+    }
     const db = this.file === sourceFile ? currentCoreDatabase() : null;
     if (db) {
       validateRun(run, run.deviceId);

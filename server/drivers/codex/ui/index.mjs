@@ -578,9 +578,9 @@ export const adapter = {
     const taskRequest = this.mcpCodexBackendSubmit ? receipt?.requestId : '';
     const nativeRequestId = taskRequest || randomUUID();
     const result = await submitCodexNative({ state: codexBackend, backend: [id, input, when, nativeRequestId, {
-      beforeSubmit: (method, turnId) => {
+      beforeSubmit: async (method, turnId) => {
         if (!binding.isCurrent(this)) throw new Error('会话已切换，消息未发送');
-        markSendSubmitted({ threadId: id, project: resumeProject, requestId: nativeRequestId, method, turnId });
+        await markSendSubmitted({ threadId: id, project: resumeProject, requestId: nativeRequestId, method, turnId });
         diagnosticEvent('submit', { reason: 'native_write_started', thread_id: id, method, expected_turn_id: turnId });
         this.mcpCodexBackendSubmit?.({ threadId: id, requestId: taskRequest, method, turnId });
       },

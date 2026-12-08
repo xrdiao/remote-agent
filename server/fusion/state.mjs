@@ -36,6 +36,8 @@ function freeze(value) {
 export class FusionState {
   #owners = Object.create(null);
   #listeners = new Set();
+  #pending;
+  #writeError;
   constructor({ store = new FusionStore(), logger = console.error } = {}) {
     this.store = store;
     this.logger = logger;
@@ -110,12 +112,29 @@ export class FusionState {
     throw new Error('没有这个 Fusion 工作台，请重新选择');
   }
   #write(value, current) {
-    try { this.store.write(value, current); }
-    catch (error) {
+    if (this.#writeError) throw this.#writeError;
+    const cleared = () => this.failures.delete(JSON.stringify(['write', value.deviceId, value.id, '']));
+    const failed = error => {
       this.report('write', error, value);
-      throw Object.assign(new Error('Fusion 状态写入失败，请检查 Relay 日志', { cause: error }), { fusionStoreError: true });
+      return Object.assign(new Error('Fusion 状态写入失败，请检查 Relay 日志', { cause: error }), { fusionStoreError: true });
+    };
+    try {
+      const result = this.store.write(value, current, () => localDispatchActivity(value));
+      if (typeof result?.then === 'function') {
+        let pending;
+        pending = result.then(cleared, error => { this.#writeError ||= failed(error); }).finally(() => {
+          if (this.#pending === pending) this.#pending = undefined;
+        });
+        this.#pending = pending;
+      } else cleared();
+    } catch (error) {
+      throw failed(error);
     }
-    this.failures.delete(JSON.stringify(['write', value.deviceId, value.id, '']));
+  }
+  hasPendingWrite() { return Boolean(this.#pending || this.#writeError); }
+  async flush() {
+    while (this.#pending) await this.#pending;
+    if (this.#writeError) throw this.#writeError;
   }
   create(value) {
     this.assertReady();
@@ -169,6 +188,11 @@ export class FusionState {
     return result;
   }
   notify(run) {
+    if (this.#pending) {
+      void this.flush().then(() => this.notify(run), () => {});
+      return;
+    }
+    if (this.#writeError) return;
     for (const listener of this.#listeners) {
       try { listener(run); } catch (error) { this.report('view', error, run); }
     }
@@ -178,6 +202,8 @@ export class FusionState {
 
 export const fusionState = new FusionState();
 export const stateOfFusionRun = run => records.get(run)?.state || fusionState;
+export const flushFusion = run => stateOfFusionRun(run).flush();
+export const pendingFusionWrite = run => stateOfFusionRun(run).hasPendingWrite();
 export const savedFusion = deviceId => fusionState.owner(deviceId);
 export const findFusionRun = id => fusionState.find(id);
 export const assertFusionReady = () => fusionState.assertReady();

@@ -574,7 +574,7 @@ export class CodexState extends EventEmitter {
     const matchesProject = thread => samePath(path.resolve(localFilePath(thread.cwd)), path.resolve(cwd));
     await this.client.connect();
     phone?.signal.throwIfAborted();
-    beforeCreate?.();
+    await beforeCreate?.();
     const thread = await this.acquireWriter('thread/start', { cwd, ...(model ? { model } : {}),
       ...(phone ? { ...phone.start, ...phoneRestrictions, environments: [] } : {}) }, async thread => {
       phone?.signal.throwIfAborted();
@@ -1325,7 +1325,7 @@ export class CodexState extends EventEmitter {
       { code: 'native_turn_changed', outcomeUnknown: false });
     const request = async (method, params, accept) => {
       if (!delivery) return accept(await this.#submitTurnRequest(method, params));
-      delivery.beforeSubmit(method, params.expectedTurnId);
+      await delivery.beforeSubmit(method, params.expectedTurnId);
       const late = new AbortController();
       const queued = method === turnRequests.queue;
       let stopObserving, deadline, releaseWriter;

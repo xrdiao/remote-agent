@@ -303,7 +303,7 @@ const routes = {
       await claudeDriver.session.readSession(ref);
       signal?.throwIfAborted();
       origin.assertCurrent(this);
-      markSendSubmitted({ threadId: origin.threadId, project: origin.windowId, requestId: m.requestId });
+      await markSendSubmitted({ threadId: origin.threadId, project: origin.windowId, requestId: m.requestId });
       const { nativeResult: row } = await claudeDriver.submission.send(ref, {
         mode: 'queue', native: { id: m.requestId, text: prompt },
       });
@@ -330,10 +330,10 @@ const routes = {
         mode: 'steer',
         native: {
           id, text: prompt,
-          beforeSubmit: original => {
+          beforeSubmit: async original => {
             signal?.throwIfAborted();
             origin.assertCurrent(this);
-            markSendSubmitted({ threadId: origin.threadId, project: origin.windowId, requestId: id });
+            await markSendSubmitted({ threadId: origin.threadId, project: origin.windowId, requestId: id });
             beginNativeAppend(ref, id, original, prompt);
           },
           update: result => {
@@ -384,10 +384,10 @@ const routes = {
         ...(main && { controller: main.controller,
           model: model === 'default' ? '' : model, effort: effort === 'default' ? '' : effort }),
         ...(blocks.length && { content: [...(prompt.trim() ? [{ type: 'text', text: prompt }] : []), ...blocks] }),
-        beforeSubmit: () => {
+        beforeSubmit: async () => {
           signal?.throwIfAborted();
           origin.assertCurrent(this);
-          markSendSubmitted({ threadId: id, project: origin.windowId, requestId: m.requestId || messageId, messageId, method: 'query' });
+          await markSendSubmitted({ threadId: id, project: origin.windowId, requestId: m.requestId || messageId, messageId, method: 'query' });
           diagnosticEvent('submit', { reason: 'native_write_started', thread_id: id, method: 'query',
             expected_message_id: messageId, native_request_id: m.requestId || messageId });
           if (!created) return;

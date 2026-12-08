@@ -35,19 +35,25 @@ import { startDispatchRecovery, watchDispatchOccupancy } from './core/driver.mjs
 import { startTaskDiagnosticRetention } from './agent/task-diagnostics.mjs';
 import { TASK_APPS } from './core/mcp.mjs';
 import { watchUnknownTaskReceipts } from './core/mcp.mjs';
-import { initializeDurableTaskDispatch } from './core/mcp.mjs';
+import { createRustHubAuthority, createRustMcpTaskPort, initializeDurableTaskDispatch } from './core/mcp.mjs';
 import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
-import { openExecutionCore } from './core/lifecycle.mjs';
+import { openConfiguredExecutionCore } from './core/lifecycle.mjs';
+import { createMcpAuthorization } from './integrations/ra-mcp/authorization.mjs';
 
 const recovery = new SessionRecovery();
 const stopDriverLifecycles = [];
 let core, chatgptBridge, hubAdapter, pairedHub, pairedHubInstance;
 const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
+const coreImpl = process.env.RA_CORE_IMPL || CONFIG.core_impl || 'js';
+let taskPort;
+const hubAuthority = createRustHubAuthority();
+const useRust = coreImpl === 'rust';
+const rustAuth = useRust && remoteMcpUrl ? createMcpAuthorization(remoteMcpUrl) : null;
 const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
 const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   .then(({ createPairedHubAdapter }) => pairedHubInstance = createPairedHubAdapter({
-    defaultUrl: hubUrl, getReceiptTickets, onPaired: () => hubAdapter?.close(),
+    defaultUrl: hubUrl, getReceiptTickets, taskPort, onPaired: () => hubAdapter?.close(),
     mobileUrl: () => {
       const address = server.address();
       if (!address?.port) return '';
@@ -62,8 +68,9 @@ const getRemoteMcp = () => remoteMcp ??= Promise.all([import('./integrations/ra-
     const mcp = createRemoteMcpServer(remoteMcpUrl, {
       getPairedHub: () => agentPeerTransport(pairedHubInstance),
       phoneEnabled: configuredMcpPhones(CONFIG),
+      ...(rustAuth && { auth: rustAuth, taskPort, taskEventPort: core.events }),
     });
-    stopDurableTaskDispatch = initializeDurableTaskDispatch(mcp.auth.canDispatch);
+    if (!useRust) stopDurableTaskDispatch = initializeDurableTaskDispatch(mcp.auth.canDispatch);
     authorizeClaudeQueueMcp(mcp.auth.canDispatch);
     for (const lifecycle of AGENT_LIFECYCLES) lifecycle.authorizeQueue?.(mcp.auth.canDispatch);
     if (mcp.manualWakeup) void listenForWorkWakeups(DATA_DIR, mcp.manualWakeup)
@@ -80,7 +87,7 @@ let stopClaudeQueue, stopUnknownTaskReceipts, stopPwaTaskEvents;
 const stopDispatchOccupancy = watchDispatchOccupancy();
 const stopTaskDiagnostics = startTaskDiagnosticRetention();
 
-for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, async () => {
   stopDispatchOccupancy();
   stopUnknownTaskReceipts?.();
   stopPwaTaskEvents?.();
@@ -99,8 +106,8 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   codexBackend.close();
   for (const stop of stopDriverLifecycles) stop?.();
   for (const lifecycle of AGENT_LIFECYCLES) lifecycle.close?.();
-  core?.close();
-  process.exit(code);
+  try { await core?.close(); }
+  finally { process.exit(code); }
 });
 
 const server = http.createServer(relayHttp(async (req, res, url) => {
@@ -165,8 +172,16 @@ async function watchTargets() {
 const lanIps = () => Object.values(os.networkInterfaces()).flat()
   .filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
 
-core = openExecutionCore(DATA_DIR, { computerId: computerId(),
-  sessions: device => recovery.activeSessions(device), agents: AGENT_REGISTRY, openCodeDriver });
+core = await openConfiguredExecutionCore(DATA_DIR, {
+  core_impl: coreImpl, computerId: computerId(), sessions: device => recovery.activeSessions(device),
+  agents: AGENT_REGISTRY, openCodeDriver,
+  ...(useRust && { binary: process.env.RA_RUST_CORE_BIN || CONFIG.rust_core_binary,
+    capacity: CONFIG.dispatchConcurrency ?? 3,
+    authorizeDispatch: authority => authority.authorization_ref === 'mcp-oauth'
+      ? rustAuth?.canDispatch({ device: authority.device_id, client: authority.principal_id }) === true
+      : hubAuthority.permits(authority) }),
+});
+if (useRust) taskPort = createRustMcpTaskPort(core, computerId, hubAuthority);
 server.listen(PORT, HOST, async () => {
   const recent = new Set();
   stopPwaTaskEvents = subscribeTaskEvents({
@@ -189,9 +204,11 @@ server.listen(PORT, HOST, async () => {
   attachFusionPresenter();
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
   fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
-  connectNativeTaskSignals(codexBackend);
-  const dispatchRecovery = startDispatchRecovery(TASK_APPS).catch(() => console.error('[dispatch] startup recovery failed'));
-  stopUnknownTaskReceipts = watchUnknownTaskReceipts(dispatchRecovery);
+  if (!useRust) {
+    connectNativeTaskSignals(codexBackend);
+    const dispatchRecovery = startDispatchRecovery(TASK_APPS).catch(() => console.error('[dispatch] startup recovery failed'));
+    stopUnknownTaskReceipts = watchUnknownTaskReceipts(dispatchRecovery);
+  }
   stopClaudeQueue = startClaudeQueue();
   for (const lifecycle of AGENT_LIFECYCLES) stopDriverLifecycles.push(lifecycle.start?.());
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
@@ -199,7 +216,7 @@ server.listen(PORT, HOST, async () => {
   } else if (hubUrl.startsWith('ws://')) {
     import('./integrations/ra-mcp/hub-adapter.mjs').then(({ startHubAdapter }) => {
       hubAdapter = startHubAdapter(hubUrl, {
-        getAuthorization: async () => remoteMcpUrl ? (await getRemoteMcp()).auth : null,
+        getAuthorization: async () => remoteMcpUrl ? (await getRemoteMcp()).auth : null, taskPort,
       });
     }).catch(() => console.error('[hub-adapter] startup rejected'));
   }

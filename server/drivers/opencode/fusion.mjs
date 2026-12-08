@@ -46,7 +46,7 @@ export const fusionOpenCode = {
   },
   async create(_agent, _context, spec) {
     await openCode.connect();
-    spec.beforeCreate?.();
+    await spec.beforeCreate?.();
     const { nativeResult } = await openCodeDriver.session.createSession(openCodeBinding('', spec.root), {
       body: { title: spec.title }, onCreated: session => spec.onCreated?.(session.id, session.directory), signal: cdpRead.getStore(),
     });
@@ -108,8 +108,8 @@ export const fusionOpenCode = {
       parts: [{ type: 'text', text: value.text }],
     })).nativeResult;
   },
-  submit(agent, context, value, beforeSubmit) {
-    beforeSubmit();
+  async submit(agent, context, value, beforeSubmit) {
+    await beforeSubmit();
     return this.action(agent, context, 'send', value);
   },
   stop(agent, context) { return this.action(agent, context, 'stop'); },

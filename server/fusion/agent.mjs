@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { editorRoots } from '../../lib/files.mjs';
 import { findBin, localFilePath } from '../../lib/platform.mjs';
-import { fusionProject, commitFusion, fusionEvent, fusionEffect, stateOfFusionRun, NATIVE_UNSETTLED, observeFusionDispatch } from './state.mjs';
+import { fusionProject, commitFusion, flushFusion, fusionEvent, fusionEffect, stateOfFusionRun, NATIVE_UNSETTLED, observeFusionDispatch } from './state.mjs';
 import { automaticSessionReason, rememberRoutingSettings, routingEffort, routingKey, routingSettingsIndex } from '../core/driver.mjs';
 import { nativeDefaultApproval, newTaskApprovalMode } from '../agent/new-task-approval.mjs';
 import { fusionStatusEvent, publishFusionTaskEvent } from './task-events.mjs';
@@ -149,9 +149,11 @@ export class FusionAgent {
       try {
         actual = await provider.create(this, { ...context, native: { ...context.native, host: project.host || '' } }, {
           ...spec, role, requestId: creation.id, root: project.root,
-          beforeCreate: () => {
-            routing?.beforeCreate?.();
+          beforeCreate: async () => {
+            await routing?.beforeCreate?.();
             persistCreation('requested');
+            await flushFusion(controller);
+            await routing?.beforeCreate?.();
           },
           onCreated: (thread, cwd) => {
             if (thread && fusionProject(cwd)?.id === project.id)
@@ -328,13 +330,16 @@ export class FusionAgent {
         stateOfFusionRun(run).notify(run);
         this.onEvent();
       },
-      onOpen: threadId => this.commit(run, next => {
-        const row = next.bindings.find(row => row.id === binding.id);
-        row.threadId = threadId;
-        row.remote.jobs ||= [];
-        if (!row.remote.jobs.includes(attemptId)) row.remote.jobs.push(attemptId);
-      }),
-      onSubmitting: () => {
+      onOpen: async threadId => {
+        this.commit(run, next => {
+          const row = next.bindings.find(row => row.id === binding.id);
+          row.threadId = threadId;
+          row.remote.jobs ||= [];
+          if (!row.remote.jobs.includes(attemptId)) row.remote.jobs.push(attemptId);
+        });
+        await flushFusion(run);
+      },
+      onSubmitting: async () => {
         validateSubmit();
         this.commit(run, next => {
           const row = next.attempts.find(row => row.id === attemptId);
@@ -342,12 +347,17 @@ export class FusionAgent {
           Object.assign(row, { status: 'submitting', submission: 'submitting',
             submittedAt: Date.now(), submitIntent: { requestId: attemptId, bindingId: binding.id, threadId: binding.threadId } });
         });
+        await flushFusion(run);
+        validateSubmit();
       },
-      onSubmitted: (threadId, messageId = 'peer:' + attemptId) => this.commit(run, next => {
-        const row = next.attempts.find(row => row.id === attemptId);
-        Object.assign(row, { status: 'running', submission: 'submitted',
-          native: { threadId, turnId: messageId, messageId } });
-      }),
+      onSubmitted: async (threadId, messageId = 'peer:' + attemptId) => {
+        this.commit(run, next => {
+          const row = next.attempts.find(row => row.id === attemptId);
+          Object.assign(row, { status: 'running', submission: 'submitted',
+            native: { threadId, turnId: messageId, messageId } });
+        });
+        await flushFusion(run);
+      },
     });
   }
   async configure(context, attempt, controller) {
@@ -381,6 +391,7 @@ export class FusionAgent {
     const routingChanged = reason => Object.assign(Error(reason), { workerRoutingReason: reason });
     let redirect;
     try {
+      await flushFusion(run);
       checkCancelled();
       const assignment = run.assignments.find(row => row.id === current().assignmentId);
       // Recovery opens the previously journaled binding, even if a later task changed the worker's binding.
@@ -462,7 +473,7 @@ export class FusionAgent {
               const beforeWrite = await provider.readTurn(this, context);
               if (beforeWrite.threadId !== binding.threadId || beforeWrite.turnId && !beforeWrite.ended
                   || (beforeWrite.turnId || '') !== current().beforeTurnId) throw routingChanged('target_busy');
-              return provider.submit(this, context, input, () => {
+              return provider.submit(this, context, input, async () => {
                 checkCancelled();
                 if (runtime.done) throw new Error('原生观察已关闭，提交尚未发生');
                 validateSubmit();
@@ -472,6 +483,9 @@ export class FusionAgent {
                     submitIntent: { requestId: attemptId, threadId: binding.threadId, bindingId: binding.id,
                       messageId: attempt.messageId || '', beforeTurnId: attempt.beforeTurnId } });
                 });
+                await flushFusion(run);
+                checkCancelled();
+                validateSubmit();
                 runtime.armReceiptDeadline();
               }, runtime.changed);
             });

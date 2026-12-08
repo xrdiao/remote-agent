@@ -197,7 +197,7 @@ async function sendDesktop(view, message) {
         beforeSubmit: () => origin.assertCurrent(view),
         authorizeCommit: () => {
           origin.assertCurrent(view);
-          markSendSubmitted({ threadId: binding.threadId, requestId });
+          return markSendSubmitted({ threadId: binding.threadId, requestId });
         },
       } });
       return nativeResult;

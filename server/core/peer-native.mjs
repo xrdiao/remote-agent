@@ -50,7 +50,7 @@ import { createMessageID, openCodeBinding, openCodeDriver, readOpenCodeNativeTur
 import { PeerError } from '../peer/access.mjs';
 import { peerWorkspaceGrants } from '../peer/workspace.mjs';
 
-import { readPeerNativeJournal as journal, persistPeerNativeJournal as persist } from './peer-ledger.mjs';
+import { readPeerNativeJournal as journal, persistPeerNativeJournal as persist, hasRustPeerJournal } from './peer-ledger.mjs';
 const holdsDispatch = row => ['opening', 'open', 'stopped'].includes(row?.phase) && !row.terminal;
 const occupiesDispatch = row => holdsDispatch(row) && !row.occupancyRelease;
 const peerApp = 'opencode';
@@ -87,11 +87,11 @@ function rowFor(grant, id) {
     throw new PeerError(404, '远程 Agent 任务不存在或工作区已变化');
   return { key, row };
 }
-function save(key, row) {
+async function save(key, row) {
   const rows = journal();
   const released = occupiesDispatch(rows[key]) && !occupiesDispatch(row);
   rows[key] = { ...row, updatedAt: Date.now() };
-  persist(rows);
+  await persist(rows);
   if (released) dispatchQueueChanged(peerApp);
   return row;
 }
@@ -145,11 +145,11 @@ function reconcilePeerJobs(hint) {
       const expired = now - oldest >= 2 * dispatchObservationInterval();
       const release = reason => save(key, { ...current, occupancyRelease: { reason, at: now } });
       if (!authorized(current)) {
-        if (scheduled) release('peer_grant_revoked');
+        if (scheduled) await release('peer_grant_revoked');
         return;
       }
       if (!current.threadId || current.submission === 'none') {
-        if (scheduled && expired) release('peer_submission_holder_expired');
+        if (scheduled && expired) await release('peer_submission_holder_expired');
         return;
       }
       let session, native;
@@ -159,31 +159,32 @@ function reconcilePeerJobs(hint) {
           native = await nativeJobState(current);
       } catch (error) {
         if (scheduled && (error.status === 404 || expired))
-          release(error.status === 404 ? 'native_session_missing' : 'native_occupancy_unverified');
+          await release(error.status === 404 ? 'native_session_missing' : 'native_occupancy_unverified');
         return;
       }
       if (!authorized(current)) {
-        if (scheduled) release('peer_grant_revoked');
+        if (scheduled) await release('peer_grant_revoked');
         return;
       }
       if (!native) {
-        if (scheduled) release('native_session_binding_lost');
+        if (scheduled) await release('native_session_binding_lost');
         return;
       }
       const terminal = peerTerminal(current, native);
-      if (terminal) save(key, { ...current, terminal, nativeObservedAt: now });
+      if (terminal) await save(key, { ...current, terminal, nativeObservedAt: now });
       else if (native.current && (native.busy || native.pending) && native.statusKnown)
-        save(key, { ...current, nativeObservedAt: now });
+        await save(key, { ...current, nativeObservedAt: now });
       else if (scheduled && (native.statusKnown && !native.busy && !native.pending || expired))
-        release(native.statusKnown && !native.busy && !native.pending ? 'native_idle_without_terminal_result' : 'native_occupancy_unverified');
+        await release(native.statusKnown && !native.busy && !native.pending ? 'native_idle_without_terminal_result' : 'native_occupancy_unverified');
     });
   }));
 }
 
-function openWithSeat(grant, jobId, binding, publishHolder) {
+async function openWithSeat(grant, jobId, binding, publishHolder) {
+  let pending;
   const admission = coordinateDispatchSeat({ app: peerApp, source: 'native-peer', id: jobKey(grant, jobId),
-    device: grant.id, binding }, publishHolder);
-  if (admission.admitted) return;
+    device: grant.id, binding }, () => { pending = publishHolder(); });
+  if (admission.admitted) { await pending; return; }
   const { app, limit, inUse, available } = admission.capacity;
   return { jobId, state: admission.reason === 'dispatch_capacity_full' ? admission.reason : 'dispatch_queue_pending',
     dispatchCapacity: { app, limit, inUse, available } };
@@ -222,26 +223,26 @@ export async function peerNativeAction(grant, action, args = {}) {
         if (latest[key] || latest[previousKey]?.replacedBy) throw new PeerError(409, '远程任务的会话归属已变化');
         if (!latest[previousKey].terminal) {
           latest[previousKey] = { ...latest[previousKey], terminal };
-          persist(latest);
+          await persist(latest);
           dispatchQueueChanged(peerApp);
         }
-        const blocked = openWithSeat(grant, id, { threadId: previous.threadId }, () => {
+        const blocked = await openWithSeat(grant, id, { threadId: previous.threadId }, () => {
           latest[previousKey] = { ...latest[previousKey], replacedBy: id };
           latest[key] = { ...intent, phase: 'open', threadId: previous.threadId, previousJobId: previousId,
             sessionOwnerJobId: previous.sessionOwnerJobId || previous.id, previousMessageId: native.latest };
-          persist(latest);
+          return persist({ ...journal(), [previousKey]: latest[previousKey], [key]: latest[key] });
         });
         if (blocked) return blocked;
         return { jobId: id, state: 'open', threadId: previous.threadId };
       }
-      const blocked = openWithSeat(grant, id, undefined, () => save(key, intent));
+      const blocked = await openWithSeat(grant, id, undefined, () => save(key, intent));
       if (blocked) return blocked;
       // A failed or unconfirmed write leaves the original creation intent for readback.
       const { nativeResult: session } = await nativeResult(openCodeDriver.session.createSession(bindingOf(intent), {
         ...nativeOptions(), unprojected: true, body: { title: 'RA Fusion Remote · ' + id.slice(0, 8) },
       }));
       if (!session?.id || session.directory !== grant.root) throw new PeerError(502, '远程原生会话目录未确认');
-      save(key, { ...intent, phase: 'open', threadId: session.id });
+      await save(key, { ...intent, phase: 'open', threadId: session.id });
       return { jobId: id, state: 'open', threadId: session.id };
     }
     const { row } = rowFor(grant, id);
@@ -287,11 +288,11 @@ export async function peerNativeAction(grant, action, args = {}) {
         selectedModel = { providerID: parts[0], modelID: parts.slice(1).join('/') };
       }
       const submission = { ...row, access, scope, nativeBase, messageId, promptHash: crypto.createHash('sha256').update(prompt).digest('hex') };
-      save(key, { ...submission, submission: 'submitting' });
+      await save(key, { ...submission, submission: 'submitting' });
       await nativeResult(openCodeDriver.submission.send(bindingOf(row), {
         mode: 'start', messageId, model: selectedModel, parts: [{ type: 'text', text: prompt }],
       }, nativeOptions()));
-      save(key, { ...submission, submission: 'submitted', submittedAt: Date.now() });
+      await save(key, { ...submission, submission: 'submitted', submittedAt: Date.now() });
       return { jobId: id, state: 'submitted', threadId: row.threadId, messageId };
     }
     if (action === 'agent-answer') {
@@ -353,13 +354,13 @@ export async function peerNativeAction(grant, action, args = {}) {
           }
         }
       }
-      save(key, { ...row, approvals: { ...approved, [approvalId]: { state: 'submitting', at: Date.now() } } });
+      await save(key, { ...row, approvals: { ...approved, [approvalId]: { state: 'submitting', at: Date.now() } } });
       const respond = kind === 'permission' ? openCodeDriver.control.approve : openCodeDriver.control.answerQuestion;
       const { nativeResult: confirmed } = await nativeResult(respond(bindingOf(row), {
         id: requestId, ...(kind === 'permission' ? { decision: choice } : { answers: choice }),
       }, nativeOptions()));
       if (confirmed !== true) throw new PeerError(502, '远端原生审批未确认');
-      save(key, { ...row, approvals: { ...approved, [approvalId]: { state: 'answered', at: Date.now() } } });
+      await save(key, { ...row, approvals: { ...approved, [approvalId]: { state: 'answered', at: Date.now() } } });
       return { jobId: id, state: 'answered', requestId };
     }
     if (action === 'agent-status') {
@@ -368,7 +369,7 @@ export async function peerNativeAction(grant, action, args = {}) {
         const status = { state: 'stopped', threadId: row.threadId };
         if (!row.terminal) {
           const native = await nativeJobState(row).catch(() => null);
-          if (native?.statusKnown && !native.busy && !native.pending) save(key, { ...row, terminal: status });
+          if (native?.statusKnown && !native.busy && !native.pending) await save(key, { ...row, terminal: status });
         }
         return { ...identity, ...status, jobId: id };
       }
@@ -380,7 +381,7 @@ export async function peerNativeAction(grant, action, args = {}) {
         return null;
       });
       const terminal = native && peerTerminal(row, native);
-      if (terminal) save(key, { ...row, terminal, nativeObservedAt: Date.now() });
+      if (terminal) await save(key, { ...row, terminal, nativeObservedAt: Date.now() });
       if (!terminal && row.occupancyRelease)
         return { ...identity, jobId: id, state: 'unknown', reason: row.occupancyRelease.reason, threadId: row.threadId };
       return { ...identity, ...native.status, jobId: id };
@@ -389,15 +390,41 @@ export async function peerNativeAction(grant, action, args = {}) {
       if (row.phase === 'stopped') return { jobId: id, state: 'stopped' };
       if (row.replacedBy) return { jobId: id, state: row.terminal?.state || 'unknown' };
       if (row.phase !== 'open' || !row.threadId) return { jobId: id, state: 'unknown' };
+      if (hasRustPeerJournal()) {
+        if (row.stopRequestedAt) {
+          const native = await nativeJobState(row);
+          if (!native.current || !native.statusKnown || native.busy || native.pending)
+            return { jobId: id, threadId: row.threadId, state: 'unknown' };
+          const terminal = peerTerminal(row, native);
+          if (!terminal) return { jobId: id, threadId: row.threadId, state: 'unknown' };
+          await save(key, { ...row, terminal, nativeObservedAt: Date.now() });
+          return { jobId: id, ...native.status };
+        }
+        await save(key, { ...row, stopRequestedAt: Date.now() });
+      }
       await nativeResult(openCodeDriver.control.cancel(bindingOf(row), {}, { ...nativeOptions(), response: false }));
-      save(key, { ...row, phase: 'stopped' });
+      await save(key, { ...journal()[key], phase: 'stopped' });
       return { jobId: id, state: 'stopped' };
     }
     if (action === 'agent-close') {
       if (row.phase === 'closed') return { jobId: id, state: 'closed' };
-      if (row.threadId && !row.replacedBy) await nativeResult(openCodeDriver.session.manageSession(bindingOf(row),
-        { action: 'delete' }, { ...nativeOptions(), unprojected: true }));
-      save(key, { ...row, phase: 'closed' });
+      if (row.threadId && !row.replacedBy) {
+        if (hasRustPeerJournal() && row.closeRequestedAt) {
+          try {
+            await openCodeDriver.session.readSession(bindingOf(row), nativeOptions());
+            return { jobId: id, threadId: row.threadId, state: 'unknown' };
+          } catch (error) {
+            if (error.status !== 404) return { jobId: id, threadId: row.threadId, state: 'unknown' };
+          }
+        } else {
+          if (hasRustPeerJournal()) {
+            await save(key, { ...row, closeRequestedAt: Date.now() });
+          }
+          await nativeResult(openCodeDriver.session.manageSession(bindingOf(row),
+            { action: 'delete' }, { ...nativeOptions(), unprojected: true }));
+        }
+      }
+      await save(key, { ...journal()[key], phase: 'closed' });
       return { jobId: id, state: 'closed' };
     }
     throw new PeerError(400, '未知远程 Agent 操作');

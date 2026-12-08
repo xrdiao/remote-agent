@@ -125,3 +125,34 @@ Node 的执行核心生命周期入口支持在隔离场景选择 `core_impl=rus
 本地 MCP v3 在隔离 HTTP 服务上接入 Rust，继续使用 OAuth、参数校验和 v3 结果投影。提交、读 Task、列表、读输出、查询原回执和任务控制现已具备端口。跨入口执行及回执票据仍待接入。lihe 的 Codex、Cursor、Devin 与 NUC 的 Claude Haiku、AGY 均用真实 Driver 通过提交、列表、内容读回和原回执重放。Cursor、Devin、AGY 使用隔离原生默认模型。NUC 候选最初因隔离包缺少依赖启动失败，补齐后发现无窗口 Driver 的空窗口 ID 表示不一致，导致有效原生 ACK 被拒绝。统一空窗口投影后，两项独立新请求通过，旧不确定请求未重发。原始日志和 JSON 分别在两台各自的 `_shots/core-unify/rust-native-{lihe,nuc}-*`。
 
 新增 HTTP 夹具、排队重启与共享席位验证，并保留回执前强杀用例。启动测试入口为 `RA_RUST_CORE_BIN=/path/to/ra-core node --test test/contract/rust-{queue,recovery,mcp}.test.mjs`。双方共享契约各 8 项，选定 13 个观察差分为 0。夹具指标只覆盖契约小样本。正式等效的五入口端到端、提交与列表 P95、两个进程合计空闲 RSS、Windows named pipe 实机以及 lihe 正式切换和回滚均未签收。
+
+## Rust 续做 · PWA、Fusion、Peer、工作区与跨入口回执
+
+候选以 1d73f534 为基线。业务账本继续使用 core.sqlite。Node 保留协议入口、授权和原生 Driver Host。PWA 在原生写入前把 Operation、Task 和会话身份写入 Rust，原有 WebSocket 帧继续由 Node 投影。Fusion 的运行版本、会话绑定与原生操作回执由 Rust 提交，Peer 的原生会话、请求和消息身份也由 Rust 保存。Fusion 编排与 Peer 原生适配仍运行于 Node。工作区授权、使用次数、操作身份和结算都由 Rust 事务处理。MCP、Hub 票据、普通命令回执与 outbox 投递确认均查询原记录。PWA、MCP、Fusion 和 Peer 的持久占用归并到共享席位。Rust 模式阻止旧账本写入。
+
+| 隔离用例 | 结果 |
+| --- | --- |
+| lihe 原生 Codex、Cursor、Devin、OpenCode | PWA 实际发送，MCP 读到终态和同一个原生消息 ID |
+| NUC 原生 Claude Haiku、AGY | PWA 实际发送，MCP 读到终态和同一个原生消息 ID。正式 JS 服务的 PID 与启动代次保持 |
+| Fusion + 真实 Codex | 创建原生主会话，Rust 读到绑定和运行版本。再次准备复用同一个会话 |
+| Peer 原生处理入口 + 真实 OpenCode | 原生只读任务完成。相同 job ID 重放返回原消息 ID。此用例直接调用 Peer 入站业务处理器 |
+| 工作区 API 与跨入口票据 | 契约测试覆盖一次授权额度、撤销、重读、在另一入口查回原 Operation，以及从 Rust 按原事件标识读回 MCP 投递确认 |
+| 同库回滚演练 | 隔离环境以同一 SQLite 完成 Rust → JS → Rust。JS 读回工作区操作、Fusion 版本、Peer 会话和 PWA 原生消息，回到 Rust 后读回原 WebSocket Operation。被导入的 JSON 内容哈希保持 |
+
+OpenCode 1.15.5 连接免费模型时，原生端返回 HTTP 426。隔离测试改用 lihe 已有的 1.18.4 与 opencode/big-pickle，新任务完成。原失败请求保留其终态，正式配置保持原样。
+
+重跑入口为 npm run test:regression、npm run test:contract、RA_CONTRACT_ADAPTER=test/contract/rust-fixture.mjs npm run test:contract。设置 RA_RUST_CORE_BIN 后还可运行 node --test test/contract/rust-{entry-journals,mcp,queue,recovery}.test.mjs 和 node test/contract/differential.mjs。原始数据在 lihe 候选的 _shots/core-unify/ 与 NUC 的 ~/atest/ra-agent-workspace/ra-core-unify-preview/five-entry-rust/_shots/core-unify/。
+
+### 同口径压测
+
+同一隔离协议夹具预置 534 条终态历史，测量 30 个提交、100 次列表、3 次空闲 RSS，以及运行中强杀整个服务后按原 ID 恢复。
+
+| 指标 | JS | Rust | 阈值 |
+| --- | ---: | ---: | ---: |
+| submit_task 到 ACKNOWLEDGED P95 | 244.596 ms | 157.914 ms | ≤ 320 ms |
+| list_tasks P95 | 2.856 ms | 2.640 ms | ≤ 5 ms |
+| 空闲 RSS 峰值 | 153,088 KiB | 152,696 KiB | ≤ 276,000 KiB |
+| SIGKILL 到 HTTP 恢复 | 1.275 s | 1.305 s | ≤ 2 s |
+| 原生发送、唯一消息、重复 | 32、32、0 | 32、32、0 | 重复为 0 |
+
+带历史的 Rust 首次列表 P95 为 8.181 ms。加入由 SQLite 事务更新失效标记的任务索引后为 3.171 ms，再复用同一授权和过滤条件的列表页后为 2.640 ms。正式切换前的历史负载和恢复证据分别在 _shots/core-unify/js-entry-history-performance.json 与 rust-entry-history-performance.json。候选产品内容 SHA-256 为 0a01c6df6bcdb644921358eadcda00cb0952956e0274e1ce0993636e2d27045a。Rust 发布二进制 SHA-256 为 a6403c13c3e493c022cb8de6a5f78e5da34a64777f85d383aef2dd0a52e8c5a0。

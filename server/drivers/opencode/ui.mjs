@@ -240,7 +240,7 @@ const routes = {
     const { threadId: threadID, key: selectedScope } = binding;
     const messageID = createMessageID();
     const compact = command === COMPACT;
-    markSendSubmitted({ threadId: threadID, project: directory, requestId: m.requestId, messageId: compact ? undefined : messageID });
+    await markSendSubmitted({ threadId: threadID, project: directory, requestId: m.requestId, messageId: compact ? undefined : messageID });
     if (!compact) diagnosticEvent('baseline', {
       reason: 'native_reservation_id', thread_id: threadID, expected_message_id: messageID,
     });

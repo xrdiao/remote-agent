@@ -1,5 +1,13 @@
 # Remote Agent 当前交接
 
+## Core 统一 · Rust 五路入口
+
+PWA、Fusion、Peer、工作区授权与跨入口回执已接入 Rust 的 SQLite 写入路径。lihe 隔离验证了真实 Codex、Cursor、Devin、OpenCode，NUC 隔离验证了真实 Claude Haiku、AGY。六个 Driver 的 PWA 原生发送均可在 MCP 按同一原生消息 ID 读回。Fusion 实测复用原生 Codex 会话，Peer 实测以相同 job ID 读回原 OpenCode 消息。隔离同库 Rust → JS → Rust 回滚演练通过。
+
+带 534 条历史任务的同口径压测中，Rust 提交 P95 157.914 ms、列表 P95 2.640 ms、空闲 RSS 峰值 152,696 KiB，SIGKILL 至 HTTP 可用为 1.305 s。JS 对照为 244.596 ms、2.856 ms、153,088 KiB、1.275 s。两组各 32 次原生发送，重复派发为 0。全量回归 878/878，JS 与 Rust 契约各 8/8，13 个差分观察一致。见 [Core 统一](docs/refactor/core-unify.md)。
+
+本条提交冻结隔离验收版本。正式 lihe 和 NUC 当前为 JS 2b01499d，待 lihe 切换和回滚演练记录。NUC 正式仅运行 JS。
+
 ## Core 统一 · Rust 持久调度与 MCP 接入续做
 
 Rust 的 Task、请求键和排队意图同事务写入 SQLite。进程重启后保留原 ID，自动观察在途任务并补位，支持排队取消和已确认终态的新重试。共享席位采样合并持久任务与外部报告。lihe 隔离真实 Codex 自动复用同一会话，原生 ACK 后 SIGKILL 约 242 ms 由宿主自动恢复，查回同一个原生消息。

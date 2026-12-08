@@ -186,7 +186,7 @@ export function createDevinTaskAdapter(definition) {
       }
       await view.controlAuthorization();
       context.auth?.beforeAction?.();
-      context.auth?.beforeSubmit?.({ requestId, threadId: row.threadId, method: 'send' });
+      await context.auth?.beforeSubmit?.({ requestId, threadId: row.threadId, method: 'send' });
       view.devinTaskSend = true;
       try {
         await executeAgentControl(view, { action: 'send', text: args.message, requestId, when });

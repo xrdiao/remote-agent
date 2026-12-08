@@ -32,7 +32,12 @@ impl Ledger {
                       AND occupying.archived=0 AND occupying.state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
                     UNION SELECT json_extract(source.value,'$[2]') FROM json_each(?3,'$.occupied') AS source
                     WHERE json_extract(source.value,'$[0]')=queued.device AND json_extract(source.value,'$[1]')=queued.app
+                    UNION SELECT json_extract(source.value,'$[1]') FROM json_each(?3,'$.shared') AS source
+                    WHERE json_extract(source.value,'$[0]')=queued.app
                    )) < ?2
+               AND NOT EXISTS (SELECT 1 FROM json_each(?3,'$.shared') AS source
+                    WHERE json_extract(source.value,'$[0]')=queued.app
+                      AND json_extract(source.value,'$[1]')='session:' || json_extract(queued.payload,'$.thread_id'))
                AND NOT EXISTS (SELECT 1 FROM json_each(?3,'$.occupied') AS source
                     WHERE json_extract(source.value,'$[1]')=queued.app
                       AND json_extract(source.value,'$[2]')='session:' || json_extract(queued.payload,'$.thread_id'))

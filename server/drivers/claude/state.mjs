@@ -785,7 +785,7 @@ export class ClaudeState {
     })() : turn.input();
     try {
       // Core persists the exact native UUID before query() can consume the prompt.
-      beforeSubmit?.();
+      await beforeSubmit?.();
     } catch (error) {
       this.#active.delete(binding.threadId);
       throw error;
@@ -882,10 +882,15 @@ export class ClaudeState {
     const turn = this.appendTarget(binding, { allowOwnedTask });
     if (!turn || !validId(id) || id === turn.messageId)
       throw new TaskAdapterError('definitely_not_applied', 'claude_native_append_not_current');
-    beforeSubmit(turn.messageId);
-    turn.followup = { binding, id, text, update };
-    turn.inputChanged.resolve();
-    this.#view(turn);
+    const commit = () => {
+      if (this.appendTarget(binding, { allowOwnedTask }) !== turn)
+        throw new TaskAdapterError('definitely_not_applied', 'claude_native_append_not_current');
+      turn.followup = { binding, id, text, update };
+      turn.inputChanged.resolve();
+      this.#view(turn);
+    };
+    const durable = beforeSubmit(turn.messageId);
+    return typeof durable?.then === 'function' ? durable.then(commit) : commit();
   }
 
   async cancelNativeAppend(binding, id) {

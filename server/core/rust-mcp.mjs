@@ -1,3 +1,7 @@
+import { prepareTaskInput, runTool } from './operations.mjs';
+import { readCurrentOperation } from './operation-receipt.mjs';
+import { getCurrentRequestKey, requestKeyDigest } from './request-identity.mjs';
+import { rustHostJournal } from './rust-host-journal.mjs';
 import { localFilePath } from '../../lib/platform.mjs';
 import { workspaceAllowsSession } from '../agent/task-workspace.mjs';
 import { outputPreview, storedTaskOutput, storedTaskView } from './tasks.mjs';
@@ -5,8 +9,10 @@ import { outputPreview, storedTaskOutput, storedTaskView } from './tasks.mjs';
 const actions = new Set(['submit_task','get_task','list_tasks','read_task_output','operation_status',
   'approve_task','cancel_task','retry_task']);
 
-function projectTask(row, preview = false) {
-  if (!workspaceAllowsSession({ workspace: row?.project })) throw Error('task_not_found');
+const taskProjectAllowed = project => workspaceAllowsSession({ workspace: project });
+
+function projectTask(row, preview = false, allowsProject = taskProjectAllowed) {
+  if (!allowsProject(row?.project)) throw Error('task_not_found');
   const task = storedTaskView(row);
   if (!preview || !['COMPLETED','FAILED','CANCELLED'].includes(task.state)) return task;
   const output_preview = outputPreview(storedTaskOutput(row));
@@ -15,17 +21,23 @@ function projectTask(row, preview = false) {
     { next_action: complete ? 'verify_included_output' : 'read_task_output' }) };
 }
 
-export function createRustMcpTaskPort(runtime, computerId) {
+export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
   if (!runtime || typeof runtime.request !== 'function' || typeof computerId !== 'function')
     throw Error('invalid_rust_mcp_task_port');
 
   function request(access, action, data, options) {
     if (options.signal?.aborted || options.authorized?.() === false) throw Error('device_pairing_revoked');
-    if (options.operationOwner || !access.client) throw Error('operation_not_found');
-    const computer_id = computerId();
-    return runtime.request(action, { ...data, authority: {
-      action, computer_id, authorization_ref: 'mcp-oauth', principal_id: access.client, device_id: access.device.id,
-    } });
+    if (!access.client || options.operationOwner && (!options.pairedAuthority || options.operationOwner !== access.client))
+      throw Error('operation_not_found');
+    const authorization_ref = options.pairedAuthority
+      ? options.operationOwner ? 'paired-hub-peer' : 'paired-hub'
+      : 'mcp-oauth';
+    const authority = { action, computer_id: computerId(), authorization_ref,
+      principal_id: access.client, device_id: access.device.id };
+    if (options.pairedAuthority && ['submit_task', 'retry_task', 'cancel_task', 'approve_task'].includes(action)
+        && hubAuthority?.remember(authority, options.authorizeBackground || options.authorized) !== true)
+      throw Error('durable_dispatch_not_authorized');
+    return runtime.request(action, { ...data, authority });
   }
 
   const readRow = async (access, id, options, observe) => {
@@ -56,6 +68,10 @@ export function createRustMcpTaskPort(runtime, computerId) {
 
   return {
     handles(action) { return actions.has(action); },
+    receiptBinding(access, action, clientRequestId, options) {
+      return request(access, 'receipt_binding', { action, client_request_id: clientRequestId }, options);
+    },
+    taskRow(access, id, options) { return readRow(access, id, options, false); },
     async continuationDefaults(access, taskId, options) {
       const task = await readRow(access, taskId, options, false);
       return { app: task.app, project_path: task.project };
@@ -70,10 +86,30 @@ export function createRustMcpTaskPort(runtime, computerId) {
           ...filters, ...(filters.project_path && { project_path: localFilePath(filters.project_path) }),
           order: filters.order ?? 'attention', legacy_state: state, include_capacity: include_capacity !== false, mcp_v3: true,
         }, options);
-        return { ...page, tasks: tasks.map(row => projectTask(row)) };
+        const { capacity, ...rest } = page;
+        const capacityView = capacity && { capacity_kind: 'dispatch_slots', capacity_scope: 'host_app',
+          capacity: capacity.map(row => ({ app: row.app, limit: row.limit, in_use: row.inUse, remaining_slots: row.available,
+            complete: row.complete, unknown_in_use: false, observed_at: page.observed_at })) };
+        const projects = new Map();
+        const allowsProject = project => {
+          if (!projects.has(project)) projects.set(project, taskProjectAllowed(project));
+          return projects.get(project);
+        };
+        return { ...rest, ...capacityView, tasks: tasks.map(row => projectTask(row, false, allowsProject)) };
       }
       if (action === 'operation_status') {
         const { action: name, operation_id, client_request_id } = input;
+        if (rustHostJournal()) {
+          let id = operation_id;
+          if (client_request_id && !actions.has(name)) {
+            try { id = (await getCurrentRequestKey(requestKeyDigest(access, name, client_request_id))).id; }
+            catch (error) { if (error.code === 'ENOENT') throw Error('operation_not_found'); throw error; }
+          }
+          const row = id && await readCurrentOperation(id);
+          if (row && !actions.has(row.name))
+            return runTool(access.device, access.scope, 'operation_status', { operation_id: id },
+              { ...options, controllerClient: access.client, receiptAction: name });
+        }
         return receipt(access, client_request_id ? { action: name, client_request_id } : { operation_id }, options);
       }
       const { operation_id, window_id, thread_id, transport, request_id, answers_json, ...args } = input;
@@ -82,6 +118,7 @@ export function createRustMcpTaskPort(runtime, computerId) {
       if (action === 'submit_task') {
         args.project_path = localFilePath(args.project_path);
         if (!workspaceAllowsSession({ workspace: args.project_path })) throw Error('task_project_outside_paired_root');
+        prepareTaskInput({ ...args, window_id, thread_id, transport }, options);
         args.session_policy = options.sessionPolicy;
         if (options.continuation) args.continue_task_id = options.continuation;
         if (thread_id) args.native_ref = { app: args.app, project_path: args.project_path,
@@ -94,7 +131,8 @@ export function createRustMcpTaskPort(runtime, computerId) {
         args.native_request_id = request_id;
         if (answers_json !== undefined) args.answers = JSON.parse(answers_json);
       }
-      const response = await request(access, action, { ...args, client_request_id: options.clientRequestId }, options);
+      const response = await request(access, action, { ...args, client_request_id: options.clientRequestId,
+        ...(options.routedIntent && { routed_intent: options.routedIntent }) }, options);
       return receipt(access, { operation_id: response.operation.operation_id }, options, true);
     },
   };

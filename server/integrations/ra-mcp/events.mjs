@@ -128,7 +128,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   file = path.join(DATA_DIR, 'ra-mcp-events.json'), taskScopes = ownedTaskScopes, retry = backoff,
   restoreDesktopTaskId = process.env.RA_MCP_RESTORE_DESKTOP_CALLBACK_TASK_ID,
   pendingEvents = pendingOutboundEvents, recordOutbound = recordOutboundDelivery,
-  continuations = pendingTaskContinuations, fusionRuns = allFusionRuns } = {}) {
+  taskEventPort, continuations = pendingTaskContinuations, fusionRuns = allFusionRuns } = {}) {
   const subscriptions = new Map();
   const wakeups = new Map();
   let stored;
@@ -156,7 +156,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       const run = fusionRuns().find(row => row.id === event.data.run_id && row.deviceId === owner);
       return recordFusionOutboundDelivery(run, event, subscriptionId, outcome);
     }
-    return recordOutbound(owner, event.data.task_id, event, subscriptionId, outcome);
+    return (taskEventPort?.recordOutbound || recordOutbound)(owner, event.data.task_id, event, subscriptionId, outcome);
   };
   function assignCursor(row) {
     row.cursorAt = (row.cursorAt || 0) + 1;
@@ -222,9 +222,11 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       subscription.filters.project_match === 'directory' ? task.project : scope))
     && (!subscription.filters.app || subscription.filters.app === task.app)
     && (!subscription.filters.task_id || subscription.filters.task_id === (task.taskId ?? task.task_id));
-  const originalTask = task => taskScopes(task.owner, task.taskId, task)
-    .find(row => row.source === task.source && row.app === task.app && row.project === task.project
-      && (!task.threadId || row.threadId === task.threadId));
+  const sameTask = (row, task) => row.source === task.source && row.app === task.app && row.project === task.project
+    && (!task.threadId || row.threadId === task.threadId);
+  const rustTask = task => taskEventPort && ['mcp', 'pwa'].includes(task.source);
+  const originalTask = task => rustTask(task) && task.deliveries ? task
+    : taskScopes(task.owner, task.taskId, task).find(row => sameTask(row, task));
   const live = row => !closed && subscriptions.get(row.id) === row && row.expiresAt > Date.now()
     && allowed(row.owner) && row.filters.target === targetId();
   function wakePulls(row) {
@@ -360,9 +362,11 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     const { computer_id, source, app, task_id, thread_id, run_id, attempt_id } = item.event.data;
     const task = { owner: row.owner.device, source, app, taskId: task_id, threadId: thread_id,
       runId: run_id, attemptId: attempt_id, project: item.project };
+    const rustOriginal = rustTask(task)
+      ? (await taskEventPort.resolveTaskScopes(task.owner, task.taskId)).find(value => sameTask(value, task)) : undefined;
     const authorized = () => {
       if (!live(row) || computer_id !== row.filters.target) return false;
-      const original = originalTask(task);
+      const original = rustTask(task) ? rustOriginal : originalTask(task);
       const scope = original && checkedProject(original);
       return (!item.projectScope || item.projectScope === scope) && fits(row, task, scope);
     };
@@ -559,7 +563,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
           console.warn('[ra-events] original desktop callback unavailable');
         }
       }
-      for (const task of pendingEvents()) pending.set(eventIdFor(task), task);
+      for (const task of await (taskEventPort?.pendingEvents || pendingEvents)()) pending.set(eventIdFor(task), task);
       for (const run of fusionRuns()) {
         for (const attempt of run.attempts || []) {
           const task = fusionOutboxEvent(run, attempt);
@@ -815,7 +819,9 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!subscribing) return unsubscribe(id);
     if ((!pull && !webhookSecret(params.delivery.secret))
         || params.cursor != null || params.ttlMs != null && (!Number.isSafeInteger(params.ttlMs) || params.ttlMs <= 0)) invalid();
-    const taskAllowed = () => !filters.task_id || taskScopes(owner.device, filters.task_id)
+    const rustScopes = filters.task_id && taskEventPort
+      ? await taskEventPort.resolveTaskScopes(owner.device, filters.task_id) : [];
+    const taskAllowed = () => !filters.task_id || [...rustScopes, ...taskScopes(owner.device, filters.task_id)]
       .some(task => {
         const scope = checkedProject(task);
         return scope && (!project || samePath(filters.project_match === 'directory' ? task.project : scope, project))

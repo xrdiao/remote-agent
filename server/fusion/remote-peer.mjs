@@ -51,12 +51,12 @@ export async function executeRemotePeer({ project, jobId, model, prompt, access 
       throw new Error('远端创建结果未知：不能重新创建重复会话');
     if (previousJobId && opened.threadId !== expectedThreadId)
       throw new Error('远端未返回原 Worker 会话，不能继续提交');
-    onOpen(opened.threadId);
-    onSubmitting();
+    await onOpen(opened.threadId);
+    await onSubmitting();
     const submitted = await request('agent-submit', { jobId, text: prompt, model, access, scope });
     if (submitted.state !== 'submitted' || submitted.threadId !== opened.threadId)
       throw new Error('远端提交结果未知：不能重复提交');
-    onSubmitted(submitted.threadId, submitted.messageId);
+    await onSubmitted(submitted.threadId, submitted.messageId);
   }
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {

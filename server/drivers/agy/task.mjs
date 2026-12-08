@@ -221,7 +221,7 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
           authorize(context, true);
           context.auth?.authorizeDispatch?.();
           context.auth?.beforeAction?.();
-          context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId: id, messageId: id, method: 'session/prompt' });
+          return context.auth?.beforeSubmit?.({ threadId: exact.threadId, requestId: id, messageId: id, method: 'session/prompt' });
         },
       } });
       const result = await driver.submission.readReceipt(turn);

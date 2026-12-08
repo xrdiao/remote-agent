@@ -36,6 +36,10 @@ impl<'a> Authority<'a> {
         Ok(auth)
     }
 
+    pub fn operation_owner(&self) -> Option<&str> {
+        (self.authorization_ref == "paired-hub-peer").then_some(self.principal_id)
+    }
+
     pub fn as_json(&self) -> Value {
         let mut value = json!({
             "principal_id": self.principal_id, "device_id": self.device_id, "computer_id": self.computer_id,

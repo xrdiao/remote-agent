@@ -157,7 +157,7 @@ export async function createNativeSessionOnView(view, task, beforeCreate) {
     fail('native_window_project_ambiguous');
   if (view.cdp !== cdp || view.windowId !== windowId) fail('native_window_context_changed');
   let threadId, modelUnconfirmed;
-  beforeCreate?.();
+  await beforeCreate?.();
   // Once creation is attempted, an exception is an unknown outcome, never a retry.
   try {
     if (desktopDispatch) {

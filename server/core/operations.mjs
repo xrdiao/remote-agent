@@ -28,12 +28,12 @@ import { storageRoot } from './ledger.mjs';
 import { diagnosticEvent, readTaskDiagnostics, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
 import { TASK_APPS } from './task-store.mjs';
 import { settled } from './task-state.mjs';
-import { readOperationRecord as record, writeOperationRecord as persist,
-  archiveOperationReceipt, archiveOperationHistory } from './operation-archive.mjs';
+import { archiveOperationReceipt, archiveOperationHistory } from './operation-archive.mjs';
 import { nativeTaskLedger, discoverNativeApps, listNativeSessions, readNativeSession, sendNativeMessage, readTaskNativeProgress, cancelNativeTask, createNativeTaskSession, reusableNativeSessions, verifyExistingTaskSession,
   prepareNativeTaskApproval, controlNativeSession, readNativeSendAcknowledgement } from './native-apps.mjs';
 
-import { getValidDevice, operationFence, operationMatches, operationReceipt, ownedOperationRecord, persistOperationOutcome } from './operation-receipt.mjs';
+import { getValidDevice, operationFence, operationMatches, operationReceipt, readOwnedOperation, readCurrentOperation as record,
+  writeCurrentOperation as persist, persistOperationOutcome } from './operation-receipt.mjs';
 import { executeHostTool, hostActions, terminalDirectory, transferOperationSnapshot } from './host-tools.mjs';
 
 export { checkArgs, definitions } from '../integrations/ra-mcp/schemas.mjs';
@@ -83,7 +83,7 @@ async function mutating(device,name,args,action,semantics,options) {
   const key=phoneNames.has(name) ? sha(JSON.stringify(input, (_key, value) =>
     value && typeof value==='object' && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(field=>[field,value[field]])) : value)) : legacyKey;
-  const previous=record(id);
+  const previous=await record(id);
   if(previous){
     if (!operationMatches(previous, device, options, [key, legacyKey]))
       throw Error('operation_id_conflict');
@@ -103,7 +103,7 @@ async function mutating(device,name,args,action,semantics,options) {
     ...(options?.transferIntent && { transfer_intent: options.transferIntent }),
   });
   try {
-    persist(id,row,true);
+    await persist(id,row,true);
     const audit = controlLogEntry({ source, client, device: device.id, id, action: name, at: row.at, phoneId: args.phone_id });
     const trace = taskId || name === 'send_message' || sessionMutations.has(name)
       ? { source, device: device.id, operationId: id, taskId, app: args.app, windowId: args.window_id, threadId: args.thread_id } : undefined;
@@ -118,11 +118,12 @@ async function mutating(device,name,args,action,semantics,options) {
           original_native_message_id: proof.originalNativeMessageId, state: 'NATIVE_SUBMITTING',
         } }),
         state: 'UNKNOWN', reason: 'native_receipt_pending' };
-      persist(id, { ...row, result: nativeSend });
+      return persist(id, { ...row, result: nativeSend });
     } : undefined;
     try {
       const invoke = () => action({ taskId, operationId:id, inputSha256:key, beforeDirectSend,
         onUnconfirmedSend: receipt => { lateSend = receipt; } });
+      if (options?.authorized?.() === false) throw Error('device_pairing_revoked');
       const value = await (trace ? withTaskDiagnostic(trace, invoke) : invoke());
       const state = cancellationWasAcknowledged(row, value) ? 'ACKNOWLEDGED'
         : name === 'approve_task' && value?.approval_response?.state === 'UNCONFIRMED' ? 'UNKNOWN' : value?.state || 'SUCCEEDED';
@@ -141,7 +142,7 @@ async function mutating(device,name,args,action,semantics,options) {
     const late = lateSend && done.state === 'UNKNOWN' && done.result?.request_id === id
       ? { projectPath: lateSend.binding.projectPath, proof: lateSend.lateSend } : null;
     if (late && lateSend.durableLateSend) done.late_send = late;
-    done = persistOperationOutcome(row, done);
+    done = await persistOperationOutcome(row, done);
     archiveReceipt(done);
     const result = done.result;
     if (trace && ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(done.state)) {
@@ -155,7 +156,7 @@ async function mutating(device,name,args,action,semantics,options) {
     controlLogOutcome(audit, name, done.state, done.error || result?.reason || result?.error);
     if (late)
       checkLateReceipt(async () => {
-        const current = record(id);
+        const current = await record(id);
         if (current?.hash !== row.hash || !current.late_send && current.state !== 'UNKNOWN') return true;
         const refreshed = await reconcileLateSend(device, current, late, args.message, options?.publicCall);
         return options?.publicCall ? refreshed.observed_receipt?.state === 'COMPLETED'
@@ -167,12 +168,12 @@ async function mutating(device,name,args,action,semantics,options) {
   }finally{locks.delete(id);}
 }
 
-function persistSendObservation(row, reconciled) {
+async function persistSendObservation(row, reconciled) {
   const previous = row.observed_receipt;
   if (previous?.state === reconciled.state && JSON.stringify(previous.result) === JSON.stringify(reconciled.result)) return row;
   const next = { ...row, observed_receipt: { state: reconciled.state, result: reconciled.result,
     observed_at: reconciled.reconciledAt, state_source: 'native_observation' } };
-  persist(row.id, next);
+  await persist(row.id, next);
   confirmMcpControl(row.id, row.at, row.source);
   return next;
 }
@@ -198,8 +199,8 @@ async function reconcileLateSend(device, row, late = row.late_send, message, pre
     const reconciled = { ...row, state, error: undefined, ...(keepReading ? {} : { late_send: undefined }),
       result: { ...previousResult, ...proof, state }, reconciledAt: Date.now(),
       original_receipt: row.original_receipt || { state: 'UNKNOWN', reason } };
-    if (preserveReceipt) return persistSendObservation(row, reconciled);
-    persist(id, reconciled);
+    if (preserveReceipt) return await persistSendObservation(row, reconciled);
+    await persist(id, reconciled);
     archiveReceipt(reconciled);
     confirmMcpControl(id, row.at, row.source);
     return reconciled;
@@ -385,7 +386,7 @@ function withTaskOutputPreview(device, task) {
 }
 
 async function operationSnapshot(device, id, owner, client, action, options) {
-  let row = ownedOperationRecord(device, id, owner, client, action);
+  let row = await readOwnedOperation(device, id, owner, client, action);
   if (row.owner === 'kernel' || row.kernel_rollback || cancellationWasAcknowledged(row)) row = recoverTaskReceipt(device, row);
   if (row.name === 'transfer_file' && row.transfer_intent) return transferOperationSnapshot(device, row);
   if (options?.publicCall && row.name === 'send_message'
@@ -414,7 +415,7 @@ async function operationSnapshot(device, id, owner, client, action, options) {
 }
 
 async function reconcileSendReceipt(device, id, operationOwner, client, authorized, preserveReceipt = false) {
-  const row = ownedOperationRecord(device, id, operationOwner, client);
+  const row = await readOwnedOperation(device, id, operationOwner, client);
   if (authorized && !authorized()) throw Error('device_pairing_revoked');
   if (row.late_send) return reconcileLateSend(device, row, row.late_send, undefined, preserveReceipt, authorized);
   const receipt = recoverTaskReceipt(device, row);
@@ -448,7 +449,7 @@ async function reconcileSendReceipt(device, id, operationOwner, client, authoriz
           : !adapterLedger.directProof?.(sent, proof)))return receipt;
     getValidDevice(device.id);
     if (authorized && !authorized()) return receipt;
-    const current=record(id);
+    const current=await record(id);
     if(!current||current.device!==device.id||current.hash!==row.hash||current.name!==row.name
         ||current.state!==row.state||current.result?.request_id!==id
         ||current.result?.project_path!==sent.project_path
@@ -461,8 +462,8 @@ async function reconcileSendReceipt(device, id, operationOwner, client, authoriz
       ...(recoveringFencedSend ? { completedAt:Date.now() } : {}),
       reconciledAt:Date.now(),original_receipt:{state:'UNKNOWN',reason}};
     try {
-      if (preserveReceipt) return persistSendObservation(current, reconciled);
-      persist(id,reconciled);
+      if (preserveReceipt) return await persistSendObservation(current, reconciled);
+      await persist(id,reconciled);
     } catch { return receipt; }
     confirmMcpControl(id, current.at, current.source);
     return reconciled;
@@ -592,7 +593,7 @@ async function exec(device,name,args,options) {
   if(name==='operation_status')return operationSnapshot(device,args.operation_id,options?.operationOwner,
     options?.controllerClient, options?.receiptAction, options);
   if (name === 'reconcile_operation') {
-    const original = ownedOperationRecord(device, args.target_operation_id, options?.operationOwner,
+    const original = await readOwnedOperation(device, args.target_operation_id, options?.operationOwner,
       options?.controllerClient);
     if (original.name !== 'send_message') throw Error('operation_reconciliation_not_applicable');
     return mutate(async () => {
