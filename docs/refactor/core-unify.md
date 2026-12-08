@@ -358,3 +358,10 @@ WHERE fusion_runs.payload <> excluded.payload;
 DELETE FROM core_metadata WHERE key = 'workbench_documents_imported_v1';
 COMMIT;
 ```
+
+
+## ae4ab280 四机灰度
+
+正式灰度回执与保留的门禁见 [当前交接](../../HANDOFF.md)。三台 Linux 分别以新的 `zz-core-retire-ae4ab280.conf` 使用 `ra-core-ae4ab280`，先前生产的单元和 drop-in 保留。lihe 直接切正式 Git 工作树，NUC 与 sysu 使用切版目录的独立 `source/`。如需回退，停止对应服务后用本页 SQL 更新 Fusion 兼容投影。lihe 将原工作树切回 `8477ff1d`，三机移除这次新增的 drop-in，重载并启动原用户服务。继续使用现场账本。
+
+Windows 使用同一 Windows 用户的数据和既有 3939 入口。候选工作树位于 `%LOCALAPPDATA%\RemoteAgent\core-retire-ae4ab280\source`。原 `D:\jupyter\remote-agent` 工作树和未提交改动保留。回退时，先确认候选 Node PID 与监听者身份，再停止该进程，用原 `.runtime` 下的 Node 在原工作树启动 `server/index.mjs`。保留候选期间生成的 SQLite，按既有设备身份核对 3939、MCP 和历史任务。原工作树的 `.runtime\core-retire-ae4ab280-parts` 保留切换、快照检查和 Windows 冒烟证据。
