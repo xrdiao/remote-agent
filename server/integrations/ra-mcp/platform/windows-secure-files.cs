@@ -12,6 +12,7 @@ using Microsoft.Win32.SafeHandles;
 // One relay-owned child, private stdin/stdout only. No listeners, shell commands or path-based child I/O.
 internal static class WindowsSecureFiles {
     const int MaxText = 256 * 1024, MaxPatchText = 8 * 1024 * 1024, MaxLine = 2 * 1024 * 1024;
+    const uint ReadControl = 0x20000, WriteDac = 0x40000;
     const uint DirectoryAccess = 0x100081, FileReadAccess = 0x100081, TempAccess = 0x110183;
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = MaxLine, RecursionLimit = 16 };
@@ -209,7 +210,7 @@ internal static class WindowsSecureFiles {
         int max = patching ? MaxPatchText : MaxText;
         ReadResult previous = null;
         if (!creating) {
-            using (var h = Relative(parent, name, false, false, patching ? 0x20000u : 0u)) previous = Read(h, max, patching);
+            using (var h = Relative(parent, name, false, false, patching ? ReadControl : 0u)) previous = Read(h, max, patching);
             if (previous.Sha != expected) throw new ToolError("expected_sha256_mismatch");
         }
         if (patching) {
@@ -221,7 +222,8 @@ internal static class WindowsSecureFiles {
         byte[] data;
         try { data = Utf8.GetBytes(content); } catch (EncoderFallbackException) { throw new ToolError("invalid_or_oversized_utf8"); }
         if (data.Length > max || content.IndexOf('\0') >= 0) throw new ToolError("invalid_or_oversized_utf8");
-        using (var temp = Relative(parent, ".ra-mcp-" + Guid.NewGuid().ToString("N") + ".tmp", false, true, patching ? 0x40000u : 0u)) {
+        // FileStream.SetAccessControl needs READ_CONTROL as well as WRITE_DAC on the temporary handle.
+        using (var temp = Relative(parent, ".ra-mcp-" + Guid.NewGuid().ToString("N") + ".tmp", false, true, patching ? ReadControl | WriteDac : 0u)) {
             try {
                 WithinRoot(temp);
                 using (var stream = new FileStream(temp, FileAccess.ReadWrite, 4096, false)) {
@@ -232,7 +234,7 @@ internal static class WindowsSecureFiles {
                             access.SetSecurityDescriptorBinaryForm(previous.Security.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
                             stream.SetAccessControl(access);
                         }
-                        if (!creating) using (var h = Relative(parent, name, false, false, patching ? 0x20000u : 0u)) {
+                        if (!creating) using (var h = Relative(parent, name, false, false, patching ? ReadControl : 0u)) {
                             var current = Read(h, max, patching);
                             if (current.Sha != expected || !Identity(current.Info, previous.Info)
                                 || patching && current.Security.GetSecurityDescriptorSddlForm(AccessControlSections.Access) != previous.Security.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
