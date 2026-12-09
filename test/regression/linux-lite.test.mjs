@@ -22,7 +22,7 @@ async function fixture(t) {
   await new Promise(resolve => e.close(resolve));
   const origin = 'http://127.0.0.1:' + port;
   const env = { PATH: '/usr/bin:/bin', HOME: home, USERPROFILE: home, RA_MCP_TEST_ROOT: work,
-    RA_MCP_PUBLIC_URL: origin, PORT: String(port) };
+    RA_MCP_PUBLIC_URL: origin, PORT: String(port), RA_RUST_CORE_BIN: process.env.RA_RUST_CORE_BIN };
   const child = spawn(process.execPath, ['server/linux-lite.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(child, 'exit');
   let logs = '';

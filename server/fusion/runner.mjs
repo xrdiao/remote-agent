@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { nativeConversationKey, sameNativeConversation } from '../session/identity.mjs';
 import { withSessionMutation } from '../core/driver.mjs';
 import { coordinateDispatchSeat } from '../core/driver.mjs';
@@ -14,8 +15,8 @@ import { nativeCostSnapshot } from './cost.mjs';
 import { FUSION_READ_ACTIONS, RA_MAIN_SWEEP, validateFusionAction } from './contract.mjs';
 import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
 import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
-import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
-import { fusionState, stateOfFusionRun, fusionEvent, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
+import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
+import { fusionState, stateOfFusionRun, fusionEvent, fusionEffect, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
   fusionReviewBatch, fusionReviewKey, recordFusionReceipt, NATIVE_UNSETTLED } from './state.mjs';
 
 function recordAttemptResult(attempt, result, fields, startedAt) {
@@ -32,10 +33,12 @@ function resumeUserWait(run, work) {
 }
 
 export class FusionRunner {
-  constructor(run, { scheduler = new FusionScheduler(), adapterRegistry, agent, controller, onDispose = () => {} } = {}) {
+  constructor(run, { scheduler = new FusionScheduler(), adapterRegistry, agent, controller, authorizeDispatch,
+    onDispose = () => {} } = {}) {
     this.run = run;
     this.scheduler = scheduler;
     this.onDispose = onDispose;
+    this.authorizeDispatch = authorizeDispatch;
     this.agent = agent || new FusionAgent({ adapterRegistry, onEvent: () => this.wake() });
     this.controller = controller || new FusionController(this);
     this.jobs = new Map();
@@ -86,6 +89,40 @@ export class FusionRunner {
     if (!this.controller.context || this.controller.profileReady === false)
       throw new Error('Fusion 主会话的原生工具尚未就绪，请在当前轮次结束后重试');
   }
+  async submitGoal({ workId, title, prompt, requestId }) {
+    const run = this.run;
+    const result = this.commit(next => {
+      const prior = next.attempts.find(row => row.externalRequestId === requestId);
+      if (prior) return { run_id: run.id, work_id: prior.workId, attempt_id: prior.id, status: prior.status };
+      if (next.stopRequested) throw Error('fusion_stopped');
+      if (next.attempts.some(row => row.kind === 'main' && row.status === 'unknown'))
+        throw Error('fusion_native_unknown');
+      let work = workId && next.works.find(row => row.id === workId);
+      if (workId && !work) throw Error('fusion_work_not_found');
+      if (work && ['stopping', 'stopped', 'awaiting_user'].includes(work.status)) throw Error('fusion_busy');
+      if (!work) {
+        const plan = { id: randomUUID(), summary: prompt, scope: ['.'], criteria: [{ id: 'delivery', text: prompt }],
+          confirmed: true, requiresConfirmation: false, created: Date.now() };
+        work = { id: randomUUID(), title: title || Array.from(prompt.trim().split(/\r?\n/)[0]).slice(0, 80).join(''),
+          goal: prompt, project: next.project, created: Date.now(), status: 'running', plans: [plan], planId: plan.id,
+          deliveries: [], candidate: null };
+        next.works.push(work);
+      } else {
+        work.status = 'running';
+      }
+      delete next.reviewBlock;
+      const attempt = newFusionAttempt(next, null, null, 'main');
+      Object.assign(attempt, { externalRequestId: requestId, origin: 'events', bindingId: next.main.bindingId, workId: work.id,
+        workExecutions: [{ workId: work.id, planId: work.planId, confirmed: true, at: Date.now() }],
+        prompt: '处理以下用户目标。沿实际 workId 组织任务、核对结果并登记最终交付。\n'
+          + JSON.stringify({ workId: work.id, goal: prompt, requestId: attempt.id }) });
+      fusionEffect(next, 'execute', { attemptId: attempt.id }, attempt.id);
+      return { run_id: run.id, work_id: work.id, attempt_id: attempt.id, status: attempt.status };
+    });
+    await stateOfFusionRun(run).flush();
+    this.wake();
+    return result;
+  }
   async control(action, native) {
     const run = this.run, key = fusionActor(run, native);
     const previous = run.commands.find(row => row.key === key);
@@ -100,7 +137,7 @@ export class FusionRunner {
         }));
         commitFusion(run, next => { next.capabilities.unshift(...snapshots); });
         query.snapshotIds = snapshots.map(snapshot => snapshot.id);
-        action = { ...action, input: JSON.stringify(query) };
+        action = { ...action, query };
       }
       if (query.view === 'source' || query.view === 'profile')
         await this.agent.catalog.refresh(query.model ? [{ app: action.app, model: query.model }] : []);
@@ -109,6 +146,15 @@ export class FusionRunner {
     if (!previous && ['dispatch', 'continue_task'].includes(action.action)) {
       const workId = action.workId || run.tasks.find(row => row.id === action.taskId)?.workId;
       const work = run.works.find(row => row.id === workId);
+      if (work && !work.project.host) {
+        const specs = action.action === 'dispatch' ? action.tasks : [action];
+        const apps = new Set((Array.isArray(specs) ? specs : []).map(row => row.execution?.app).filter(Boolean));
+        const missing = [...apps].filter(app => !run.capabilities.some(snapshot => snapshot.app === app && snapshot.available));
+        if (missing.length) {
+          const snapshots = await Promise.all(missing.map(app => this.agent.capabilities(run, app, { worker: true })));
+          this.commit(next => next.capabilities.unshift(...snapshots));
+        }
+      }
       if (work && remotePeerProject(work.project)) {
         const target = await remotePeerCatalog(work.project);
         const executions = action.action === 'dispatch' ? (Array.isArray(action.tasks) ? action.tasks.map(row => row.execution) : []) : [action.execution];
@@ -135,10 +181,6 @@ export class FusionRunner {
     if (action.action === 'read_workspace') {
       result = { ...result, ...(result.view === 'overview' ? { apps: await this.agent.softwareCapabilities() } : {}), management: { threadId: native.threadId, turnId: native.turnId,
         evidenceReference: `main-turn:${native.turnId}` } };
-    }
-    if (action.action === 'set_priority') for (const job of this.scheduler.queue.filter(row => row.runId === run.id)) {
-      const attempt = run.attempts.find(row => row.id === job.attemptId);
-      if (attempt?.taskId === action.taskId) job.priority = action.priority;
     }
     await stateOfFusionRun(run).flush();
     this.wake();
@@ -171,9 +213,12 @@ export class FusionRunner {
       .filter(row => row.kind === 'main' && row.planDecisionIds && (!row.endedAt || row.submission !== 'not_submitted'))
       .flatMap(row => row.planDecisionIds));
     return run.events.filter(event => {
-      if (event.deliveredTo || notified.has(event.id) || !['plan_confirmed', 'plan_feedback'].includes(event.type)) return false;
+      if (event.deliveredTo || notified.has(event.id)) return false;
       const work = run.works.find(row => row.id === event.data.workId);
-      return work?.planId === event.data.planId && !['completed', 'stopping', 'stopped'].includes(work.status);
+      if (event.type === 'user_input' && !event.data.native)
+        return !work || !['stopping', 'stopped'].includes(work.status);
+      return ['plan_confirmed', 'plan_feedback'].includes(event.type)
+        && work?.planId === event.data.planId && !['completed', 'stopping', 'stopped'].includes(work.status);
     });
   }
   hasPendingWork() {
@@ -278,8 +323,11 @@ export class FusionRunner {
         ...(decisions.length ? { planDecisionIds: [...decisionIds] } : {}),
         prompt: [
           RA_MAIN_SWEEP + ' 先读 read_workspace。',
-          decisions.length && `先核对当前方案决定。confirm 按授权继续，revise 沿用原 workId 登记待确认方案，reject 停止该方案。事件：${JSON.stringify([...decisionIds])}`,
-          pending.length && `有 ${pending.length} 项待处置。沿 pendingReviews.read 及 read_task 核对，成功结果 review，失败明确补做、取消或提问。`,
+          decisions.length && '核对并处理用户补充或方案决定：' + JSON.stringify(decisions.map(({ id, type, data }) => ({ id, type, data }))),
+          pending.length && '核对这些子执行结果并决定是否验收或补做：' + JSON.stringify(pending.slice(0, 6).map(row => {
+            const attempt = run.attempts.find(value => value.id === row.attemptId);
+            return { ...row, resultPreview: attempt?.result?.text?.slice(0, 800), error: attempt?.result?.error || attempt?.error };
+          })),
           delivery.length && `读取已就绪的工作与证据，满足判据后 finish：${JSON.stringify(delivery.map(work => work.read))}`,
           `本次输入：${attempt.id}`,
         ].filter(Boolean).join('\n') });
@@ -309,7 +357,11 @@ export class FusionRunner {
       if (recovering) return true;
       if (run.stopRequested || attempt().endedAt || attempt().submission !== 'not_submitted') return false;
       if (main) return !run.attempts.some(value => value.id !== attemptId && value.kind === 'main' && NATIVE_UNSETTLED.includes(value.status));
-      return !this.workIsBlocked(work(), task()) && !['stopping', 'stopped'].includes(work().status)
+      const assignment = run.assignments.find(value => value.id === row.assignmentId);
+      const workerBusy = assignment?.workerSelection?.serial && run.attempts.some(value => !value.endedAt
+        && value.id !== attemptId && NATIVE_UNSETTLED.includes(value.status)
+        && run.assignments.find(candidate => candidate.id === value.assignmentId)?.agentId === assignment.agentId);
+      return !workerBusy && !this.workIsBlocked(work(), task()) && !['stopping', 'stopped'].includes(work().status)
         && !task().stopRequested && !['cancelled', 'stopping'].includes(task().status)
         && task().dependsOn.every(id => run.tasks.find(value => value.id === id)?.status === 'accepted');
     };
@@ -332,7 +384,13 @@ export class FusionRunner {
       const effect = next.effects.find(value => value.kind === 'execute' && value.data.attemptId === attemptId);
       if (effect) { effect.status = 'executing'; effect.startedAt ||= Date.now(); }
     });
+    const assertAuthorized = () => {
+      if (run.externalAuthority && this.authorizeDispatch?.(run.externalAuthority) !== true)
+        throw Error('durable_dispatch_not_authorized');
+      if (run.projectScoped) assertScopedFusionProject(run.project);
+    };
     const claim = () => {
+      if (!recovering) assertAuthorized();
       if (dispatch) {
         if (dispatchRecovery(row.app)) return false;
         const binding = run.bindings.find(value => value.id === attempt().bindingId);
@@ -341,6 +399,12 @@ export class FusionRunner {
         if (admission.admitted) return true;
         if (admission.reason === 'dispatch_capacity_full') {
           if (!capacityChecked) {
+            this.commit(next => {
+              const { inUse, limit, sources } = admission.capacity;
+              const waiting = next.attempts.find(value => value.id === attemptId);
+              waiting.capacityWait = { at: Date.now(), inUse, limit,
+                sources: sources.filter(source => source.holderCount).map(({ source, holderCount }) => ({ source, holderCount })) };
+            });
             capacityChecked = true;
             publishFusionTaskEvent(run, attempt(), 'blocked', 'dispatch_capacity_full', 'dispatch_capacity_full');
             reconcileDispatchCapacity({ app: row.app }).catch(error => this.report('capacity', error));
@@ -363,9 +427,10 @@ export class FusionRunner {
         }
         return this.agent.execute(run, attemptId, attempt().prompt, recovering, () => {
           if (this.writeBlocked || this.closed) throw new Error('Fusion 执行已暂停');
+          if (!recovering) assertAuthorized();
           if (main) return;
           if (this.workIsBlocked(work(), task())) throw Object.assign(new Error('工作项等待用户确认'), { awaitingUser: true });
-          authorizeFusionTask(work(), task());
+          authorizeFusionTask(work(), task(), run.projectScoped === true);
         });
       },
     }).then(result => main ? this.mainEnded(attemptId, result) : this.completed(attemptId, result))
@@ -652,6 +717,22 @@ export class FusionRunner {
     this.finishStop();
     return true;
   }
+  async reconcile() {
+    const run = this.run;
+    await this.settlePersistedTerminals();
+    const unresolved = run.attempts.filter(row => row.status === 'unknown' && row.bindingId
+      && row.submission !== 'not_submitted' && !row.endedAt);
+    if (!unresolved.length) return this.reconcileStale();
+    // Reopen only the original native bindings. Recovery never resubmits an attempt.
+    for (const row of unresolved) {
+      if (row.kind !== 'main' || row.origin === 'events') this.schedule(row.id, true);
+    }
+    if (unresolved.some(row => row.kind === 'main' && row.origin !== 'events') && !run.stopRequested) {
+      await this.controller.start();
+      for (const row of unresolved.filter(row => row.kind === 'main' && row.origin !== 'events'))
+        await this.controller.reconcile(row);
+    }
+  }
   async reconcileStale({ startup = false } = {}) {
     const { run } = this;
     const canCheck = () => staleRunCandidate(run) && !this.closed && !this.writeBlocked
@@ -673,7 +754,21 @@ export class FusionRunner {
     });
     return true;
   }
-  async resume() {
+  async resume({ workId, taskId } = {}) {
+    if (workId || taskId) {
+      this.commit(next => {
+        if (next.stopRequested) throw Error('fusion_stopped');
+        const task = taskId && next.tasks.find(row => row.id === taskId && (!workId || row.workId === workId));
+        const work = next.works.find(row => row.id === (workId || task?.workId));
+        if (!work || taskId && !task) throw Error('fusion_work_not_found');
+        if (work.status === 'stopping' || task?.status === 'stopping') throw Error('fusion_busy');
+        if (!task && work.status === 'stopped') work.status = 'running';
+        for (const row of next.tasks.filter(value => task ? value.id === task.id : value.workId === work.id))
+          delete row.stopRequested;
+      });
+      this.wake();
+      return;
+    }
     this.commit(next => {
       delete next.reviewBlock;
       next.stopRequested = false; next.blockedReason = ''; next.status = 'recovering';
@@ -750,7 +845,7 @@ export class FusionRunner {
       }
     });
     const unsent = unfinished.filter(row => row.submission === 'not_submitted' && (run.stopRequested
-      || row.kind === 'main' && row.origin === 'events' && !this.jobs.has(row.id)));
+      || row.kind === 'main' && row.origin === 'events' && !row.externalRequestId && !this.jobs.has(row.id)));
     if (unsent.length) this.commit(next => {
       for (const attempt of next.attempts.filter(row => unsent.some(old => old.id === row.id))) this.markStopped(next, attempt);
     });
@@ -797,14 +892,16 @@ export class FusionRuntime {
   runner(run) {
     if (!run || run.removedAt || stateOfFusionRun(run) !== this.state) throw new Error('Fusion 工作台不属于此运行时或已移除');
     if (!this.runners.has(run)) this.runners.set(run, this.createRunner(run, {
-      scheduler: this.scheduler, adapterRegistry: this.adapterRegistry, onDispose: () => this.runners.delete(run),
+      scheduler: this.scheduler, adapterRegistry: this.adapterRegistry, authorizeDispatch: this.authorizeDispatch,
+      onDispose: () => this.runners.delete(run),
     }));
     return this.runners.get(run);
   }
-  initialize({ adapterRegistry, dispatchReady } = {}) {
+  initialize({ adapterRegistry, dispatchReady, authorizeDispatch } = {}) {
     if (this.initialized) return [];
     this.initialized = true;
     this.adapterRegistry = adapterRegistry;
+    this.authorizeDispatch = authorizeDispatch;
     this.state.initialize();
     registerDispatchWaiters('fusion', app => this.scheduler.dispatchWaiters(app));
     onDispatchQueueChanged(app => this.scheduler.drain(app));

@@ -130,6 +130,11 @@ async function exec(device,name,args,options) {
     const write = acceptsClientRequestId(definitionForAction(name));
     return write?mutate(call):call();
   }
+  if (['fusion_status', 'fusion_submit', 'fusion_update'].includes(name)) {
+    const { readFusion, submitFusion, updateFusion } = await import('../fusion/mcp-host.mjs');
+    if (name === 'fusion_status') return readFusion(device, args, options?.signal);
+    return mutate(() => (name === 'fusion_submit' ? submitFusion : updateFusion)(device, args, options));
+  }
   if (name === 'list_agents') {
     const { apps, partial } = await discoverNativeApps(device, workspaceAllowsSession, undefined, undefined,
       { view: 'summary', includeSessions: false, signal: options?.signal });

@@ -10,6 +10,8 @@ RA MCP 不要求单独的 RA 账号。OAuth 用于兼容远程 MCP 客户端，�
 
 MCP 软件目录和 Rust 席位使用本机启用的驱动清单。停用的软件停止参与新提交与调度，旧 Task、Operation 和原请求键仍可按授权查询。见 [驱动启用](../refactor/adding-an-app.md)。
 
+Fusion 工作台通过同一 OAuth 入口发现、提交和续接。参见 [Fusion Agent 使用与验收](fusion-agent.md)。
+
 ## 每台电脑单独启用
 
 每台 Windows 或 Ubuntu 电脑运行自己的 RA Relay，使用独立的 HTTPS 地址。在 ChatGPT 中为每台电脑添加一个自定义 MCP 连接，填入该电脑的 `https://<域名>/mcp`，再用该电脑生成的配对码授权。建议用电脑名命名连接，便于发送前核对目标。

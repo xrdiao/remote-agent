@@ -1,4 +1,4 @@
-import { dispatchCapacity, dispatchWaiterHeads } from './dispatch-capacity.mjs';
+import { compareDispatchWaiters, dispatchCapacity, dispatchWaiterHeads } from './dispatch-capacity.mjs';
 import { dispatchSeatKey } from './dispatch-policy.mjs';
 
 export function dispatchAdmission({ app, source, id, device, binding }) {
@@ -7,7 +7,7 @@ export function dispatchAdmission({ app, source, id, device, binding }) {
   const reject = reason => ({ admitted: false, reason, capacity });
   if (!waiters.complete) return reject('dispatch_capacity_unconfirmed');
   if (!capacity.available) return reject('dispatch_capacity_full');
-  const first = waiters.rows.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+  const first = waiters.rows.sort(compareDispatchWaiters)[0];
   if (first && (first.id !== id || first.source !== source || first.owner && first.owner !== device))
     return reject('dispatch_queue_pending');
   const key = dispatchSeatKey(app, { ...binding, id }, source);

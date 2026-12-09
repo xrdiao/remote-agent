@@ -2,10 +2,10 @@ import { normalizeFusionQuestionOptions } from './contract.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { localFilePath, pathKey } from '../../lib/platform.mjs';
+import { insidePath, localFilePath, pathKey } from '../../lib/platform.mjs';
 import { workspaces } from '../../lib/files.mjs';
 import { commitFusion, fusionProject, fusionEffect, newFusionAttempt, fusionAttemptWorkIds, NATIVE_UNSETTLED } from './state.mjs';
-import { FUSION_TIERS, validateExecution, validateCost, modelQuery, fusionModelView } from './cost.mjs';
+import { FUSION_TIERS, validateExecution, validateCost, fusionModelView } from './cost.mjs';
 import { remotePeerProject, peerFusionProjects, verifyRemotePeerProject } from './remote-peer.mjs';
 import { fusionProviders } from '../agents/registry-access.mjs';
 import { indexFusionRun } from './run-index.mjs';
@@ -40,7 +40,7 @@ export function fusionActor(controller, native) {
   return `${binding.id}:${native.turnId}:${String(native.requestId)}`;
 }
 function evidenceRead(attempt, query) {
-  return { action: 'read_task', taskId: attempt.taskId, attemptId: attempt.id, input: JSON.stringify(query) };
+  return { action: 'read_task', taskId: attempt.taskId, attemptId: attempt.id, query };
 }
 function diffFiles(diff = '') {
   return diff.split(/(?=^diff --git )/m).filter(Boolean);
@@ -70,6 +70,7 @@ export function fusionEventView(controller, event) {
   const attempt = controller.attempts.find(row => row.id === data.attemptId);
   return { ...event, data: { ...data, ...(attempt ? { evidence: { status: attempt.status,
     completed: attempt.result?.completed, error: attempt.result?.error,
+    preview: attempt.result?.text?.slice(0, 600),
     ...(attempt.taskId ? { read: { action: 'read_task', taskId: attempt.taskId, attemptId: attempt.id } } : {}) } } : {}) } };
 }
 function readEvidence(attempt, query) {
@@ -97,12 +98,11 @@ function textPage(value, query, reference) {
   return { ...reference, offset, totalCharacters: value.length, text: value.slice(offset, end), nextOffset: end < value.length ? end : null };
 }
 function workspaceRead(view, id, section) {
-  if (view === 'work') return { action: 'read_workspace', workId: id, ...(section ? { input: JSON.stringify({ section }) } : {}) };
-  return { action: 'read_workspace', input: JSON.stringify({ view, ...(id ? { id } : {}) }) };
+  if (view === 'work') return { action: 'read_workspace', workId: id, ...(section ? { query: { section } } : {}) };
+  return { action: 'read_workspace', query: { view, ...(id ? { id } : {}) } };
 }
 function reviewTemplate(task, attempt) {
-  return { action: 'review', taskId: task.id, attemptId: attempt.id, verdict: '', reason: '', summary: '',
-    evidence: task.acceptance.map(({ id }) => ({ criterion: id, detail: '', reference: '' })) };
+  return { action: 'review', taskId: task.id, attemptId: attempt.id, verdict: '', summary: '' };
 }
 function workSources(controller, workId) {
   return controller.attempts.filter(attempt => attempt.endedAt && attempt.result && fusionAttemptWorkIds(controller, attempt).includes(workId))
@@ -205,14 +205,14 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
       create_work: '只为新的独立需求创建工作项；远端工作项仅可选 peerWorkspaces 列出的已授权 RA Peer host，并须填目标电脑实际绝对目录 project.root；远端 OpenCode 成本未知时不得设置数字预算。远端工作项必须读取 create_work 或 read_workspace(workId) 的 remoteExecution，使用其目标默认模型与空 effort；本机 list_models 不适用于远端。同一需求的分工、方案确认和补做沿用原workId。',
       plan: '登记范围和判据，派工用 dispatch。scope 填非空项目相对路径列表。文字说明写 summary。新增需求先登记，更新方案时保留仍有效的判据 ID。主控自行执行无需创建 Task。若需用户确认，等明确批准。',
       taskId: 'Task是工作记录，Worker是负责人；同一Worker可负责多个Task，各自输入、执行和评审独立，不因复用覆盖。id在工作台内唯一；主控自做不创建Task。',
-      dispatch: '每个 tasks[].scope 必须选方案内实际需要的非空相对路径，派工意图写 goal 或 execution.input。以 plan.dispatchScope.allowed 为上界。在每项 tasks[].worker 填 workerId（已有 ID 或 null）、label（32 字符内）、reason。用 agents 索引和所需的 read 比较候选。新建且有同软件同项目候选时填 compared:[{workerId,reason}]。执行按依赖、授权和实际容量自动领取，以 read_task 核对原 attemptId 和新建 Worker 的原生审批。补做用 continue_task。',
+      dispatch: '一次提交多个独立任务。每项填 goal、scope、acceptance。access 默认 read，dependsOn 默认空。可指定 workerId 或 execution，否则沿用项目原生能力，优先匹配空闲 Worker。',
       ...(providers.get(app)?.legacyDispatch && { legacyDispatch: providers.get(app).legacyDispatch }),
       wait: '先读取工作台全范围，处理可审核结果、待交付项和可补位任务。剩余工作只等待原生事件或用户决定时调用 wait。需要权限或其他前置时记录准确条件，独立项继续。',
-      continue_task: '续接原 Task 和 Worker，新增执行记录。input 仅写本次变化，title 可在续接时更新 Worker 的职责短名。主控自行补做直接执行。',
+      continue_task: '提供 taskId 与 prompt，续接原 Task、Worker 与原生上下文，新增执行记录。',
       workers: 'agents列职责、占用与最近已验收memory短预览；全文沿read读取。指定Worker详情给近期任务、结果与用量，原生历史不默认读取。新建／复用依据保存实际读取回执；旧资料没变化无需重复读。用量保留原时间，未知不据任务数推算上下文。主题相似不等于原Task。',
       list_models: 'app=all 读取已打开软件的原生候选，默认最多 8 个。按 read 分页或读能力、评测及 API 参考价。needs 可写 vision/tools/reasoning/minContext。effort 取所选模型的候选值，无候选时传空字符串。cost.reason 简述任务适配和总开销，sources 引用所选软件的 snapshotId；未知费用保留未知。',
-      review: '成功结果复制read_task.review模板，criterion保持任务标准ID，填写verdict、reason、summary及证据；来源为顶层attemptId。失败明确continue_task／cancel_task或ask_user。通知送达和主轮次结束均不等于处置；部分处理后RA接续剩余结果，无进展则明确阻塞，不空转。',
-      finish: '复制工作详情finish模板，criterion沿用方案标准ID。已结束的执行引用sources中的attemptId与证据位置；本轮主控成果只填management.evidenceReference，省略attemptId。',
+      review: '核对真实输出后提交 taskId、verdict 和 summary，说明核对结果。attemptId 可指定历史待审轮次。失败时决定 continue_task、cancel_task 或 ask_user。',
+      finish: '用 workId 和 summary 登记实际交付。可附 evidence。系统核对用户问题、必需子任务验收和原生终态。',
       ask_user: '登记完整问题和选项，主对话使用同一问题。结果相关问题给taskId／attemptId，回答前暂停该结果处置；普通回复不另写提问。' },
     works: controller.works.filter(work => !selectedWork || work.id === selectedWork.id).map(work => {
       const current = selectedWork || !['completed', 'stopped'].includes(work.status);
@@ -316,7 +316,30 @@ function within(root, file, project) {
   const relative = paths.relative(paths.resolve(base, identity(root)), paths.resolve(base, identity(file)));
   return relative !== '..' && !relative.startsWith('..' + paths.sep) && !paths.isAbsolute(relative);
 }
-export function authorizeFusionTask(work, task) {
+export function assertScopedFusionProject(project, scope = []) {
+  const root = localFilePath(project.root);
+  if (project.host || fusionProject(fs.realpathSync(root)).id !== project.id)
+    throw Error('workspace_authorization_changed');
+  for (const entry of scope) {
+    let file = path.resolve(root, localFilePath(entry));
+    // A future output can be absent. Its nearest existing parent must be in this project.
+    for (;;) {
+      try {
+        if (!insidePath(root, fs.realpathSync(file))) throw Error('workspace_escape');
+        break;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        try { if (fs.lstatSync(file).isSymbolicLink()) throw Error('workspace_escape'); }
+        catch (statError) { if (statError.code !== 'ENOENT') throw statError; }
+        const parent = path.dirname(file);
+        if (parent === file) throw Error('workspace_authorization_changed');
+        file = parent;
+      }
+    }
+  }
+}
+
+export function authorizeFusionTask(work, task, scoped = false) {
   const plan = currentPlan(work);
   if (!plan?.confirmed) throw new Error('方案尚未确认，不能派工');
   for (const file of task.scope) if (!plan.scope.some(root => within(root, file, work.project)))
@@ -324,6 +347,7 @@ export function authorizeFusionTask(work, task) {
       'task.scope', { type: '非空项目相对路径列表', allowed: plan.scope, instructions: '执行限制写 goal 或 execution.input' },
       workspaceRead('work', work.id));
   if (['stopping', 'stopped'].includes(work.status)) throw new Error('该工作项已停止派工');
+  if (scoped) assertScopedFusionProject(work.project, task.scope);
 }
 function evidenceFor(controller, criteria, evidence, workId, closingTurn = '', read = workspaceRead('work', workId)) {
   if (!Array.isArray(evidence)) throw new FusionControlError('需要逐项验收证据', 'evidence', EVIDENCE_FIELDS, read);
@@ -356,9 +380,10 @@ function taskSpec(controller, work, spec) {
   text(id, 'task.id');
   if (controller.tasks.some(row => row.id === id)) throw new Error('任务 ID 已存在');
   text(spec.goal, 'task.goal'); scopeList(spec.scope, 'task.scope', workspaceRead('work', work.id)); array(spec.acceptance, 'task.acceptance');
-  if (!['read', 'write'].includes(spec.access)) throw new Error('任务需要声明 read 或 write');
-  if (!Array.isArray(spec.dependsOn)) throw new Error('任务需要声明 dependsOn');
-  return { id, workId: work.id, goal: spec.goal, access: spec.access, scope: spec.scope, dependsOn: spec.dependsOn,
+  const { access = 'read', dependsOn = [] } = spec;
+  if (!['read', 'write'].includes(access)) throw new Error('任务权限使用 read 或 write');
+  if (!Array.isArray(dependsOn)) throw new Error('dependsOn 需要任务 ID 列表');
+  return { id, workId: work.id, goal: spec.goal, access, scope: spec.scope, dependsOn,
     acceptance: spec.acceptance.map((value, index) => ({ id: `${id}:${index + 1}`, text: value })),
     required: spec.required !== false, priority: Number.isInteger(spec.priority) ? spec.priority : 0,
     status: 'planned', workerId: '', assignmentIds: [], attemptIds: [], reviews: [], inputs: [], executor: 'child' };
@@ -384,8 +409,23 @@ function workerResource(controller, worker) {
   const project = binding?.project || controller.works.find(row => row.id === controller.tasks.find(row => row.id === assignment?.taskId)?.workId)?.project;
   return { assignment, project };
 }
+function taskExecution(run, override = {}, prompt, prior = run.main) {
+  const app = override.app ?? prior.app;
+  const snapshot = run.capabilities.find(row => row.app === app);
+  const model = override.model ?? (app === prior.app ? prior.model : undefined)
+    ?? snapshot?.models.find(row => row.isDefault)?.model ?? snapshot?.models[0]?.model;
+  const candidate = snapshot?.models.find(row => row.model === model);
+  const first = candidate?.efforts[0];
+  const effort = override.effort ?? (app === prior.app && model === prior.model ? prior.effort : undefined)
+    ?? candidate?.defaultEffort ?? first?.id ?? first ?? '';
+  return { app, model, effort, input: prompt ?? override.input ?? '' };
+}
+function taskCost(run, execution) {
+  return { reason: '原生模型目录，金额未确认。', sources: run.capabilities.filter(row =>
+    row.app === execution.app && row.available).slice(0, 1).map(row => row.id) };
+}
 function assign(controller, work, task, execution, cost, selection, providers) {
-  authorizeFusionTask(work, task);
+  authorizeFusionTask(work, task, controller.projectScoped === true);
   if (typeof execution?.input !== 'string') throw new Error('execution.input 需要字符串；没有补充时填空字符串');
   if (remotePeerProject(work.project)) {
     verifyRemotePeerProject(work.project);
@@ -441,9 +481,9 @@ function readFusionTask(controller, action) {
   const attempts = controller.attempts.filter(row => row.taskId === task.id);
   const selected = action.attemptId ? attempts.find(row => row.id === action.attemptId) : attempts.at(-1);
   if (action.attemptId && !selected) throw new Error('执行记录不属于这个任务');
-  const read = section => ({ action: 'read_task', taskId: task.id, input: JSON.stringify({ section }) });
-  if (action.input !== undefined) {
-    const query = JSON.parse(action.input);
+  const read = section => ({ action: 'read_task', taskId: task.id, query: { section } });
+  if (action.query !== undefined || action.input !== undefined) {
+    const query = action.query ?? JSON.parse(action.input);
     if (!query || typeof query !== 'object' || Array.isArray(query)) throw new Error('read_task input 需要读取条件的 JSON 对象');
     const sections = { inputs: task.inputs, reviews: task.reviews,
       assignments: controller.assignments.filter(row => row.taskId === task.id), history: attempts };
@@ -479,7 +519,7 @@ export function applyFusionControl(controller, action, native, { catalog, provid
   if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query, providers);
   if (action.action === 'read_task') return readFusionTask(controller, action);
   if (action.action === 'list_projects') return workspaces().map(row => fusionProject(row.root, row.host || '')).filter(Boolean);
-  if (action.action === 'list_models') return fusionModelView(controller, action.app, modelQuery(action.input), catalog);
+  if (action.action === 'list_models') return fusionModelView(controller, action.app, query, catalog);
   if (action.action === 'wait' && fusionPendingReviews(controller).some(row => !row.waitingFor)) throw new Error('仍有待验收的子执行，请沿 pendingReviews.read 读取并逐项 review；失败需明确补做、取消或提问，已读不等于已验收');
   return commitFusion(controller, next => {
     if (next.stopRequested && !['wait', 'review'].includes(action.action)) throw new Error('工作台已停止派工，请由用户明确继续');
@@ -487,6 +527,7 @@ export function applyFusionControl(controller, action, native, { catalog, provid
     if (action.action === 'create_work') {
       text(action.title, 'title'); text(action.goal, 'goal');
       const project = action.project ? fusionProject(action.project.root, action.project.host || '') : next.project;
+      if (next.projectScoped && project?.id !== next.project.id) throw new Error('工作台的协作授权限于当前项目');
       if (!project || !project.host && !fs.statSync(project.root).isDirectory()) throw new Error('请选择真实项目目录');
       if (project.host.startsWith('ra-peer:')) verifyRemotePeerProject(project);
       const work = { id: crypto.randomUUID(), title: action.title, goal: action.goal, project, created: Date.now(),
@@ -518,13 +559,43 @@ export function applyFusionControl(controller, action, native, { catalog, provid
       if (!Array.isArray(action.tasks) || !action.tasks.length) throw new Error('派工需要 tasks');
       const specs = structuredClone(action.tasks);
       const tasks = specs.map(spec => taskSpec(next, work, spec));
+      if (next.projectScoped && !currentPlan(work)) {
+        const plan = { id: crypto.randomUUID(), summary: work.goal, scope: [...new Set(tasks.flatMap(task => task.scope))],
+          criteria: [{ id: 'delivery', text: work.goal }], requiresConfirmation: false, confirmed: true, created: Date.now() };
+        work.plans.push(plan);
+        work.planId = plan.id;
+      }
+      const busy = new Set(next.tasks.filter(task => task.attemptIds.some(id => next.attempts.some(attempt =>
+        attempt.id === id && !attempt.endedAt && (NATIVE_UNSETTLED.includes(attempt.status) || attempt.status === 'queued'))))
+        .map(task => task.workerId));
+      const selectedWorkers = new Set();
       if (new Set(tasks.map(row => row.id)).size !== tasks.length) throw new Error('本批任务 ID 重复');
       const legacyWorkers = action.input === undefined ? null : JSON.parse(action.input);
       const workers = specs.map(spec => spec.worker ?? legacyWorkers?.[spec.id]);
       const resources = next.agents.map(worker => ({ id: worker.id, ...workerResource(next, worker) }));
       for (const [index, task] of tasks.entries()) {
+        const spec = specs[index];
         const selected = workers[index];
-        if (!selected || !(selected.workerId === null || typeof selected.workerId === 'string' && selected.workerId.trim()))
+        const picked = spec.workerId;
+        const prior = next.assignments.findLast(row => row.agentId === picked);
+        spec.execution = taskExecution(next, spec.execution, spec.prompt, prior);
+        spec.cost ??= taskCost(next, spec.execution);
+        if (!selected) {
+          const execution = spec.execution;
+          const reusable = next.agents.find(agent => {
+            if (busy.has(agent.id) || selectedWorkers.has(agent.id)) return false;
+            const { assignment, project } = workerResource(next, agent);
+            return project?.id === work.project.id && assignment?.app === execution.app
+              && assignment.model === execution.model && assignment.effort === execution.effort;
+          });
+          const workerId = picked ?? reusable?.id ?? null;
+          if (workerId) selectedWorkers.add(workerId);
+          const label = next.agents.find(agent => agent.id === workerId)?.label
+            ?? Array.from(task.goal.trim().split(/\r?\n/)[0]).slice(0, 32).join('');
+          workers[index] = { workerId, label: workerLabel(label), serial: true };
+          continue;
+        }
+        if (!(selected.workerId === null || typeof selected.workerId === 'string' && selected.workerId.trim()))
           throw new Error(`${task.id} 需要明确 workerId：已有 Worker 的 id，或 null 表示新建`);
         if (selected.workerId !== null && !next.agents.some(row => row.id === selected.workerId)) throw new Error('选择的 Worker 不存在');
         text(selected.reason, `${task.id} 的 Worker 选择理由`);
@@ -555,20 +626,25 @@ export function applyFusionControl(controller, action, native, { catalog, provid
       if (next.attempts.some(row => row.taskId === task.id && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'))) throw new Error('原生执行未结束或结果未知，不能重新提交');
       const unreviewed = next.attempts.find(row => row.taskId === task.id && row.status === 'awaiting_review');
       if (unreviewed) throw new Error(`原任务执行 ${unreviewed.id} 尚未验收，请先按该 attemptId 读取并 review`);
-      text(action.input, 'input');
+      const prompt = text(action.prompt ?? action.input, 'prompt');
       if (task.executor === 'main') throw new Error('主控直接在原生会话补做，不续派历史主控Task');
       if (action.title !== undefined) next.agents.find(row => row.id === task.workerId).label = workerLabel(action.title);
-      result = assign(next, work, task, { ...action.execution, input: action.input }, action.cost, undefined, providers);
+      const prior = next.assignments.findLast(row => row.taskId === task.id);
+      const execution = taskExecution(next, action.execution, prompt, prior);
+      result = assign(next, work, task, execution, action.cost ?? taskCost(next, execution), undefined, providers);
     } else if (action.action === 'review') {
-      const task = findTask(next, action.taskId), attempt = next.attempts.find(row => row.id === action.attemptId && row.taskId === task.id);
+      const task = findTask(next, action.taskId);
+      const attemptId = action.attemptId ?? task.attemptIds.at(-1);
+      const attempt = next.attempts.find(row => row.id === attemptId && row.taskId === task.id);
       if (!attempt?.endedAt || attempt.status !== 'awaiting_review') throw new Error('该原生执行尚无可验收结果');
       if (!['accept', 'rework'].includes(action.verdict)) throw new Error('verdict 需要 accept 或 rework');
-      text(action.reason, '评审原因');
-      text(action.summary, '简短工作记忆 summary');
-      const evidence = action.evidence?.map(({ criterion, detail, reference }) => ({ criterion, detail, reference, attemptId: attempt.id })) || [];
+      const summary = text(action.summary ?? action.reason, '说明实际核对了什么、结果及待补事项');
+      const evidence = action.evidence?.map(({ criterion, detail, reference }) => ({ criterion, detail, reference, attemptId: attempt.id }))
+        ?? task.acceptance.map(({ id }) => ({ criterion: id, detail: summary,
+          reference: 'attempt:' + attempt.id, attemptId: attempt.id }));
       if (action.verdict === 'accept') evidenceFor(next, task.acceptance, evidence, task.workId, '', { action: 'read_task', taskId: task.id, attemptId: attempt.id });
-      const review = { id: crypto.randomUUID(), attemptId: attempt.id, verdict: action.verdict, summary: action.summary,
-        reason: action.reason, evidence, at: Date.now() };
+      const review = { id: crypto.randomUUID(), attemptId: attempt.id, verdict: action.verdict, summary,
+        reason: action.reason ?? summary, evidence, at: Date.now() };
       task.reviews.push(review); attempt.status = action.verdict === 'accept' ? 'accepted' : 'needs_work'; attempt.reviewedAt = Date.now();
       if (task.attemptIds.at(-1) === attempt.id && task.status !== 'cancelled' && !task.stopRequested) task.status = attempt.status;
       result = { taskId: task.id, status: attempt.status, taskStatus: task.status, work: { read: workspaceRead('work', task.workId) } };
@@ -583,24 +659,23 @@ export function applyFusionControl(controller, action, native, { catalog, provid
       next.questions.push(question); work.status = 'awaiting_user'; result = { questionId: question.id, status: 'awaiting_user' };
     } else if (action.action === 'cancel_task') {
       const task = findTask(next, action.taskId); cancelTask(next, task, action.reason); result = { taskId: task.id, status: task.status };
-    } else if (action.action === 'set_priority') {
-      const task = findTask(next, action.taskId);
-      if (!Number.isInteger(action.priority)) throw new Error('priority 需要整数');
-      task.priority = action.priority; result = { taskId: task.id, priority: task.priority };
     } else if (action.action === 'finish') {
       const work = findWork(next, action.workId), plan = currentPlan(work);
       const issue = fusionDeliveryIssue(next, work, native.turnId);
       if (issue) throw new Error(issue);
-      if (next.events.some(event => !event.deliveredTo && (!event.data.workId || event.data.workId === work.id)
+      if (!next.projectScoped && next.events.some(event => !event.deliveredTo && (!event.data.workId || event.data.workId === work.id)
           && !unconfirmedControlDiagnostic(next, event)))
         throw new Error('仍有该工作项需要读取的新事件，请先 read_workspace');
-      evidenceFor(next, plan.criteria, action.evidence, work.id, native.turnId); text(action.summary, 'summary');
-      work.candidate = { summary: action.summary, evidence: action.evidence, planId: plan.id, nativeTurnId: native.turnId,
+      const summary = text(action.summary, 'summary');
+      const evidence = action.evidence ?? plan.criteria.map(({ id }) => ({ criterion: id, detail: summary,
+        reference: 'main-turn:' + native.turnId }));
+      evidenceFor(next, plan.criteria, evidence, work.id, native.turnId);
+      work.candidate = { summary, evidence, planId: plan.id, nativeTurnId: native.turnId,
         eventIds: next.events.map(event => event.id), created: Date.now() };
       work.status = 'closing'; result = { workId: work.id, status: 'closing', message: '交付候选已登记；等待本轮原生结束与新事件核对' };
     } else if (action.action === 'wait') result = { status: 'waiting', reason: action.reason || '通过原生工具回执等待事件' };
     const task = action.taskId && next.tasks.find(row => row.id === action.taskId);
-    if (task && ['cancel_task', 'set_priority', 'review'].includes(action.action)) task.updated = Date.now();
+    if (task && ['cancel_task', 'review'].includes(action.action)) task.updated = Date.now();
     next.commands.push({ id: crypto.randomUUID(), key, action: action.action, decisionId: native.decisionId,
       native: { threadId: native.threadId, turnId: native.turnId, requestId: native.requestId, callId: native.callId }, result, appliedAt: Date.now() });
     return result;
@@ -610,8 +685,11 @@ export function applyFusionControl(controller, action, native, { catalog, provid
 export function fusionControllerPrompt(controller) {
   return `你是 Fusion 主 Agent，负责整合、验收和交付。简单或紧耦合的工作直接执行。当前档位 ${controller.tier}。\n`
     + RA_WORK_GUIDANCE + '\n'
-    + '需要子 Agent 时，先 plan 确认方案，再显式调用 dispatch，RA 才会启动子任务。plan.scope 与 tasks[].scope 都填非空项目相对路径列表，任务范围沿用 plan 返回的 dispatchScope，执行限制写 summary、goal 或 execution.input。' + '\n'
-    + '需要独立执行或复核时用 ra_fusion。用 read_workspace 默认视图核对全范围，沿 pendingReviews.read 查看完整待审队列。dispatch 视图提供工作及 Worker 索引，protocol 提供动作细节。本机用 list_models 选择原生候选，远端按工作详情的 remoteExecution，未就绪只阻塞该项。按 read_task 模板 review，按工作详情模板 finish。';
+    + (controller.projectScoped
+      ? '用户目标带 workId 时直接沿用。需要分工时一次 dispatch 多个独立任务；每项填 goal、scope、acceptance，其余按需要填。默认只读，写入须由用户目标授权。没有新工作时核对结果，交付用 finish。'
+      : '需要子 Agent 时先核对已确认方案，再以实际 workId 调用 dispatch。任务 scope 为非空的项目相对路径列表。')
+    + '\n只读查询用 read_workspace、read_task、list_models。每项成功结果由你独立核对后提交 review（taskId、verdict、summary），失败应说明原因并决定补做或向用户提问。'
+    + '\ncontinue_task 传 taskId 与 prompt，在原 Worker 上追加。无需同步等待时可结束当前轮次，结果返回后接续。满足用户目标后调用 finish（workId、summary），系统核对原生轮次再登记交付。';
 }
 
 const WORKER_RULES = `你是 Fusion 子 Agent。遵循项目 AGENTS.md 及下列已确认范围，范围内不重复请示；read 只读，write 仅写 scope。范围外、依赖缺失或并行冲突向主控报告，保留原生权限审批。\n`

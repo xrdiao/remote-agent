@@ -41,6 +41,10 @@ export function registerDispatchWaiters(source, read) {
   };
 }
 
+export function compareDispatchWaiters(left, right) {
+  return left.order - right.order || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+}
+
 export function dispatchWaiterHeads(app) {
   const rows = [];
   let complete = true;
@@ -48,8 +52,7 @@ export function dispatchWaiterHeads(app) {
     let candidate;
     try {
       for (const row of read(app)) {
-        if (!candidate || row.order < candidate.order
-            || row.order === candidate.order && row.id < candidate.id) candidate = row;
+        if (!candidate || compareDispatchWaiters(row, candidate) < 0) candidate = row;
       }
       waiterErrors.get(source)?.delete(app);
     } catch (error) {
@@ -67,7 +70,7 @@ export function dispatchWaiterHeads(app) {
 }
 
 export function nextDispatchWaiter(app) {
-  return dispatchWaiterHeads(app).rows.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+  return dispatchWaiterHeads(app).rows.sort(compareDispatchWaiters)[0];
 }
 
 function holderState(row, now = Date.now()) {

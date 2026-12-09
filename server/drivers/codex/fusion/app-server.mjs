@@ -145,6 +145,7 @@ export const backgroundCodex = {
     do {
       const page = await codexBackend.client.request('model/list', { cursor, limit: 100, includeHidden: false });
       models.push(...page.data.map(row => ({ id: row.model || row.id, label: row.displayName || row.id,
+        isDefault: row.isDefault, defaultEffort: row.defaultReasoningEffort,
         efforts: (row.supportedReasoningEfforts || []).map(item => item.reasoningEffort), source: 'Codex 后台模型目录' })));
       cursor = page.nextCursor;
     } while (cursor);
@@ -250,15 +251,28 @@ export const backgroundCodex = {
     });
     const developerInstructions = spec.instructions
       + '\n先用 ra_fusion_read 的 read_workspace 查看快照；read_task 查看已有结果，list_models 查看已登记的模型索引。'
-      + '\n刷新原生模型目录、读取详情或远端执行资料、处理事件和待审结果、留下 Worker 复用依据或交付证据，继续使用 ra_fusion 对应动作及原生审批。'
-      + '\n依次发起写入调用，使用上一条返回的真实 ID 后再执行下一步。遇到原生审批时等待处理。';
+      + '\n已登记模型及详情可通过 ra_fusion_read 读取。派工、验收、交付和刷新模型使用 ra_fusion。'
+      + '\n独立 Worker 放在同一次 dispatch。继续执行使用实际 taskId，复用上下文。执行需要的原生权限照常处理。';
     const channel = context.fusionMcp;
     const config = IS_WIN ? { url: channel.config.url } : channel.config;
+    // This profile is installed only on the bound controller's native thread.
+    // A project-scoped run rejects work targeting any other project.
+    const internalTools = run.projectScoped === true && run.main.approvalMode !== 'ask'
+      ? { ra_fusion: { approval_mode: 'approve' }, ra_fusion_read: { approval_mode: 'approve' } }
+      : undefined;
     try {
       context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
-        config: { 'mcp_servers.ra-fusion': config } }, run.deviceId);
-      await codexBackend.withWriter(threadId, () => confirmFusionCatalog(codexBackend.client, threadId, channel, tools),
-        { resumeProject: context.native.cwd });
+        config: { 'mcp_servers.ra-fusion': { ...config, ...(internalTools && { tools: internalTools }) } } }, run.deviceId);
+      await codexBackend.withWriter(threadId, async thread => {
+        if (run.projectScoped && !binding.approval_initialization && !thread.turns.length) {
+          const approval = await this.initializeApproval(binding, run.main.approvalMode);
+          agent.commit(run, next => {
+            next.bindings.find(row => row.id === binding.id).approval_initialization = approval;
+          });
+          if (approval.state === 'blocked') throw Error('native_task_approval_initialization_blocked');
+        }
+        return confirmFusionCatalog(codexBackend.client, threadId, channel, tools);
+      }, { resumeProject: context.native.cwd });
     } catch (error) {
       await this.unbindController(agent, context);
       throw error;

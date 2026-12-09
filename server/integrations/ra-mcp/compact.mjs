@@ -158,6 +158,10 @@ const quickCalls = [
     { app: 'codex', project_path: '<project path>', prompt: '<goal and acceptance>', client_request_id: '<new stable request ID>' }],
   ['Read current ledger states and the same app’s scheduler slots', 'list_tasks',
     { app: 'codex', project_path: '<project path>' }],
+  ['Discover Fusion workbenches and available controllers', 'fusion_status'],
+  ['Submit a goal for Fusion to coordinate and verify', 'fusion_submit', {
+    project_path: '<authorized project>', prompt: '<goal and completion conditions>', client_request_id: '<stable request ID>',
+  }],
   ['Recover an existing event subscription', 'list_event_subscriptions'],
   ['Pull without acknowledging. Omit cursor to replay unhandled events', 'pull_events', { id: '<subscription id>' }],
   ['Subscribe by project or task. For ACK and unsubscribe see the action guide', 'update_event_subscription',
@@ -184,6 +188,14 @@ const quickExamples = {
     { goal: 'Subscribe to project task events', params: { action: 'subscribe', project_path: '<project path>' } },
     { goal: 'Confirm handling after verifying the result', params: { action: 'ack', id: '<subscription id>', event_id: '<event_id>',
       verification: { ack_ref: '<from pull_events>', evidence: '<what you checked or recorded>' } } },
+  ],
+  fusion_status: [
+    { goal: 'Wait for a delivery or pending decision', params: { run_id: '<run ID>', work_id: '<work ID>', wait_ms: 20000 } },
+  ],
+  fusion_submit: [
+    { goal: 'Submit a new goal', params: { project_path: '<authorized project>', prompt: '<goal>', client_request_id: '<stable request ID>' } },
+    { goal: 'Iterate on the same work and main session', params: { run_id: '<run ID>', work_id: '<work ID>',
+      prompt: '<revision>', client_request_id: '<new stable request ID>' } },
   ],
   manage_session: [
     { goal: 'Rename a Codex backend session if advertised by read_session(view=actions)',
@@ -807,6 +819,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, publicCall: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
       controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground, pairedAuthority };
+    if (action === 'fusion_submit' && taskPort?.fusionAuthority)
+      options.fusionAuthority = () => taskPort.fusionAuthority(access, options);
     if (taskPort?.dispatchSlots && ['get_host_resources', 'list_cluster_overview', 'list_app_capabilities'].includes(action))
       options.dispatchSlots = app => taskPort.dispatchSlots(access, app, options);
     if (!rust && action === 'operation_status' && clientRequestId !== undefined) {

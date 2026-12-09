@@ -1,4 +1,4 @@
-import { dispatchQueueChanged } from '../core/driver.mjs';
+import { compareDispatchWaiters, dispatchQueueChanged } from '../core/driver.mjs';
 
 export class FusionScheduler {
   constructor() {
@@ -11,27 +11,25 @@ export class FusionScheduler {
       queueMicrotask(() => this.drain());
     });
   }
-  dispatchWaiters(app) {
-    const ordered = this.queue.filter(job => job.dispatch?.app === app)
-      .sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.dispatch.order - b.dispatch.order);
-    const projects = new Map();
-    for (const job of ordered) {
-      const row = job.dispatch;
-      if (!projects.has(row.project) && job.ready()) projects.set(row.project, row);
+  canStart(job) {
+    return (job.lane !== 'main' || !this.mainSlots.has(job.runId)) && job.ready();
+  }
+  *dispatchWaiters(app) {
+    for (const job of this.queue) {
+      if (job.dispatch?.app === app && this.canStart(job)) yield job.dispatch;
     }
-    return projects.values();
   }
   remove(job) {
     this.queue.splice(this.queue.indexOf(job), 1);
     if (job.dispatch) dispatchQueueChanged(job.dispatch.app);
   }
   drain(app) {
-    const ordered = this.queue.filter(job => !app || job.dispatch?.app === app)
-      .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    const ordered = this.queue.filter(job => !app || (job.app || job.dispatch?.app) === app)
+      .sort((a, b) => a.dispatch && b.dispatch ? compareDispatchWaiters(a.dispatch, b.dispatch)
+        : Number(!!a.dispatch) - Number(!!b.dispatch) || (b.priority || 0) - (a.priority || 0));
     for (const job of ordered) {
       const main = job.lane === 'main';
-      if (main && this.mainSlots.has(job.runId)) continue;
-      try { if (!job.ready() || job.claim && !job.claim()) continue; }
+      try { if (!this.canStart(job) || job.claim && !job.claim()) continue; }
       catch (error) {
         this.remove(job);
         job.reject(error);

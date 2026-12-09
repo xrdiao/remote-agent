@@ -41,6 +41,9 @@ const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 let taskPort;
 const hubAuthority = createRustHubAuthority();
 const rustAuth = remoteMcpUrl ? createMcpAuthorization(remoteMcpUrl) : null;
+const authorizeDispatch = authority => authority.authorization_ref === 'mcp-oauth'
+  ? rustAuth?.canDispatch({ device: authority.device_id, client: authority.principal_id }) === true
+  : hubAuthority.permits(authority);
 const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
 const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   .then(({ createPairedHubAdapter }) => pairedHubInstance = createPairedHubAdapter({
@@ -149,9 +152,7 @@ core = await openRustExecutionCore(DATA_DIR, {
   agents: AGENT_REGISTRY,
   binary: process.env.RA_RUST_CORE_BIN || CONFIG.rust_core_binary,
   capacity: CONFIG.dispatchConcurrency ?? 3, enabledDrivers: process.env.RA_DRIVERS ?? CONFIG.enabled_drivers,
-  authorizeDispatch: authority => authority.authorization_ref === 'mcp-oauth'
-      ? rustAuth?.canDispatch({ device: authority.device_id, client: authority.principal_id }) === true
-      : hubAuthority.permits(authority),
+  authorizeDispatch,
 });
 taskPort = createRustMcpTaskPort(core, computerId, hubAuthority);
 server.listen(PORT, HOST, async () => {
@@ -174,7 +175,7 @@ server.listen(PORT, HOST, async () => {
   });
   attachFusionPresenter();
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
-  fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady });
+  fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady, authorizeDispatch });
   for (const lifecycle of AGENT_LIFECYCLES) stopDriverLifecycles.push(lifecycle.start?.());
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
     getPairedHub().catch(() => console.error('[hub-adapter] startup rejected'));

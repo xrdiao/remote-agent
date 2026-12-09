@@ -2,18 +2,20 @@
 
 ## 开发候选
 
-`refactor/slim-architecture` 合入公开 MCP 契约，保留第一档历史链路退役和 Rust 空 SQLite 初始化。候选仅在隔离环境运行。
+`refactor/slim-architecture` 在 lihe 完成 Fusion Agent 协作和 RA MCP 接入。候选通过隔离原生验收，主要证据为 `_shots/fusion-agent-20261209/`，接口、同题量化对比和验证边界见 [Fusion for Agents](docs/integrations/fusion-agent.md)。候选尚未切入正式服务。 候选产品指纹为 `8c8ae865dae7542344125363d826a068d4af4daa4f6103d9b839b8ee11511b31`。
 
 ## 三台 Linux 正式运行
 
 | 主机 | 产品提交 | Node / Rust PID | 运行状态 |
 | --- | --- | --- | --- |
-| lihe | `6c91396f` | 2422906 / 2422926 | PWA v605，`NRestarts=0`，WAL/FULL/1000 ms |
+| lihe | `ba0b5e04` | 123988 / 124007 | PWA v605，`NRestarts=0`，本轮核对 |
 | NUC | `6c91396f` | 2030062 / 2030085 | PWA v605，`NRestarts=0`，WAL/FULL/1000 ms，四项保护摘要 4/4 |
 | sysu | `6c91396f` | 57429 / 57452 | PWA v605，`NRestarts=0`，WAL/FULL/1000 ms |
 | Windows DXR | `35d742e4` | 沿用上次回执 | 仅留存本轮离线 x64 构建 |
 
-冻结产品为 `6c91396f3b89196ecc19efaee866f652c3e550a3`，产品指纹为 `2298ef918cc8fe80a36751902998899140e48227e7acf68e9544da0708a4b49f`。三台 Linux 使用各自主目录下的 `~/.local/share/remote-agent/bin/ra-core-6c91396f`，二进制 SHA-256 为 `7d8a830494e28a9aadeba3926f91e37690d16a490bd71678b8008584f4ed6fcb`。
+lihe 当前正式源码位于 `/home/lihe/atest/ra-agent-workspace/mcp-ux-ba0b5e04/source`，正式版本指纹为 `48d4944d65c2aab8e20bc067f4d73690cf0093ba6888396503edd5c636a5a19d`。
+
+上一轮三机冻结产品为 `6c91396f3b89196ecc19efaee866f652c3e550a3`，产品指纹为 `2298ef918cc8fe80a36751902998899140e48227e7acf68e9544da0708a4b49f`。三台 Linux 使用各自主目录下的 `~/.local/share/remote-agent/bin/ra-core-6c91396f`，二进制 SHA-256 为 `7d8a830494e28a9aadeba3926f91e37690d16a490bd71678b8008584f4ed6fcb`。
 
 三机切版记录位于各自的 `~/atest/ra-agent-workspace/mcp-contract-6c91396f/`。以 `confirmed-hello.json`、`confirmed-ledger.json`、`service-after.txt` 和 `switch.rc` 为准。核验逐行覆盖既有任务、操作回执和请求键。lihe 在任务 `181de1df-b6ba-4c33-9e0e-2a9de58d7912` 确认为 CANCELLED 并释放席位后切版。既有任务行数分别为 lihe 608、NUC 135、sysu 2。已有模拟验收任务 `739d86f2-1242-4b55-bf15-611c5530ac5a` 的原生回复与空闲状态已从原线程重新读回，账本中的 ACKNOWLEDGED 行按原载荷保留。
 

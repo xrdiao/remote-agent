@@ -21,6 +21,8 @@ const codes = new Set([
   'claude_sdk_unavailable', 'claude_cli_path_invalid', 'claude_cli_unavailable', 'claude_authentication_failed',
   'claude_session_catalog_unavailable', 'claude_original_submission_exists', 'claude_query_start_unconfirmed',
   'claude_pending_callback_not_live', 'claude_session_mutation_unconfirmed', 'native_history_cursor_invalid',
+  'fusion_not_found', 'fusion_work_not_found', 'fusion_target_required', 'fusion_target_conflict',
+  'fusion_stopped', 'fusion_busy', 'fusion_native_unknown', 'fusion_invalid_update', 'fusion_controller_unavailable',
   'unknown_action', 'invalid_action', 'invalid_receipt_reference', 'invalid_client_request_id', 'client_request_id_required', 'invalid_continue_task_id', 'invalid_wait_ms',
   'event_access_denied', 'event_subscription_limit', 'event_store_unavailable', 'event_receipt_unavailable',
   'event_receipt_conflict', 'invalid_event_parameters', 'unconfirmed_outcome', 'task_poll_busy', 'request_cancelled', 'no_reusable_session', 'ambiguous_reusable_session',

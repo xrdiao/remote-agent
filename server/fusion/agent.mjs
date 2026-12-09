@@ -454,7 +454,7 @@ export class FusionAgent {
               }
               const input = { text: prompt, requestId: attemptId, messageId: current().messageId };
               if (task && current().sessionRoute === 'created') {
-                const requested = newTaskApprovalMode();
+                const requested = newTaskApprovalMode(run.main.approvalMode);
                 const record = approval => update((attempt, next) => {
                   attempt.approval_initialization = approval;
                   next.bindings.find(row => row.id === binding.id).approval_initialization = approval;

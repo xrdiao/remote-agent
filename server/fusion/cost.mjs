@@ -16,7 +16,8 @@ const effortValue = item => item.value ?? nativeSettingValue(item);
 
 export function nativeCostSnapshot(app, models, usage, origin = {}, at = Date.now()) {
   const candidates = models.filter(item => item.id).map(item => ({ model: item.id, label: item.label,
-    family: item.family || '', efforts: item.efforts || [], pricing: item.pricing || null, source: item.source || '原生模型菜单',
+    family: item.family || '', efforts: item.efforts || [], ...(item.isDefault && { isDefault: true }),
+    ...(item.defaultEffort && { defaultEffort: item.defaultEffort }), pricing: item.pricing || null, source: item.source || '原生模型菜单',
     amount: 'unknown', basis: item.pricing ? '保留原生报价与单位' : '金额未知；只能作相对成本估计' }));
   return { id: crypto.randomUUID(), app, at, origin, source: '当前桌面原生候选／账号资料',
     basis: '原生单位；账号整体用量不能归因为单个任务账单', models: candidates,
@@ -50,7 +51,7 @@ export function fusionModelView(controller, app, query = {}, catalog = fusionMod
     && (query.snapshotIds ? query.snapshotIds.includes(snapshot.id) : all.findIndex(row => row.app === snapshot.app) === index));
   if (query.snapshotIds && (!Array.isArray(query.snapshotIds) || current.length !== query.snapshotIds.length)) throw new FusionControlError('模型资料 snapshotIds 不属于所选软件', 'input.snapshotIds', '本次所选原生软件的快照ID数组', { action: 'list_models', app });
   const snapshots = current.map(row => row.id), selector = value => ({ action: 'list_models', app,
-    input: JSON.stringify({ ...value, ...(query.needs ? { needs: query.needs } : {}), snapshotIds: snapshots }) });
+    query: { ...value, ...(query.needs ? { needs: query.needs } : {}), snapshotIds: snapshots } });
   if (query.view === 'source') {
     const document = catalog.document(query.source), offset = query.offset ?? 0, length = query.length ?? 6000;
     if (offset > (document.text?.length || 0)) throw new FusionControlError('资料原文分页 offset/length 无效', 'input.offset',
@@ -76,11 +77,11 @@ export function fusionModelView(controller, app, query = {}, catalog = fusionMod
   return { app, snapshotIds: snapshots, available: current.some(row => row.available), total: rows.length, offset, pageLimit: MODEL_PAGE_LIMIT,
     apps: current.map(row => ({ app: row.app, snapshotId: row.id, available: row.available, error: row.error,
       modelCount: row.models.length,
-      read: { action: 'list_models', app: row.app, input: JSON.stringify({ snapshotIds: [row.id] }) } })),
+      read: { action: 'list_models', app: row.app, query: { snapshotIds: [row.id] } } })),
     models: rows.slice(offset, end).map(({ snapshot, model }) => { const knowledge = modelKnowledgeSummary(model.knowledge); return { app: snapshot.app, model: model.model, label: model.label,
       snapshotId: snapshot.id, efforts: model.efforts.map(effortItem).map(effortValue), pricing: model.pricing,
       fit: taskFit(knowledge, query.needs),
-      read: { action: 'list_models', app: snapshot.app, input: JSON.stringify({ view: 'profile', model: model.model, snapshotIds: [snapshot.id] }) } }; }),
+      read: { action: 'list_models', app: snapshot.app, query: { view: 'profile', model: model.model, snapshotIds: [snapshot.id] } } }; }),
     nextOffset: end < rows.length ? end : null, ...(end < rows.length ? { read: selector({ offset: end, limit }) } : {}),
     basis: '原生候选。详细能力、价格参考和历史按 read 查看。' };
 }

@@ -31,7 +31,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
   if (!runtime || typeof runtime.request !== 'function' || typeof computerId !== 'function')
     throw Error('invalid_rust_mcp_task_port');
 
-  function request(access, action, data, options) {
+  function authorityFor(access, action, options) {
     if (options.signal?.aborted || options.authorized?.() === false) throw Error('device_pairing_revoked');
     if (!access.client || options.operationOwner && (!options.pairedAuthority || options.operationOwner !== access.client))
       throw Error('operation_not_found');
@@ -42,6 +42,11 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
     const authority = { action, computer_id: computerId(), authorization_ref,
       principal_id: access.client, device_id: access.device.id,
       ...(workspaceScope && { workspace_scope: workspaceScope }) };
+    return authority;
+  }
+
+  function request(access, action, data, options) {
+    const authority = authorityFor(access, action, options);
     if (options.pairedAuthority && ['submit_task', 'retry_task', 'cancel_task', 'approve_task'].includes(action)
         && hubAuthority?.remember(authority, options.authorizeBackground || options.authorized) !== true)
       throw Error('durable_dispatch_not_authorized');
@@ -75,6 +80,13 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
   }
 
   return {
+    fusionAuthority(access, options) {
+      const authority = authorityFor(access, 'fusion_submit', options);
+      const check = options.authorizeBackground || options.authorized;
+      const granted = options.pairedAuthority ? hubAuthority?.remember(authority, check) : options.authorizeBackground?.();
+      if (granted !== true) throw Error('durable_dispatch_not_authorized');
+      return authority;
+    },
     handles(action) { return actions.has(action); },
     async dispatchSlots(access, app, options) {
       const { capacity } = await request(access, 'capacity_snapshot', { app, host_view: true }, options);

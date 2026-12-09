@@ -1,5 +1,5 @@
 export { coordinateDispatchSeat } from './dispatch.mjs';
-export { dispatchCapacity, dispatchObservationInterval, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity, registerDispatchWaiters, signalDispatchTerminal, startDispatchRecovery, watchDispatchOccupancy } from './dispatch-capacity.mjs';
+export { compareDispatchWaiters, dispatchCapacity, dispatchObservationInterval, dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter, onDispatchQueueChanged, reconcileDispatchCapacity, registerDispatchActivity, registerDispatchWaiters, signalDispatchTerminal, startDispatchRecovery, watchDispatchOccupancy } from './dispatch-capacity.mjs';
 export { isCurrentMcpMutation, isSessionMutationMessage, withSessionMutation } from './session-mutation.mjs';
 export { isDesktopTaskApp, publishTaskEvent, signalNativeTaskChange, subscribeTaskEvents, taskEventId } from './task-events.mjs';
 export { assertTaskApprovalOwner, assertNativeSessionUnclaimedByTask, reconcileNativeSessionTaskClaim } from './task-ownership.mjs';
