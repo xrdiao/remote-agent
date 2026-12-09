@@ -9,8 +9,8 @@ import { FUSION_TIERS, validateExecution, validateCost, fusionModelView } from '
 import { remotePeerProject, peerFusionProjects, verifyRemotePeerProject } from './remote-peer.mjs';
 import { fusionProviders } from '../agents/registry-access.mjs';
 import { indexFusionRun } from './run-index.mjs';
-import { RA_WORK_GUIDANCE, FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, validateFusionAction, validateFusionSnapshot } from './contract.mjs';
-export { FUSION_ACTIONS, FUSION_TOOLS, FUSION_FAST_TOOLS } from './contract.mjs';
+import { RA_WORK_GUIDANCE, LEGACY_FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, normalizeFusionRead, validateFusionAction, validateFusionSnapshot } from './contract.mjs';
+export { FUSION_TOOLS, FUSION_FAST_TOOLS } from './contract.mjs';
 
 const FUSION_SCHEDULING = 'dependsOn 指定须先验收的前置任务。同一 Worker 顺序执行，各 Task 保有自己的输入、Attempt 和评审。独立复核与被复核执行分开。';
 
@@ -190,7 +190,7 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
   const selectedWork = query.view === 'work' ? findWork(controller, query.id) : null;
   if (selectedWork && query.section) {
     if (!['plans', 'deliveries', 'sources'].includes(query.section)) throw new FusionControlError('工作项 section 需要 plans、deliveries 或 sources',
-      'input.section', ['plans', 'deliveries', 'sources'], workspaceRead('work', selectedWork.id));
+      'query.section', ['plans', 'deliveries', 'sources'], workspaceRead('work', selectedWork.id));
     const value = query.section === 'sources' ? workSources(controller, selectedWork.id) : selectedWork[query.section];
     return { ...common, ...textPage(JSON.stringify(value), query, { view: 'work', workId: selectedWork.id, section: query.section }) };
   }
@@ -200,7 +200,7 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
     project: controller.project, tier: controller.tier, budget: controller.budget, scheduling: FUSION_SCHEDULING,
     apps: providers.list().map(({ app, name, controller, worker }) => ({ app, name, controller, worker })),
     protocol: query.view !== 'protocol' ? { required: ACTION_FIELDS, read: workspaceRead('protocol'),
-      views: `默认agents是子代理索引；工作详情用顶层workId，input只填section及分页；其他view=${WORKSPACE_VIEWS.join('/')}，worker需id。复制read，原文沿nextOffset继续。` } : { required: ACTION_FIELDS, evidence: EVIDENCE_FIELDS,
+      views: `默认agents是子代理索引；工作详情用顶层workId，query 只填 section 及分页；其他view=${WORKSPACE_VIEWS.join('/')}，worker需id。复制read，原文沿nextOffset继续。` } : { required: ACTION_FIELDS, evidence: EVIDENCE_FIELDS,
       read_workspace: '工作详情用顶层workId，不填input.view/id；input只承载section/offset/length。其他读取复制返回read。',
       create_work: '只为新的独立需求创建工作项；远端工作项仅可选 peerWorkspaces 列出的已授权 RA Peer host，并须填目标电脑实际绝对目录 project.root；远端 OpenCode 成本未知时不得设置数字预算。远端工作项必须读取 create_work 或 read_workspace(workId) 的 remoteExecution，使用其目标默认模型与空 effort；本机 list_models 不适用于远端。同一需求的分工、方案确认和补做沿用原workId。',
       plan: '登记范围和判据，派工用 dispatch。scope 填非空项目相对路径列表。文字说明写 summary。新增需求先登记，更新方案时保留仍有效的判据 ID。主控自行执行无需创建 Task。若需用户确认，等明确批准。',
@@ -483,15 +483,13 @@ function cancelTask(controller, task, reason) {
   task.status = controller.attempts.some(row => row.taskId === task.id && row.status === 'stopping') ? 'stopping' : 'cancelled';
 }
 
-function readFusionTask(controller, action) {
+function readFusionTask(controller, action, query) {
   const task = findTask(controller, action.taskId);
   const attempts = controller.attempts.filter(row => row.taskId === task.id);
   const selected = action.attemptId ? attempts.find(row => row.id === action.attemptId) : attempts.at(-1);
   if (action.attemptId && !selected) throw new Error('执行记录不属于这个任务');
   const read = section => ({ action: 'read_task', taskId: task.id, query: { section } });
-  if (action.query !== undefined || action.input !== undefined) {
-    const query = action.query ?? JSON.parse(action.input);
-    if (!query || typeof query !== 'object' || Array.isArray(query)) throw new Error('read_task input 需要读取条件的 JSON 对象');
+  if (query) {
     const sections = { inputs: task.inputs, reviews: task.reviews,
       assignments: controller.assignments.filter(row => row.taskId === task.id), history: attempts };
     if (Object.hasOwn(sections, query.section)) return textPage(JSON.stringify(sections[query.section]), query, { taskId: task.id, section: query.section });
@@ -511,9 +509,10 @@ function readFusionTask(controller, action) {
 }
 export function readFusionSnapshot(controller, action, native) {
   fusionActor(controller, native);
+  action = normalizeFusionRead(action);
   const query = validateFusionSnapshot(action);
   if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query);
-  if (action.action === 'read_task') return readFusionTask(controller, action);
+  if (action.action === 'read_task') return readFusionTask(controller, action, query);
   return fusionModelView(controller, action.app, query);
 }
 
@@ -585,12 +584,13 @@ export function dispatchFusionTasks(next, work, action, native, providers) {
 
 export function applyFusionControl(controller, action, native, { providers = fusionProviders } = {}) {
   const key = fusionActor(controller, native);
-  if (!action || !FUSION_ACTIONS.includes(action.action)) validateFusionAction(action);
+  if (!action || !LEGACY_FUSION_ACTIONS.includes(action.action)) validateFusionAction(action);
   const previous = controller.commands.find(row => row.key === key);
   if (previous) return previous.result;
+  action = normalizeFusionRead(action);
   const query = validateFusionAction(action);
   if (action.action === 'read_workspace') return fusionWorkspaceView(controller, query, providers);
-  if (action.action === 'read_task') return readFusionTask(controller, action);
+  if (action.action === 'read_task') return readFusionTask(controller, action, query);
   if (action.action === 'list_projects') return workspaces().map(row => fusionProject(row.root, row.host || '')).filter(Boolean);
   if (action.action === 'list_models') return fusionModelView(controller, action.app, query);
   if (action.action === 'wait' && fusionPendingReviews(controller).some(row => !row.waitingFor)) throw new Error('仍有待验收的子执行，请沿 pendingReviews.read 读取并逐项 review；失败需明确补做、取消或提问，已读不等于已验收');
@@ -736,14 +736,12 @@ export function applyFusionControl(controller, action, native, { providers = fus
 
 export function fusionControllerPrompt(controller) {
   if (controller.projectScoped)
-    return '独立子任务用一次 dispatch。沿用已给的 workId 和执行器，用户指定的 effort 直接写入 execution，无需查目录。只读为默认。'
-      + '小批只读任务直接返回结果；要结束本轮等结果时用 wake=batch。若结果附有独立读取的原始文件片段，直接在上下文核对；只有证据不足才另开工具。核对后一次 deliver，每个新结论只填 attemptId 和 summary。'
-      + '复用已有成果；补做用 continue_task，用户决策用 ask_user。';
+    return '一次 dispatch 派发所有独立子任务，每项给 goal 和 scope，默认只读。用户指定 effort 时直接填 execution。'
+      + '短只读任务可直接回结果；仍在运行时由 Fusion 唤醒。用独立文件片段或实际变更核对结果，再用一次 deliver 交付。'
+      + '续用 Worker 调 continue_task；需要用户决定时调 ask_user。只有当前一个工作项时可省略 workId。';
   return `你是 Fusion 主 Agent，负责整合、验收和交付。简单或紧耦合的工作直接执行。当前档位 ${controller.tier}。\n`
     + RA_WORK_GUIDANCE + '\n'
-    + (controller.projectScoped
-      ? '用户目标带 workId 时直接沿用。需要分工时一次 dispatch 多个独立任务；每项填 goal、scope、acceptance，其余按需要填。默认只读，写入须由用户目标授权。没有新工作时核对结果，交付用 finish。'
-      : '需要子 Agent 时先核对已确认方案，再以实际 workId 调用 dispatch。任务 scope 为非空的项目相对路径列表。')
+    + '需要子 Agent 时先核对已确认方案，再以实际 workId 调用 dispatch。任务 scope 为非空的项目相对路径列表。'
     + '\n只读查询用 read_workspace、read_task、list_models。每项成功结果由你独立核对后提交 review（taskId、verdict、summary），失败应说明原因并决定补做或向用户提问。'
     + '\ncontinue_task 传 taskId 与 prompt，在原 Worker 上追加。无需同步等待时可结束当前轮次，结果返回后接续。满足用户目标后调用 finish（workId、summary），系统核对原生轮次再登记交付。';
 }

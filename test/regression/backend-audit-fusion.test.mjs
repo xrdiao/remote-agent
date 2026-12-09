@@ -10,7 +10,8 @@ import { FusionAgent } from '../../server/fusion/agent.mjs';
 import { FusionRunner, batchReviewReady } from '../../server/fusion/runner.mjs';
 import { applyFusionControl } from '../../server/fusion/control.mjs';
 import { fusionWorkflowView } from '../../server/fusion/presenter.mjs';
-import { fusionInteractionCalls } from '../../server/fusion/mcp-host.mjs';
+import { fusionInteractionCalls, resolveFusionResponse } from '../../server/fusion/mcp-host.mjs';
+import { normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from '../../server/fusion/contract.mjs';
 import { FusionState, fusionProject, newFusionAttempt, newFusionRun } from '../../server/fusion/state.mjs';
 import { FusionStore } from '../../server/core/fusion-store.mjs';
 import { createMcpEvents } from '../../server/integrations/ra-mcp/events.mjs';
@@ -362,30 +363,74 @@ test('batch wake waits for independent members and breaks for dependencies and u
   assert.equal(batchReviewReady(run, row), true);
 });
 
-test('status offers exact per-choice approvals and leaves user text pending', () => {
-  const pending = [{ kind: 'question', questionId: 'answer-id' }, { kind: 'plan', planId: 'plan-id' }];
-  const native = [{ app: 'codex', attemptId: 'attempt-id', bindingId: 'binding-id', requests: [{
+test('compact response recipes bind the original choice without exposing native addresses', () => {
+  const pending = [{ kind: 'question', questionId: 'answer-id', workId: 'work-id' }, { kind: 'plan', planId: 'plan-id' }];
+  const native = [{ app: 'codex', attemptId: 'attempt-id', bindingId: 'binding-id', workId: 'work-id', requests: [{
     id: 'native-id', text: 'Approve?', buttons: [{ label: 'accept', role: 'submit' }, { label: 'decline', role: 'decline' }],
   }], items: [] }];
   const [question, plan, approval] = fusionInteractionCalls('run-id', pending, native);
   assert.deepEqual(question.next_call.required_fields, ['text']);
   assert.deepEqual(plan.choices.map(row => row.decision), ['confirm', 'revise', 'reject']);
   const params = approval.choices.map(row => row.next_call.arguments.params);
-  assert.deepEqual(params.map(row => row.native_action), [0, 1].map(n =>
-    ({ kind: 'codexRequest', id: 'native-id', n, fields: [], bindingId: 'binding-id' })));
-  assert(params.every(row => row.op === 'answer' && row.attempt_id === 'attempt-id'));
+  assert(params.every(row => row.op === 'answer' && row.work_id === 'work-id'
+    && !Object.hasOwn(row, 'attempt_id') && !Object.hasOwn(row, 'native_action')));
   assert.notEqual(params[0].client_request_id, params[1].client_request_id);
+  assert.deepEqual(fusionInteractionCalls('run-id', pending, native)[2], approval);
+  for (const [n, input] of params.entries()) {
+    assert.deepEqual(resolveFusionResponse('run-id', input, pending, native), {
+      attempt_id: 'attempt-id', native_action: { kind: 'codexRequest', id: 'native-id', n, fields: [], bindingId: 'binding-id' },
+    });
+  }
+  assert.throws(() => resolveFusionResponse('different-run', params[0], pending, native), /fusion_response_expired/);
+  assert.throws(() => resolveFusionResponse('run-id', params[0], pending, []), /fusion_response_expired/);
+  const supplied = { ...question.next_call.arguments.params, text: 'Proceed' };
+  assert.deepEqual(resolveFusionResponse('run-id', supplied, pending, native), { question_id: 'answer-id', text: 'Proceed' });
+  const revise = { ...plan.choices[1].next_call.arguments.params, text: 'Revise the scope' };
+  assert.deepEqual(resolveFusionResponse('run-id', revise, pending, native), { plan_id: 'plan-id', decision: 'revise', text: 'Revise the scope' });
 });
 
-
-test('Fusion offers OpenCode question actions through Agent MCP with the original binding', () => {
-  const [row] = fusionInteractionCalls('run-id', [], [{ app: 'opencode', attemptId: 'attempt-id',
+test('Fusion maps answer lists to the pending native form', () => {
+  const native = [{ app: 'opencode', attemptId: 'attempt-id',
     bindingId: 'binding-id', requests: [], items: [], openCodeQuestions: [{ requestID: 'question-id',
-      questions: [{ question: 'Pick one', options: [{ label: 'First' }] }] }] }]);
+      questions: [{ question: 'Pick one', options: [{ label: 'First' }] }] }] },
+  { app: 'codex', attemptId: 'codex-attempt', bindingId: 'codex-binding', items: [], requests: [{
+    id: 'form-id', text: 'Two fields', fields: [{ n: 2, label: 'First' }, { n: 5, label: 'Second' }],
+    buttons: [{ n: 4, label: 'submit', role: 'submit' }],
+  }] }];
+  const [row, form] = fusionInteractionCalls('run-id', [], native);
   assert.equal(row.questions[0].question, 'Pick one');
   const [submit, decline] = row.choices.map(choice => choice.next_call);
-  assert.deepEqual(submit.required_fields, ['native_action.answers']);
-  const action = submit.arguments.params.native_action;
-  assert.deepEqual(action, { kind: 'opencodeQuestion', id: 'question-id', answers: [], reject: false, bindingId: 'binding-id' });
-  assert.equal(decline.arguments.params.native_action.reject, true);
+  assert.deepEqual(submit.required_fields, ['answers']);
+  const args = submit.arguments.params;
+  assert.throws(() => resolveFusionResponse('run-id', args, [], native), /fusion_invalid_update/);
+  assert.deepEqual(resolveFusionResponse('run-id', { ...args, answers: [['First']] }, [], native), {
+    attempt_id: 'attempt-id', native_action: { kind: 'opencodeQuestion', id: 'question-id',
+      answers: [['First']], reject: false, bindingId: 'binding-id' },
+  });
+  assert.equal(resolveFusionResponse('run-id', decline.arguments.params, [], native).native_action.reject, true);
+  const codex = form.choices[0].next_call.arguments.params;
+  assert.throws(() => resolveFusionResponse('run-id', { ...codex, answers: [['x']] }, [], native), /fusion_invalid_update/);
+  assert.deepEqual(resolveFusionResponse('run-id', { ...codex, answers: [['x'], ['y']] }, [], native).native_action.fields,
+    [{ n: 2, value: 'x' }, { n: 5, value: 'y' }]);
+});
+
+test('Fusion reads use object queries after normalizing the legacy input', () => {
+  const query = { view: 'worker', id: 'worker-id' };
+  assert.deepEqual(validateFusionAction(normalizeFusionRead({ action: 'read_workspace', input: JSON.stringify(query) })), query);
+  assert.deepEqual(validateFusionAction(normalizeFusionRead({ action: 'read_workspace', query, input: 'invalid' })), query);
+  assert.throws(() => validateFusionAction({ action: 'read_workspace', query: JSON.stringify(query) }), /query 对象/);
+  assert.throws(() => validateFusionAction({ action: 'read_task', taskId: 'task', query: [] }), /query 对象/);
+});
+
+test('default short dispatch can wait alongside the observer while remote and detached batches return', () => {
+  const tasks = [{ id: 'alpha', goal: 'read', scope: ['alpha.txt'] }];
+  const run = { projectScoped: true, tasks };
+  assert(waitsInlineForFusionControl(run, { action: 'continue_task', taskId: 'alpha' }));
+  assert(!waitsInlineForFusionControl(run, { action: 'continue_task', taskId: 'alpha', wake: 'batch' }));
+  assert(!waitsInlineForFusionControl({ ...run, projectScoped: false }, { action: 'dispatch', tasks }));
+  assert(waitsInlineForFusionControl(run, { action: 'dispatch', tasks }));
+  assert(waitsInlineForFusionControl(run, { action: 'dispatch', tasks, wake: 'inline' }));
+  assert(!waitsInlineForFusionControl(run, { action: 'dispatch', tasks, wake: 'batch' }));
+  assert(!waitsInlineForFusionControl(run, { action: 'dispatch', tasks: [{ ...tasks[0], target: 'peer' }] }));
+  assert(!waitsInlineForFusionControl(run, { action: 'dispatch', tasks: [{ ...tasks[0], access: 'write' }] }));
 });

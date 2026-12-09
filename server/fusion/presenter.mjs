@@ -1,6 +1,6 @@
 import { getFusionProvider } from '../agents/registry-access.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
-import { fusionSummary, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
+import { fusionSummary, fusionAttemptWorkIds, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
 import { fusionPendingReviews } from './control.mjs';
 import { fusionAttention } from './attention.mjs';
 import { indexFusionRun } from './run-index.mjs';
@@ -8,11 +8,13 @@ import { fusionRuntime } from './runner.mjs';
 
 export const fusionViewers = new Set();
 
-function nativeInteractions(run, runner) {
-  const targets = run.tasks.map(task => ({ task, attempt: run.attempts.findLast(row => row.taskId === task.id) }));
+function nativeInteractions(run, runner, workIds) {
+  const targets = run.tasks.filter(task => workIds.has(task.workId)).map(task => ({ task, attempt: run.attempts.findLast(row => row.taskId === task.id) }));
   targets.unshift({ attempt: run.attempts.findLast(row => row.kind === 'main' && row.bindingId === run.main.bindingId) });
   return targets.flatMap(({ task, attempt }) => {
     if (!attempt) return [];
+    const workIdsForAttempt = task ? [task.workId] : fusionAttemptWorkIds(run, attempt);
+    if (workIdsForAttempt.length && !workIdsForAttempt.some(id => workIds.has(id))) return [];
     const binding = run.bindings.find(row => row.id === attempt.bindingId);
     const provider = binding && !binding.remote && getFusionProvider(binding.app);
     const live = !attempt.endedAt && runner?.agent.live.get(attempt.id) || {};
@@ -43,7 +45,7 @@ function nativeInteractions(run, runner) {
       return buttons.length ? [{ i: item.i, btnItem: key, buttons }] : [];
     });
     if (!requests.length && !questions?.list?.length && !items.length && !openCodeQuestions.length && !live.remoteWaiting) return [];
-    return [{ id: attempt.id, taskId: task?.id || '', workId: task?.workId || '', goal: task?.goal || run.title, app: attempt.app,
+    return [{ id: attempt.id, taskId: task?.id || '', workId: workIdsForAttempt.length === 1 ? workIdsForAttempt[0] : '', goal: task?.goal || run.title, app: attempt.app,
       attemptId: attempt.id, bindingId: attempt.bindingId, native: attempt.native, items, requests, questions,
       ...(openCodeQuestions.length ? { openCodeQuestions } : {}), ...(live.remoteWaiting ? { remoteWaiting: live.remoteWaiting } : {}) }];
   });
@@ -114,12 +116,15 @@ export function fusionControllerView(run, runner = fusionRuntime.runners.get(run
   return controllerView(run, taskSummaries(run, index, attention), index, runner, attention);
 }
 
-export function fusionWorkflowView(run, { workId, detail = false } = {}, runner = fusionRuntime.runners.get(run)) {
+export function fusionWorkflowAttention(run, workId, runner = fusionRuntime.runners.get(run)) {
   const works = workId ? run.works.filter(work => work.id === workId) : run.works.slice(-12);
   const workIds = new Set(works.map(work => work.id));
-  const belongs = row => !row.workId || workIds.has(row.workId);
-  const attention = fusionAttention(run).filter(belongs);
-  const interactions = nativeInteractions(run, runner).filter(belongs);
+  return { works, workIds, attention: fusionAttention(run).filter(row => !row.workId || workIds.has(row.workId)),
+    nativeInteractions: nativeInteractions(run, runner, workIds) };
+}
+
+export function fusionWorkflowView(run, { workId, detail = false } = {}, runner = fusionRuntime.runners.get(run)) {
+  const { works, workIds, attention, nativeInteractions: interactions } = fusionWorkflowAttention(run, workId, runner);
   const index = indexFusionRun(run);
   const latest = index('attempts', 'taskId');
   const assignments = index('assignments', 'taskId');

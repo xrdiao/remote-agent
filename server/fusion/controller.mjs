@@ -3,7 +3,7 @@ import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { FUSION_TOOLS, FUSION_FAST_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
 import { fusionEvent, newFusionAttempt, stateOfFusionRun } from './state.mjs';
-import { FUSION_READ_TOOL, FusionControlError } from './contract.mjs';
+import { FUSION_READ_TOOL, FusionControlError, waitsInlineForFusionControl } from './contract.mjs';
 import { nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
 
 const requestKey = (turnId, requestId) => JSON.stringify([turnId, String(requestId)]);
@@ -208,7 +208,7 @@ export class FusionController {
           && !row.endedAt && !row.nativeTerminal && row.native?.threadId === native.threadId && row.native.turnId === native.turnId)) continue;
       this.pending.set(key, context);
       if (request.params.arguments?.action === 'wait'
-          || request.params.arguments?.action === 'dispatch' && request.params.arguments.wake === 'inline') {
+          || waitsInlineForFusionControl(this.run, request.params.arguments)) {
         this.waiting.set(key, native);
         this.reply(context, request, native).catch(error => this.failed(context, error));
       } else await this.reply(context, request, native);

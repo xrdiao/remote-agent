@@ -1,3 +1,4 @@
+import { FUSION_STATUS_WAIT_MS } from '../../fusion/contract.mjs';
 import { timing } from '../../task-timing.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -190,7 +191,7 @@ const quickExamples = {
       verification: { ack_ref: '<from pull_events>', evidence: '<what you checked or recorded>' } } },
   ],
   fusion_status: [
-    { goal: 'Wait for a delivery or pending decision', params: { run_id: '<run ID>', work_id: '<work ID>', wait_ms: 20000 } },
+    { goal: 'Wait for a delivery or pending decision', params: { work_id: '<work ID>', wait_ms: FUSION_STATUS_WAIT_MS } },
   ],
   fusion_submit: [
     { goal: 'Submit a new goal', params: { project_path: '<authorized project>', prompt: '<goal>', client_request_id: '<stable request ID>' } },
@@ -552,6 +553,7 @@ function workspaceHint(action, code) {
 }
 
 function recoveryHint(code) {
+  if (code === 'fusion_response_expired') return 'Read fusion_status and use the current pending response after checking the user decision.';
   if (code === 'expected_sha256_mismatch' || code === 'file_changed_before_write')
     return 'Read the current file and compare it with your intended edit. A new write requires a reviewed version.';
   if (code === 'patch_text_not_found') return 'Read the current lines and copy old_text exactly, including line endings.';

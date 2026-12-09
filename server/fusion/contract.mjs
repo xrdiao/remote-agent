@@ -17,8 +17,18 @@ export const RA_MCP_GUIDANCE = [
 
 export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_projects', 'list_models'];
 const SNAPSHOT_ACTIONS = ['read_workspace', 'read_task', 'list_models'];
-export const FUSION_ACTIONS = [...FUSION_READ_ACTIONS, 'create_work', 'plan', 'dispatch',
-  'continue_task', 'review', 'wait', 'ask_user', 'cancel_task', 'finish', 'deliver'];
+export const FUSION_ACTIONS = ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task'];
+export const LEGACY_FUSION_ACTIONS = [...FUSION_READ_ACTIONS, 'create_work', 'plan', 'review', 'wait', 'finish', ...FUSION_ACTIONS];
+export const FUSION_STATUS_WAIT_MS = 35000;
+
+export function waitsInlineForFusionControl(run, action) {
+  if (!run.projectScoped || !['dispatch', 'continue_task'].includes(action?.action)) return false;
+  if (action.wake) return action.wake === 'inline';
+  const shortRead = task => task && !task.target && !task.workerProject?.host && task.access !== 'write' && !task.dependsOn?.length;
+  if (action.action === 'continue_task') return !!shortRead(run.tasks.find(task => task.id === action.taskId));
+  return Array.isArray(action.tasks) && action.tasks.length > 0 && action.tasks.length <= 4 && action.tasks.every(shortRead);
+}
+
 export const ACTION_FIELDS = {
   read_task: ['taskId'], list_models: ['app'], create_work: ['title', 'goal'],
   plan: ['workId', 'summary', 'scope', 'criteria', 'requiresConfirmation'], dispatch: ['workId', 'tasks'],
@@ -38,33 +48,39 @@ export class FusionControlError extends Error {
   }
 }
 const workspaceIndex = () => ({ action: 'read_workspace' });
-function queryObject(action, input, read) {
-  let query;
-  try { query = input === undefined ? {} : typeof input === 'string' ? JSON.parse(input) : input; }
-  catch { throw new FusionControlError(`${action} input 需要有效的 JSON 对象`, 'input', '使用 query 对象，或省略', read); }
+function queryObject(action, query = {}, read) {
   if (!query || typeof query !== 'object' || Array.isArray(query))
-    throw new FusionControlError(`${action} input 需要有效的 JSON 对象`, 'input', 'JSON对象，或省略input', read);
+    throw new FusionControlError(`${action} 需要有效的 query 对象`, 'query', 'JSON 对象，或省略 query', read);
   return query;
 }
-export function workspaceQuery(input, workId) {
+
+// Older native workbenches could send a JSON string in input for read calls.
+export function normalizeFusionRead(action) {
+  if (!SNAPSHOT_ACTIONS.includes(action?.action) || !Object.hasOwn(action, 'input')) return action;
+  const { input, ...fields } = action;
+  if (fields.query !== undefined) return fields;
+  try { return { ...fields, query: typeof input === 'string' ? JSON.parse(input) : input }; }
+  catch { throw new FusionControlError('请使用有效的 query 对象', 'query', 'JSON 对象，或省略 query', workspaceIndex()); }
+}
+export function workspaceQuery(options, workId) {
   const read = typeof workId === 'string' && workId.trim() ? { action: 'read_workspace', workId } : workspaceIndex();
-  const query = queryObject('read_workspace', input, read);
+  const query = queryObject('read_workspace', options, read);
   if (workId !== undefined) {
     if (typeof workId !== 'string' || !workId.trim()) throw new FusionControlError('工作详情需要顶层workId', 'workId', 'works[].id，复制对应read', read);
-    if (query.view !== undefined || query.id !== undefined) throw new FusionControlError('工作详情由顶层workId选择，input只填section及分页条件',
-      'input', '省略input，或仅给section/offset/length', read);
+    if (query.view !== undefined || query.id !== undefined) throw new FusionControlError('工作详情由顶层workId选择，query 只填 section 及分页条件',
+      'query', '省略 query，或仅给 section/offset/length', read);
     return { ...query, view: 'work', id: workId };
   }
-  if (query.view === 'work') throw new FusionControlError('工作详情请使用顶层workId，不再使用input.view/id', 'workId', 'works[].id，复制对应read',
+  if (query.view === 'work') throw new FusionControlError('工作详情请使用顶层workId，不再使用 query.view/id', 'workId', 'works[].id，复制对应read',
     typeof query.id === 'string' && query.id.trim() ? { action: 'read_workspace', workId: query.id } : read);
-  if (query.view && !WORKSPACE_VIEWS.includes(query.view)) throw new FusionControlError('read_workspace input 需要有效的 view JSON 对象；子代理列表在默认agents',
+  if (query.view && !WORKSPACE_VIEWS.includes(query.view)) throw new FusionControlError('read_workspace 需要有效的 query.view；子代理列表在默认agents',
     'query.view', { values: WORKSPACE_VIEWS, agents: '默认回执agents为子代理索引；复制agents[].read读取详情' }, read);
   if (query.view === 'worker' && (typeof query.id !== 'string' || !query.id.trim()))
     throw new FusionControlError('worker详情需要id；列表从默认read_workspace读取', 'query.id', 'agents[].id，复制对应read', read);
   return query;
 }
-export function modelQuery(input, app = 'all') {
-  return validateModelQuery(queryObject('list_models', input, { action: 'list_models', app }), app);
+export function modelQuery(options, app = 'all') {
+  return validateModelQuery(queryObject('list_models', options, { action: 'list_models', app }), app);
 }
 export function validateModelQuery(query, app = 'all') {
   const read = { action: 'list_models', app };
@@ -109,14 +125,16 @@ export function normalizeFusionQuestionOptions(value) {
 }
 
 export function validateFusionAction(action) {
-  if (!action || !FUSION_ACTIONS.includes(action.action)) throw new FusionControlError('未知或缺少 RA 管理动作', 'action', FUSION_ACTIONS, workspaceIndex());
+  if (!action || !LEGACY_FUSION_ACTIONS.includes(action.action)) throw new FusionControlError('未知或缺少 RA 管理动作', 'action', LEGACY_FUSION_ACTIONS, workspaceIndex());
   const missing = (ACTION_FIELDS[action.action] || []).filter(field => action[field] === undefined || action[field] === null);
   if (missing.length) throw new FusionControlError(`${action.action} 缺少参数：${missing.join(', ')}；请按 read_workspace.protocol.required 一次补齐`,
     missing[0], ACTION_FIELDS[action.action], { action: 'read_workspace', query: { view: 'protocol' } });
   if (action.action === 'plan' && action.tasks !== undefined) throw new FusionControlError('plan 仅登记范围和完成标准；请将 tasks 交给 dispatch，不能将方案登记当作任务已派发', 'tasks', 'tasks属于dispatch，plan不派工', workspaceIndex());
   if (action.action === 'ask_user') normalizeFusionQuestionOptions(action.options);
-  if (action.action === 'list_models') return modelQuery(action.query ?? action.input, action.app);
-  if (action.action === 'read_workspace') return workspaceQuery(action.query ?? action.input, action.workId);
+  if (action.action === 'list_models') return modelQuery(action.query, action.app);
+  if (action.action === 'read_workspace') return workspaceQuery(action.query, action.workId);
+  if (action.action === 'read_task' && action.query !== undefined)
+    return queryObject('read_task', action.query, { action: 'read_task', taskId: action.taskId });
 }
 const string = { type: 'string' }, strings = { type: 'array', items: string };
 const scope = { ...strings, minItems: 1, description: 'Non-empty project-relative filesystem paths; ["."] means the project root. Put explanations in summary, never inside a path.' };
@@ -150,7 +168,7 @@ const evidence = { type: 'object', additionalProperties: false, required: ['crit
 export const FUSION_TOOLS = [{ type: 'function', name: 'ra_fusion',
   description: '发现原生模型、派工和验收。用 list_models(app=all) 查看已打开软件，按返回的 read 读取详情。',
   inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
-    action: { type: 'string', enum: FUSION_ACTIONS }, workId: { ...string, description: 'read_workspace工作详情直接填此ID；input只填section及分页条件。其他动作使用同一真实工作ID。' }, taskId: string, attemptId: string,
+    action: { type: 'string', enum: LEGACY_FUSION_ACTIONS }, workId: { ...string, description: 'read_workspace工作详情直接填此ID；query 只填 section 及分页条件。其他动作使用同一真实工作ID。' }, taskId: string, attemptId: string,
     title: string, goal: string, project: { type: 'object', additionalProperties: false, required: ['root'], properties: { root: string, host: string } }, app: { ...string, description: 'list_models: native app ID, or all for connected software. Execution always uses a native app ID.' }, summary: { ...string, description: 'review: concise work memory with conclusion, verification and remaining issues; do not copy logs. plan/finish: scope or delivery summary.' }, scope,
     criteria: { type: 'array', minItems: 1, items: criterion }, requiresConfirmation: { type: 'boolean',
       description: 'Required for plan. True when user or project approval is still needed.' }, policyEvidence: string,
@@ -194,10 +212,10 @@ const conclusion = {
 export const FUSION_FAST_TOOLS = [{ ...FUSION_TOOLS[0],
   description: 'Dispatch independent Workers in one call. Continue an existing task on its Worker. Deliver once with a summary and a verified conclusion for every new required result. Use ask_user or cancel_task when blocked.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
-    action: { type: 'string', enum: ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task'] },
-    workId: string, taskId: string, attemptId: string,
+    action: { type: 'string', enum: FUSION_ACTIONS },
+    workId: { ...string, description: 'Omit when the current turn handles one work item.' }, taskId: string, attemptId: string,
     tasks: { type: 'array', minItems: 1, maxItems: 24, items: fastTask },
-    wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'Small independent read-only local batches can return in this turn by default. Use batch to detach or each for immediate individual wakeups.' },
+    wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'Short local read-only dispatches and continuations can return in the current turn. Use batch to detach or dispatch with each for individual wakeups.' },
     execution: fastExecution, prompt: string, summary: string,
     conclusions: { type: 'array', maxItems: 96, items: conclusion, description: 'Verified native results. To release dependent jobs before final delivery, submit conclusions without a summary.' },
     reason: string, question: string, options: strings,

@@ -1,3 +1,4 @@
+import { FUSION_STATUS_WAIT_MS } from '../../fusion/contract.mjs';
 import path from 'node:path';
 import { commandTimeout } from './command-timeout.mjs';
 import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskAddressCapability, taskAgentIds, taskSendModes, taskTransports } from '../../agents/definitions.mjs';
@@ -134,7 +135,7 @@ export const definitions=[
   withPolicy(taskTool('list_cluster_overview', 'Read a bounded overview of authorized computers and ready Agents. Set detail=true for all Agents and readiness evidence.', { detail }), { linuxLite: true, observe: true }),
   withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or read a work item by work_id alone. Use wait_ms to wait for delivery or a blocker. The view includes the current phase, Worker results and delivery. Set detail=true for native evidence.',
     { run_id: operation.operation_id, project_path: text(1024), work_id: operation.operation_id, detail,
-      wait_ms: integer(0, 20000) }), { observe: true }),
+      wait_ms: integer(0, FUSION_STATUS_WAIT_MS) }), { observe: true }),
   taskTool('fusion_submit', 'Submit a goal to Fusion. Supply project_path to find or create a workbench, or run_id to use its main session. Pass work_id alone to resume the same work. The receipt links to fusion_status for results.', {
     run_id: operation.operation_id, work_id: operation.operation_id, project_path: text(1024),
     prompt: text(), title: text(80), app: text(50), model: text(180), effort: text(60),
@@ -147,13 +148,15 @@ export const definitions=[
           execution: { type: 'object', properties: { model: text(180), effort: text(60) } } } } } } },
     ...operation,
   }, ['prompt', 'operation_id'], mutation),
-  taskTool('fusion_update', 'Stop, resume, reconcile or answer a pending Fusion question, plan or exact native interaction. Read fusion_status with detail=true for IDs and offered responses.', {
+  taskTool('fusion_update', 'Stop, resume, reconcile or answer a pending Fusion question, plan or exact native interaction. Run fusion_status attention next_call after obtaining the user decision.', {
     run_id: operation.operation_id, work_id: operation.operation_id, task_id: text(160),
     op: { type: 'string', enum: ['stop', 'resume', 'reconcile', 'answer'] },
     action: { type: 'string', enum: ['stop', 'resume', 'reconcile', 'answer'], description: 'Compatibility alias for op.' },
     question_id: operation.operation_id, plan_id: operation.operation_id, attempt_id: operation.operation_id,
+    response_id: text(32),
+    answers: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'array', maxItems: 64, items: { ...text(), minLength: 0 } }, description: 'One list of answers per requested field, in order.' },
     text: text(), decision: { type: 'string', enum: ['confirm', 'revise', 'reject'] },
-    native_action: { type: 'object' }, ...operation,
+    native_action: { type: 'object', description: 'Compatibility payload for older next_call responses.' }, ...operation,
   }, ['run_id', 'operation_id'], mutation),
   withPolicy(taskTool('list_sessions','List authorized local sessions by recent activity, 10 per page by default. active_only includes running or waiting sessions. Use next_cursor with the same filters and limit.',sessionListInput), { projection: 'sessionPage' }),
   withPolicy(taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. Settings takes kind. History is paged with next_before as before.',
@@ -345,6 +348,13 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
       continue;
     }
     if (schema.type === 'array') {
+      if (def.name === 'fusion_update' && name === 'answers') {
+        if (!Array.isArray(value) || !value.length || value.length > schema.maxItems
+            || value.some(row => !Array.isArray(row) || row.length > schema.items.maxItems
+              || row.some(item => typeof item !== 'string' || item.length > schema.items.items.maxLength || item.includes('\0'))))
+          throw Error('invalid_fusion_answers');
+        continue;
+      }
       if (!agentDefinitions[args.app]?.task?.imageOnlyInput || !Array.isArray(value) || value.length > schema.maxItems
           || value.some(item => typeof item !== 'string' || !item.length || item.length > schema.items.maxLength || item.includes('\0')))
         throw Error('invalid_'+name);

@@ -13,7 +13,7 @@ import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
-import { FUSION_READ_ACTIONS, RA_MAIN_SWEEP, validateFusionAction } from './contract.mjs';
+import { FUSION_READ_ACTIONS, RA_MAIN_SWEEP, normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from './contract.mjs';
 import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
 import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
 import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionWorkerProject, dispatchFusionTasks, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
@@ -177,6 +177,16 @@ export class FusionRunner {
   async control(action, native) {
     const run = this.run, key = fusionActor(run, native);
     const previous = run.commands.find(row => row.key === key);
+    if (!previous) {
+      action = normalizeFusionRead(action);
+      if (run.projectScoped && action && !Object.hasOwn(action, 'workId')
+          && ['dispatch', 'deliver', 'ask_user'].includes(action.action)) {
+        const main = run.attempts.find(row => row.kind === 'main' && !row.endedAt && !row.nativeTerminal
+          && row.native?.threadId === native.threadId && row.native.turnId === native.turnId);
+        const workIds = main ? fusionAttemptWorkIds(run, main) : [];
+        if (workIds.length === 1) action = { ...action, workId: workIds[0] };
+      }
+    }
     const query = previous ? null : validateFusionAction(action);
     if (action?.action === 'list_models' && !previous) {
       if (!query.snapshotIds) {
@@ -225,10 +235,9 @@ export class FusionRunner {
     if (run.projectScoped && ['dispatch', 'continue_task', 'deliver'].includes(action.action)) {
       await stateOfFusionRun(run).flush();
       this.wake();
-      const shortBatch = action.action === 'dispatch' && action.tasks.length <= 4
-        && action.tasks.every(task => !task.target && task.access !== 'write' && !task.dependsOn?.length);
-      if (action.action === 'dispatch' && (action.wake === 'inline' || !action.wake && shortBatch)) {
-        const ids = new Set(result.tasks.map(row => row.attemptId));
+      if (waitsInlineForFusionControl(run, action)) {
+        const dispatched = action.action === 'dispatch';
+        const ids = new Set(dispatched ? result.tasks.map(row => row.attemptId) : [result.attemptId]);
         const attempts = () => run.attempts.filter(row => ids.has(row.id));
         const ready = () => run.stopRequested || attempts().every(row => row.endedAt)
           || attempts().some(row => ['failed', 'unknown', 'stopped'].includes(row.status))
@@ -245,8 +254,12 @@ export class FusionRunner {
           });
           if (!received || run.stopRequested) return { cancelled: true };
         }
-        const results = attempts().map(row => compactWorkerResult(run, row));
-        return { ...result, results, events: [] };
+        const results = attempts().map(row => {
+          const { taskId, attemptId, status, output, truncated, files, changes, error, read } = compactWorkerResult(run, row);
+          return { taskId, attemptId, status, ...(output && { output }), ...(truncated && { truncated, read }),
+            ...(files?.length && { files }), ...(changes && { changes }), ...(error && { error }) };
+        });
+        return { ...(dispatched ? { workId: result.workId } : result), results, events: [] };
       }
       return { ...result, events: [] };
     }
