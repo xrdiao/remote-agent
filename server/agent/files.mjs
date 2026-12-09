@@ -24,7 +24,7 @@ export const methods = {
         emit({ projects: this.projectRows(roots) });
         return;
       }
-      const app = agentDefinitions[this.app]?.ui?.editorBin || 'cursor';
+      const app = agentDefinitions[this.app]?.platform?.workspaceStorage || agentDefinitions[this.app]?.ui?.editorBin || 'cursor';
       const mine = workspaces().filter(w => !w.host && (w.sources || [w.source]).includes(app));
       emit({ projects: this.projectRows(mine).slice(0, 20) });
     } catch (e) {
