@@ -1,5 +1,6 @@
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -125,4 +126,15 @@ test('local cluster shows itself and only targets covered by its outgoing read g
     action: 'get_host_resources', params: {} });
   assert.equal(invokePeer.mock.callCount(), 1);
   assert.deepEqual((await readPairedCluster({ id: 'other' }, local, readLocal, { pairedHub })).map(row => row.computer_id), ['local']);
+});
+
+test('the PWA and MCP overview collector skips disabled drivers', () => {
+  const source = new URL('../../server/overview.mjs', import.meta.url);
+  const stdout = execFileSync(process.execPath, ['--input-type=module', '-e',
+    'import { overviewSnapshot } from ' + JSON.stringify(source.href) + ';'
+    + 'console.log(JSON.stringify(overviewSnapshot("overview-regression")));'
+  ], { env: { ...process.env, RA_DRIVERS: 'codex' }, encoding: 'utf8', timeout: 5000 });
+  const snapshot = JSON.parse(stdout);
+  assert.equal(snapshot.ready, true);
+  assert(snapshot.sessions.every(row => row.app === 'codex'));
 });

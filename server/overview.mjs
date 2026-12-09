@@ -47,7 +47,7 @@ export function overviewSnapshot(deviceId, selection, observations = null, { hea
   const api = { windows: [], sessions: [] };
   for (const id of overviewOrder) {
     if (!selection || id === selectedApp)
-      AGENT_REGISTRY[id].overview.collect({ deviceId, selection, selectedThread, headless, now, excluded, projectId, collected, api, selectionMatches });
+      AGENT_REGISTRY[id]?.overview?.collect({ deviceId, selection, selectedThread, headless, now, excluded, projectId, collected, api, selectionMatches });
   }
   for (const row of api.windows) projects.set(row.projectId, row);
   const windows = [...projects.values()];
