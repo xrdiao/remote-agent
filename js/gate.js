@@ -128,9 +128,9 @@ function compatibilityText(app) {
   if (report.state === 'loading') return tr('正在只读检查版本与适配…');
   if (report.reason) return tr(report.reason === 'window-unavailable' ? '窗口尚未就绪，未检查适配' : '适配信息读取失败，请重新检查');
   const versions = report.versions || {};
-  const lines = [`${tr(app === 'codex' ? 'VS Code 版本' : '应用版本')}：${versions.application || tr('未知')}`];
+  const lines = [`${tr(agentFlag(app, 'window', 'editorVersionLabel') ? 'VS Code 版本' : '应用版本')}：${versions.application || tr('未知')}`];
   if (versions.base) lines.push(`${tr('基础版本')}：${versions.base}`);
-  if (app === 'codex') lines.push(`${tr('Codex 扩展版本')}：${versions.extension || tr('未知')}`);
+  if (agentFlag(app, 'window', 'extensionVersion')) lines.push(`${tr('Codex 扩展版本')}：${versions.extension || tr('未知')}`);
   const labels = { input: '输入入口', models: '模型数据', sessions: '会话标识' };
   const states = { identified: '已识别', pending: '尚未就绪', unknown: '尚未确认' };
   for (const [key, feature] of Object.entries(report.features || {})) lines.push(`${tr(labels[key] || key)}：${tr(states[feature.state] || '尚未确认')}`);
@@ -190,7 +190,7 @@ function connLaunchResults(results) {
 }
 function agentAvailabilityNote(agent) {
   const reason = agent?.reason;
-  if (!reason || /^(?:[\w -]+ )?窗口(?:尚)?未打开$|^(?:window-unavailable|agy_desktop_window_not_open|CDP 不可用)$/.test(reason)) return '';
+  if (!reason || /^(?:[\w -]+ )?窗口(?:尚)?未打开$|^(?:window-unavailable|agy_desktop_window_not_open)$/.test(reason)) return '';
   const actions = {
     agy_cli_unavailable: '请在电脑上安装 Antigravity CLI',
     agy_desktop_executable_unavailable: '请在电脑上安装 Antigravity 桌面应用',
@@ -203,7 +203,7 @@ function agentAvailabilityNote(agent) {
 function connLaunchNote(a) {
   const st = connLaunchStatus.get(a.app);
   if (st === 'launching') return I18N.tr('正在启动…');
-  return { missing: ct('电脑上没有安装 {agent}', { agent: a.name }), running: ct('{agent} 已在运行但没有开启调试端口，请先退出后再启动', { agent: a.name }),
+  return { missing: ct('电脑上没有安装 {agent}', { agent: a.name }), running: I18N.tr('进程已启动，等待原生服务连接'),
     unsupported: I18N.tr('这台电脑暂不支持远程启动'), timeout: I18N.tr('启动失败，请在电脑上检查'), failed: I18N.tr('启动失败，请在电脑上检查') }[st] || '';
 }
 function connContentReady() {

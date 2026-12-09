@@ -1,9 +1,14 @@
 const $ = id => document.getElementById(id);
 const PRIMARY = /^(run|allow|accept|approve|keep|continue|build|yes|retry|运行|允许|接受|继续|重试)/i;
-const agentNames = Object.fromEntries(publicAgentCatalog.map(({ app, name }) => [app, name]));
-const agentUi = Object.fromEntries(publicAgentCatalog.map(entry => [entry.app, entry]));
-const agentBrandFiles = { agy: 'logo-agy.svg?v=600' };
-const agentBrand = (app, theme) => agentBrandFiles[app] || `logo-${app}-${theme}.svg`;
+const agentNames = Object.fromEntries(knownAgentCatalog.map(({ app, name }) => [app, name]));
+const agentUi = Object.fromEntries(knownAgentCatalog.map(entry => [entry.app, entry]));
+const agentFlag = (app, group, key) => agentUi[app]?.[group]?.[key] === true;
+const agentBrand = (app, theme) => {
+  const entry = agentUi[app];
+  const image = entry?.icons?.[theme || 'dark'];
+  if (!image) return 'logo.png';
+  return entry.versionedIcons ? image + '?v=' + APP_VERSION.slice(1) : image;
+};
 const executionAppIds = publicAgentCatalog.filter(entry => entry.role === 'executor').map(entry => entry.app);
 const usesServiceEntry = app => agentUi[app]?.service === true;
 const permissionMenuReceipt = () => supportsCapability('permissionReceipt', usesServiceEntry(currentApp));
@@ -15,7 +20,7 @@ const store = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const themeName = () => ({ dark: '深色', light: '浅色', auto: '跟随系统' })[store.get('theme') || 'dark'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const APP_VERSION = 'v600'; // keep in sync with the CACHE name in sw.js
+const APP_VERSION = 'v614'; // keep in sync with the CACHE name in sw.js
 
 let base = null, info = null, ws = null, authed = false;
 let windowReady = false;
@@ -45,8 +50,8 @@ const setAgentList = (key, list) => { agentLists.delete(key); agentLists.set(key
 const agentListKey = () => {
   const computer = currentComputer(), key = (computer?.key || '') + ':' + currentApp;
   const windowId = computer?.windowId || currentWindow || '';
-  if (currentApp === 'cursor') return key + ':' + windowId;
-  if (currentApp !== 'agy') return key;
+  if (agentFlag(currentApp, 'context', 'windowScopedCache')) return key + ':' + windowId;
+  if (!agentFlag(currentApp, 'context', 'cachePerTransportProject')) return key;
   const root = windowId === 'desktop' ? linkForComputerKey(computer?.key)?.binding?.projectRoot : '';
   return key + ':' + JSON.stringify([windowId, root || '']);
 };
@@ -385,7 +390,6 @@ function layoutHeader() {
   appHeader.style.left = rect.left + 'px';
   appHeader.style.width = rect.width + 'px';
   headerSlot.style.marginBottom = appHeader.getBoundingClientRect().height + 'px';
-  if (typeof positionFusionPanel === 'function') positionFusionPanel();
 }
 const headerSizeObserver = new ResizeObserver(layoutHeader);
 headerSizeObserver.observe(headerSlot);

@@ -24,11 +24,13 @@ function pendingComposerSend(value = text.value) {
   return [...pendingSends.values()].find(sent => composerSendMatches(sent, value));
 }
 function updateComposerSendAvailability() {
-  if (mode !== 'terminal') $('send').disabled = $('sendNow').disabled = !windowReady || !!pendingComposerSend();
+  if (mode === 'terminal') return;
+  const questionPending = questionCompose && questionCompose.sel === viewSel && nativeCardLocked(nativeCardStates.get(questionCompose.key));
+  $('send').disabled = $('sendNow').disabled = !windowReady || questionPending || !!pendingComposerSend();
 }
 function sendReceipt(value, terminal) {
   if (pendingComposerSend(value)) return null;
-  const requestId = currentApp === 'claude' && mode === 'chat' ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const requestId = agentFlag(currentApp, 'composer', 'uuidRequestId') && mode === 'chat' ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
   if (mode === 'chat') {
     clearTimeout(draftPushTimer);
     draftRevision++;
@@ -40,7 +42,7 @@ function sendReceipt(value, terminal) {
   const latest = candidate?.thread === targetThread ? candidate : null;
   pendingSends.set(requestId, { requestId, terminal, state: 'pending', draft: activeDraft, text: value, computer: currentComputer()?.id || '', app: currentApp, mode, version: draftVersions.get(activeDraft) || 0, revision: inputRevision,
     mentions: JSON.stringify(mentionsFor(value)), attachmentIds: desktopAttachments.map(file => file.id),
-    imageCount: currentApp === 'devin' ? desktopAttachments.filter(file => file.preview).length : 0,
+    imageCount: agentFlag(currentApp, 'composer', 'countAttachmentPreviews') ? desktopAttachments.filter(file => file.preview).length : 0,
     ...(mode === 'chat' ? { scope: messageScope(), thread: targetThread, before: new Set((latest?.items || []).filter(it => it.k === 'human').map(it => it.i)),
       beforeQueues: new Set((latest?.queued || []).map(it => it.id)) } : {}) });
   document.dispatchEvent(new Event('composer-state'));
@@ -85,7 +87,7 @@ function confirmSent(m, render = true, computer = currentComputer()?.id || '') {
   }
   sent.state = 'confirmed';
   pendingSends.delete(m.requestId);
-  if (sent.mode === 'chat' && sent.app === 'codex' && (m.messageId || m.queueId)) rememberSentInput(sent, m);
+  if (sent.mode === 'chat' && agentFlag(sent.app, 'composer', 'rememberReceiptInput') && (m.messageId || m.queueId)) rememberSentInput(sent, m);
   for (const key of inputHistory.keys()) if (key.startsWith(sent.draft + '|')) inputHistory.delete(key);
   const unchanged = sent.mode === 'chat' && currentApp !== 'fusion' ? composerSendMatches(sent)
     : (draftVersions.get(activeDraft) || 0) === sent.version && text.value === sent.text;
@@ -161,13 +163,17 @@ function receiptMatchesHuman(it, receipt) {
 function receiveQueueDone(m) {
   receiveQueueEdit(m);
   if (m.sel !== viewSel || m.action === 'read') return;
-  if (currentApp === 'cursor' && ['send', 'steer'].includes(m.action)) {
+  const queue = queuedMessages().capabilities;
+  if (m.action === 'send' && queue.send === 'onIdle') {
+    status(m.ok ? '已安排空闲后发送' : m.error, m.ok);
+  } else if (m.action === 'clear') {
+    status(m.ok ? '已清空等待中的排队消息' : m.error, m.ok);
+  } else if (agentFlag(currentApp, 'queue', 'restoreDraftAfterSend') && ['send', 'steer'].includes(m.action)) {
     status(m.ok ? m.action === 'steer' ? '已发送' : '已立即发送这条排队消息' : m.error, m.ok);
-  }
-  if (currentApp === 'devin' && ['send', 'remove'].includes(m.action))
+  } else if (agentFlag(currentApp, 'queue', 'refreshAfterMutation') && ['send', 'remove'].includes(m.action))
     status(m.ok ? m.action === 'send' ? '已立即发送这条排队消息' : '已删除这条排队消息' : m.error, m.ok);
   if (!m.ok) return;
-  if (currentApp === 'codex' && m.action === 'edit') {
+  if (agentFlag(currentApp, 'queue', 'serverDraftAfterEdit') && m.action === 'edit') {
     const key = [currentComputer()?.id || '', currentApp, viewSel.split('|').pop() || ''].join('|');
     for (const row of sentInputCache.get(key) || []) if ((m.echoes || []).includes(row.requestId)) {
       row.text = m.text;
@@ -177,7 +183,8 @@ function receiveQueueDone(m) {
   const removed = new Set();
   for (const echo of pendingEchoes) {
     if (!echoInSelection(echo) || !(m.echoes || []).includes(echo.requestId)) continue;
-    if (m.action === 'edit' && currentApp !== 'devin') {
+    if (m.action === 'clear' && m.removedIds && !m.removedIds.includes(echo.queueId)) continue;
+    if (m.action === 'edit' && (m.edit || queue.edit) !== 'takeBack') {
       echo.text = m.text;
       if (m.queueId) echo.queueId = m.queueId;
       if (m.messageId) echo.messageId = m.messageId;

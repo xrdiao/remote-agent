@@ -23,6 +23,10 @@ function receiveRelayEvent(link, event, handshake) {
           && winBinding.target.win === m.app && !winBinding.target.windowId) winBinding.target.windowId = m.windowId;
     }
   }
+  if (currentNavigation && !link.receive && m.t === 'codexAccount' && m.sel && link.binding?.sel === m.sel)
+    invalidateQuotaAccount(computer.id, m.sel, m.account);
+  if (currentNavigation && !link.receive && m.t === 'usage' && m.sel && link.binding?.sel === m.sel)
+    rememberQuota(quotaKey(computer.id, m.sel), m, link.socket);
   if (currentNavigation && m.t === 'chat' && link.binding?.sel === m.sel) link.binding = { ...link.binding, chat: m.chat, cached: !!m.cached };
   if (currentNavigation && m.t === 'attachFailed') link.binding = null;
   if (currentNavigation && m.t === 'thread' && link.binding?.sel !== m.sel) {
@@ -132,14 +136,14 @@ function receiveForegroundEvent(link, m, resumed = false) {
   else if (m.t === 'docs') showDocs(m);
   else if (m.t === 'settings' || m.t === 'params') receiveSettingSheet(m);
   else if (m.t === 'codexAccount') {
-    if (currentApp === 'codex' && m.sel === viewSel) applyCodexAccount(m);
+    if (agentFlag(currentApp, 'menu', 'perAccountQuota') && m.sel === viewSel) applyCodexAccount(m);
   }
   else if (m.t === 'codexGoal') receiveCodexGoal(m);
   else if (m.t === 'usage') {
-    if (currentApp === 'fusion' || !windowReady || !viewSel || m.sel !== viewSel) return;
-    if (currentApp === 'codex' && m.account != null && m.account !== codexAccounts.get(quotaKey())) return;
+    if (!windowReady || !viewSel || m.sel !== viewSel) return;
+    if (agentFlag(currentApp, 'menu', 'perAccountQuota') && m.account != null && m.account !== codexAccounts.get(quotaKey())) return;
     if (m.plan) { appPlans = { ...appPlans, [currentApp]: m.plan }; updateTitle(); }
-    renderQuota(m);
+    renderQuota(m, link.socket);
     if (!m.automatic) finishPending(['正在读取额度…', '正在读取上下文…']);
   }
   else if (m.t === 'fastState') {
@@ -183,7 +187,7 @@ function receiveForegroundEvent(link, m, resumed = false) {
     const original = submittedMessages.findLast(row => row.scope === scope && row.queueId === m.id);
     const recovered = original?.text || m.text;
     text.value = text.value.trim() ? `${text.value.replace(/\s+$/, '')}\n${recovered}` : recovered;
-    if (currentApp === 'devin') text.dispatchEvent(new Event('input', { bubbles: true }));
+    if (agentFlag(currentApp, 'composer', 'resyncOnInput')) text.dispatchEvent(new Event('input', { bubbles: true }));
     else autosize();
     text.focus();
     status('已取出，放回输入框');

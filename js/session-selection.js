@@ -125,7 +125,7 @@ function receiveChat(m) {
     if (m.chat && !m.cached && !m.chat.readonly) capabilityBlock = '';
     const preview = chatBySel.get(chatCacheKey(m.sel || viewSel));
     // Codex unmounts the transcript while its generated-image editor is open.
-    const obscured = currentApp === 'codex' && !!m.chat?.imagePreview;
+    const obscured = agentFlag(currentApp, 'chat', 'passiveImagePreview') && !!m.chat?.imagePreview;
     const retain = obscured && m.chat.items.length === 0 && preview?.items.length > 0 && preview.thread === m.chat.thread;
     const chat = retain ? { ...preview, ...m.chat, items: preview.items } : m.chat;
     if (chat) cacheChat(m.sel || viewSel, chat);
@@ -176,15 +176,12 @@ function applyCodexAccount(value) {
   const key = quotaKey(), previous = codexAccounts.get(key);
   if (previous !== value.account) {
     codexAccounts.set(key, value.account);
-    quotaCache.delete(key);
-    renderQuota({ missing: true, quota: [], limits: [] });
+    invalidateQuotaAccount(currentComputer()?.id || '', viewSel, value.account);
   }
-  appPlans = { ...appPlans, codex: value.plan || '' };
+  appPlans = { ...appPlans, [currentApp]: value.plan || '' };
   updateTitle();
 }
 function applySelection(m, clearChat = true) {
-  const fusionChanged = 'fusionController' in m;
-  if (fusionChanged) activeFusionController = m.fusionController;
   if (m.app) {
     currentApp = m.app;
     currentAppName = agentNames[currentApp] || I18N.tr('当前应用');
@@ -220,12 +217,11 @@ function applySelection(m, clearChat = true) {
     ...selection,
     selections: { ...here.selections, [id]: selection, [m.app || currentApp]: { id, ...selection } },
   });
-  if (currentApp === 'codex' && m.codexAccount) applyCodexAccount(m.codexAccount);
+  if (agentFlag(currentApp, 'menu', 'perAccountQuota') && m.codexAccount) applyCodexAccount(m.codexAccount);
   if (changed) { mirroredDraft = ''; restoreDraft(); renderAttachments([]); if (!m.home) send({ t: 'attachments' }); }
   const cachedAgents = agentLists.get(agentListKey());
   if (cachedAgents && m.threadId) setAgentList(agentListKey(), cachedAgents.map(a => ({ ...a, current: agentThreadKey(a) === agentThreadKey({ id: m.threadId }) })));
   if (m.project != null) currentProject = m.project;
-  if (fusionChanged) paintFusionRun(null);
   updateTitle();
   if (clearChat && changed) renderChat(null, false, true);
 }
@@ -233,7 +229,7 @@ function applySelection(m, clearChat = true) {
 function receiveAttached(m, resumed) {
   if (m.closed) {
     const [app, windowId, threadId] = viewSel.split('|');
-    if (m.app === 'codex' && app === m.app && m.windowId === windowId && threadId
+    if (agentFlag(m.app, 'window', 'resumeThreadSocket') && app === m.app && m.windowId === windowId && threadId
         && mode === 'chat' && windowReady && !selectedConversation.navigation) {
       const computer = currentComputer()?.id;
       const remote = ovRecs().some(row => row.comp === computer && row.app === app && row.threadId === threadId && row.host);
@@ -269,7 +265,7 @@ function receiveAttached(m, resumed) {
   scheduleLatency();
   $('dot').className = 'ok';
   status(mode === 'chat' ? selectedConversation.navigation?.message || '正在加载对话…' : '已连接');
-  $('titleText').textContent = m.app === 'devin' ? 'Devin agent' : agentNames[m.app] || winLabel(m.title).name;
+  $('titleText').textContent = agentUi[m.app]?.window?.conversationTitle || agentNames[m.app] || winLabel(m.title).name;
   currentProject = m.app === 'fusion' ? '' : (m.project ?? winLabel(m.title).name);
   updateAppText(); updateTitle();
   if (selectedConversation.ready) confirmNavigation();
@@ -277,7 +273,7 @@ function receiveAttached(m, resumed) {
   renderContext(null);
   $('quotaMeters').innerHTML = '';
   $('quotaMeters').title = '';
-  renderQuota({ missing: true, quota: [], limits: [] });
+  resetQuotaMeters();
   if (selectedConversation.ready) send({ t: 'appTheme', dark: document.documentElement.dataset.theme !== 'light' });
   if (m.initial) selectedConversation.metadataWindow = `${connGen}|${currentApp}|${m.windowId || ''}`;
   if (mode !== 'chat' && selectedConversation.ready) refreshSelectionMetadata(m.initial === true);

@@ -76,7 +76,7 @@ function trackSettingsCommand(message) {
   } else if (message.t === 'pickMenu') {
     message.requestId = ++settingsRequestId;
     modelSwitchRequest = { ...owner, requestId: message.requestId, kind: message.kind };
-  } else if (currentApp === 'codex' && ['settings', 'codexInstructions'].includes(message.t)) {
+  } else if (agentFlag(currentApp, 'menu', 'instructionSettings') && ['settings', 'codexInstructions'].includes(message.t)) {
     message.requestId = ++settingsRequestId;
     settingReplies.clear();
     settingReplies.set(message.requestId, { ...owner, epoch: sheetEpoch, text: message.text });
@@ -194,7 +194,7 @@ function finishModelPick(m) {
   if (m.kind === 'fast') return finishFastPick();
   if (m.kind === 'permission' && permissionMenuReceipt()) {
     menuCache.delete(menuCacheKey('permission'));
-    if (m.ok && currentApp === 'codex' && lastChat?.thread === viewSel.split('|').at(-1))
+    if (m.ok && agentFlag(currentApp, 'menu', 'showInlineSettings') && lastChat?.thread === viewSel.split('|').at(-1))
       queueChatRender({ ...lastChat, permission: m.label }, false, viewSel);
     if (m.ok) status(`已切换到 ${m.label}`);
     return;
@@ -282,9 +282,9 @@ function requestMenu(kind, loadingMsg, anchor) {
   const part = /^fusion-(lead|effort|sidekick)$/.test(kind) ? kind.slice(7) : '';
   if (part && ws?.settingsContract !== 1) return showMenuError(kind, '请更新电脑端中继后读取 Fusion 配置', options);
   const command = () => part ? { t: 'fusionOptions', part } : { t: 'openMenu', kind };
-  const cached = currentApp === 'codex' && ['permission', 'fast'].includes(kind) ? null : menuCache.get(menuCacheKey(kind));
+  const cached = agentFlag(currentApp, 'menu', 'refreshPermissionAndFast') && ['permission', 'fast'].includes(kind) ? null : menuCache.get(menuCacheKey(kind));
   if (cached) {
-    const localNavigation = currentApp === 'codex' && sheetKind === 'menu'
+    const localNavigation = agentFlag(currentApp, 'menu', 'inlineSettingsNavigation') && sheetKind === 'menu'
       && ['model', 'effort'].includes(menuSheetKind) && ['model', 'effort'].includes(kind) && menuSheetKind !== kind;
     showMenu(kind, cached.items, cached.max, cached.fusion, cached.fast, cached.model, !localNavigation, cached.pricing, options);
     const epoch = sheetEpoch;
@@ -354,17 +354,16 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, op
   const part = picking ? kind.slice(7) : '';
   const rows = (items || []).map(it => {
     const perm = kind === 'permission' ? PERM_LABEL[it.label] : null;
-    const speedOption = currentApp === 'codex' && kind === 'fast';
+    const speedOption = agentFlag(currentApp, 'menu', 'inlineFastChoice') && kind === 'fast';
     const detail = speedOption ? it.description : it.desc && modeDesc(it);
     const effort = kind === 'effort' ? { low: '低', medium: '中', high: '高', xhigh: '很高', ultra: '最高', max: '最大', 'extra high': '很高' }[it.label.toLowerCase()] : '';
     const shown = perm ? `${esc(perm[0])}<span class="sub">${esc(perm[1])}</span>` : effort ? `${esc(effort)} · ${esc(it.label)}` : esc(it.label);
     const pick = picking
       ? `<button class="opt ${it.checked ? 'cur' : ''}" data-ui-key="${esc(JSON.stringify([kind, it.id ?? it.label]))}" data-fusion-pick="${esc(part)}" data-label="${esc(it.label)}"><span class="lbl">${esc(it.label)}${modelPricingHtml(it.pricing, it.checked)}</span></button>`
-      : `<button class="opt ${it.checked ? 'cur' : ''}" data-ui-key="${esc(JSON.stringify([kind, it.id ?? it.label]))}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${['codex', 'claude'].includes(currentApp) && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--status-wait)">⚠</span>' : ''}</button>`;
+      : `<button class="opt ${it.checked ? 'cur' : ''}" data-ui-key="${esc(JSON.stringify([kind, it.id ?? it.label]))}" data-kind="${kind}" data-label="${esc(it.label)}"${it.disabled ? ' disabled' : ''}${speedOption ? ` data-speed-id="${esc(it.id ?? '')}"` : ''}${agentFlag(currentApp, 'menu', 'modelUsesNativeId') && kind === 'model' ? ` data-model-id="${esc(it.id)}"` : ''}><span class="lbl">${shown}${detail ? `<span class="sub">${esc(detail)}</span>` : ''}${modelPricingHtml(it.pricing, it.checked)}</span>${it.label === 'Bypass Permissions' ? '<span class="tag" style="color:var(--status-wait)">⚠</span>' : ''}</button>`;
     return it.params ? `<div class="optRow">${pick}<button class="paramBtn" data-params="${esc(it.id)}" data-plabel="${esc(it.label)}">参数</button></div>` : pick;
   }).join('');
-  const agentRow = '';
-  const speed = currentApp === 'codex' ? fast?.items : null;
+  const speed = agentFlag(currentApp, 'menu', 'inlineFastChoice') ? fast?.items : null;
   const selectedSpeed = speed?.find(row => row.checked)?.label;
   const fastRow = supportsCapability('fast') && fast && !fusion && kind !== 'fast'
     ? speed ? `<button class="opt" data-speed-open><span class="lbl">速度${selectedSpeed ? `<span class="sub">${esc(selectedSpeed)}</span>` : ''}</span></button>`
@@ -375,9 +374,9 @@ function showMenu(kind, items, max, fusion, fast, model, refreshing, pricing, op
   const navigation = picking ? '<button class="opt" data-model-back>← 返回模型配置</button>'
     : kind === 'fast' ? '<button class="opt" data-model-back>← 返回模型列表</button>'
     : kind === 'effort' ? `<button class="opt" data-model-back>← 返回模型列表</button><p>${esc(model || lastChat?.model || '')}</p>${!items?.length ? '<p class="hint">这个模型没有可选的思考强度。</p>' : ''}` : '';
-  const done = kind === 'effort' && currentApp !== 'cursor' ? '<button class="opt" data-model-done>完成</button>' : '';
+  const done = kind === 'effort' && !agentFlag(currentApp, 'menu', 'autoCloseEffort') ? '<button class="opt" data-model-done>完成</button>' : '';
   const priceSummary = kind === 'effort' && pricing && !items?.length ? `<div class="hint">${modelPricingHtml(pricing, true)}</div>` : '';
-  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''} <span class="hint" data-menu-state role="status">${refreshing ? '更新中…' : ''}</span></h3>` + navigation + agentRow + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, { ...options, identity: kind });
+  openSheet('menu', `<h3>${MENU_TITLE[kind] || ''} <span class="hint" data-menu-state role="status">${refreshing ? '更新中…' : ''}</span></h3>` + navigation + (picking ? '' : fusionBlock(fusion)) + effortEntry + fastRow + maxRow + rows + priceSummary + done, { ...options, identity: kind });
   if (refreshing) $('sheet').setAttribute('aria-busy', 'true');
   else $('sheet').removeAttribute('aria-busy');
 }
@@ -473,7 +472,7 @@ function projectSheetOwner(element = $('sheet')) {
   return owner ? JSON.parse(owner.dataset.projectContext) : null;
 }
 function sendProjectAction(message, owner) {
-  return owner ? fusionProjectAction(message, owner) : send(message);
+  return send(message);
 }
 function openProjectPicker() {
   if (projectEntry?.source === 'computer') {
@@ -522,7 +521,7 @@ function applyFastState(m) {
     cached.fast = m.fast;
     if (m.fusion) cached.fusion = m.fusion;
   }
-  if (currentApp === 'codex' && m.fast?.items && sheetKind === 'menu' && menuSheetKind === 'fast') {
+  if (agentFlag(currentApp, 'menu', 'inlineFastChoice') && m.fast?.items && sheetKind === 'menu' && menuSheetKind === 'fast') {
     showMenu('fast', m.fast.items);
     return;
   }

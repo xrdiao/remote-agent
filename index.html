@@ -34,23 +34,25 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <title>Remote Agent</title>
-<link rel="stylesheet" href="css/tokens.css?v=600">
-<link rel="stylesheet" href="css/base.css?v=600">
-<link rel="stylesheet" href="css/components.css?v=600">
-<link rel="stylesheet" href="css/overview.css?v=600">
-<link rel="stylesheet" href="css/chat.css?v=600">
-<link rel="stylesheet" href="css/graph.css?v=600">
-<link rel="stylesheet" href="css/screen.css?v=600">
-<link rel="stylesheet" href="css/overlays.css?v=600">
-<link rel="stylesheet" href="css/motion.css?v=600">
-<link rel="stylesheet" href="css/phone-control.css?v=600">
-<link rel="modulepreload" href="vendor/preact.mjs?v=600">
-<link rel="modulepreload" href="vendor/htm.mjs?v=600">
+<link rel="stylesheet" href="css/tokens.css?v=614">
+<link rel="stylesheet" href="css/base.css?v=614">
+<link rel="stylesheet" href="css/components.css?v=614">
+<link rel="stylesheet" href="css/overview.css?v=614">
+<link rel="stylesheet" href="css/chat.css?v=614">
+<link rel="stylesheet" href="css/fusion-session.css?v=614">
+<link rel="stylesheet" href="css/driver-appearance.css?v=614">
+<link rel="stylesheet" href="css/graph.css?v=614">
+<link rel="stylesheet" href="css/screen.css?v=614">
+<link rel="stylesheet" href="css/overlays.css?v=614">
+<link rel="stylesheet" href="css/motion.css?v=614">
+<link rel="stylesheet" href="css/phone-control.css?v=614">
+<link rel="modulepreload" href="vendor/preact.mjs?v=614">
+<link rel="modulepreload" href="vendor/htm.mjs?v=614">
 <link rel="stylesheet" href="vendor/xterm.css?v=6.0.0">
-<link rel="stylesheet" href="glass-tokens.css?v=600">
-<link rel="stylesheet" href="glass-fields.css?v=600">
-<link rel="stylesheet" href="glass-controls.css?v=600">
-<link rel="stylesheet" href="glass-composer.css?v=600">
+<link rel="stylesheet" href="glass-tokens.css?v=614">
+<link rel="stylesheet" href="glass-fields.css?v=614">
+<link rel="stylesheet" href="glass-controls.css?v=614">
+<link rel="stylesheet" href="glass-composer.css?v=614">
 </head>
 <body>
 <nav id="rail" aria-label="导航"></nav>
@@ -64,8 +66,6 @@
     </div>
   <div class="seg"><button id="tabChat" class="on"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/></svg><span class="segLabel">对话</span></button><button id="tabTerm"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span class="segLabel">终端</span></button></div>
   <button id="menuBtn" aria-label="菜单"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg></button>
-  <div id="fusionHeader" hidden><button class="fusion-on-desktop" data-fusion-relations="" aria-label="Agent 关系与分工"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="logo-fusion.svg#fusion"/></svg></button></div>
-  <div id="fusionTaskStrip" hidden></div>
   <div id="sessionQuick" aria-label="会话工具" hidden>
     <button type="button" data-session-tool="model">模型</button>
     <button type="button" data-session-tool="permission">权限</button>
@@ -103,7 +103,7 @@
       <button id="cachedMore" hidden></button>
       <button id="taskChip" hidden></button>
       <div id="sessionNotice" hidden role="status"></div>
-      <div id="fusionWelcome" hidden><h2>自主编排</h2><p>配置主 Agent 后输入任务；你始终与主 Agent 对话。</p></div>
+      <div id="fusionWelcome" hidden></div>
       <div id="items"></div>
       <div id="empty" hidden>没找到聊天面板。<br><span id="emptyHint"></span></div>
     </div>
@@ -153,14 +153,11 @@
   </section>
 </main>
 
-<button id="fusionScrim" data-fusion-collapse aria-label="收起 Agent 关系与分工" hidden></button>
-<aside id="fusionPanel" aria-label="Agent 关系与分工" hidden><div id="fusionPanelBody"></div></aside>
 
 <footer>
   <div class="attachmentRow" hidden><div id="attachments"></div></div>
   <div id="mentionBox" hidden></div>
   <div id="mathPrev" hidden></div>
-  <div id="fusionBar" hidden></div>
   <div class="composerBox">
   <div id="chatTools">
     <button id="pickModel" class="dd" title="更换模型"><span id="pickModelLabel">模型</span></button>
@@ -174,7 +171,6 @@
     <button id="pickDir" hidden></button>
     <button type="button" id="pickDiff" hidden>Diff</button>
     <button id="newChat">＋ 新建</button>
-    <div id="fusionConfig" hidden><button data-fusion-config class="dd">主 Agent 配置</button><button data-fusion-tasks class="dd">任务与证据</button></div>
   </div>
   <button id="composerFold" type="button" title="收起输入框" aria-label="收起输入框" aria-expanded="true" aria-controls="text"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
   <div id="termTools" hidden>
@@ -287,56 +283,57 @@
   <input id="scannerFile" type="file" accept="image/*" hidden>
 </div>
 
-<script src="i18n.js?v=600"></script>
-<script src="js/shared-rules.js?v=600"></script>
-<script src="js/ui-helpers.js?v=600"></script>
-<script src="js/agent-catalog.js?v=600"></script>
-<script src="js/core.js?v=600"></script>
-<script src="js/gate.js?v=600"></script>
-<script src="js/scanner.js?v=600"></script>
-<script src="js/auth.js?v=600"></script>
-<script src="js/hub-mobile.js?v=600"></script>
-<script src="js/fusion.js?v=600"></script>
-<script src="js/net.js?v=600"></script>
-<script src="js/computer-connection.js?v=600"></script>
-<script src="js/command-transport.js?v=600"></script>
-<script src="js/desktop-operations.js?v=600"></script>
-<script src="js/connection-resume.js?v=600"></script>
-<script src="js/session-selection.js?v=600"></script>
-<script src="js/relay-events.js?v=600"></script>
-<script src="js/source-ref.js?v=600"></script>
-<script src="js/peers.js?v=600"></script>
-<script src="js/phone-control.js?v=600"></script>
-<script src="js/sheet-core.js?v=600"></script>
-<script src="js/sheet-agents.js?v=600"></script>
-<script src="js/sheet-menus.js?v=600"></script>
-<script src="js/sheet-devices.js?v=600"></script>
-<script src="js/sheet-usage.js?v=600"></script>
-<script src="js/sheet-main-menu.js?v=600"></script>
-<script src="js/notify.js?v=600"></script>
-<script src="js/ra-core-ui.js?v=600"></script>
-<script src="js/overview.js?v=600"></script>
-<script src="js/mode.js?v=600"></script>
+<script src="js/agent-catalog.js?v=614"></script>
+<script src="i18n.js?v=614"></script>
+<script src="js/shared-rules.js?v=614"></script>
+<script src="js/ui-helpers.js?v=614"></script>
+<script src="js/core.js?v=614"></script>
+<script src="js/gate.js?v=614"></script>
+<script src="js/scanner.js?v=614"></script>
+<script src="js/auth.js?v=614"></script>
+<script src="js/hub-mobile.js?v=614"></script>
+<script src="js/fusion.js?v=614"></script>
+<script src="js/net.js?v=614"></script>
+<script src="js/computer-connection.js?v=614"></script>
+<script src="js/command-transport.js?v=614"></script>
+<script src="js/desktop-operations.js?v=614"></script>
+<script src="js/connection-resume.js?v=614"></script>
+<script src="js/session-selection.js?v=614"></script>
+<script src="js/relay-events.js?v=614"></script>
+<script src="js/source-ref.js?v=614"></script>
+<script src="js/peers.js?v=614"></script>
+<script src="js/phone-control.js?v=614"></script>
+<script src="js/sheet-core.js?v=614"></script>
+<script src="js/sheet-agents.js?v=614"></script>
+<script src="js/sheet-menus.js?v=614"></script>
+<script src="js/sheet-devices.js?v=614"></script>
+<script src="js/sheet-usage.js?v=614"></script>
+<script src="js/sheet-main-menu.js?v=614"></script>
+<script src="js/notify.js?v=614"></script>
+<script src="js/ra-core-ui.js?v=614"></script>
+<script src="js/overview.js?v=614"></script>
+<script src="js/mode.js?v=614"></script>
 <script src="markdown-it/markdown-it-15.0.3.min.js"></script>
-<script src="js/markdown.js?v=600"></script>
-<script src="js/chat.js?v=600"></script>
-<script src="js/chat-transcript.js?v=600"></script>
-<script src="js/history.js?v=600"></script>
-<script src="js/files.js?v=600"></script>
-<script src="js/transfer.js?v=600"></script>
-<script src="js/screen.js?v=600"></script>
+<script src="js/markdown.js?v=614"></script>
+<script src="js/chat.js?v=614"></script>
+<script src="js/chat-transcript.js?v=614"></script>
+<script src="js/fusion-session.js?v=614"></script>
+<script src="js/history.js?v=614"></script>
+<script src="js/files.js?v=614"></script>
+<script src="js/transfer.js?v=614"></script>
+<script src="js/screen.js?v=614"></script>
 <script src="vendor/xterm.js?v=6.0.0"></script>
-<script src="js/terminal.js?v=600"></script>
-<script src="js/composer-operations.js?v=600"></script>
-<script src="js/composer.js?v=600"></script>
-<script src="js/latency.js?v=600"></script>
-<script src="js/image-editor.js?v=600"></script>
-<script src="js/voice.js?v=600"></script>
-<script src="js/local-voice.js?v=600"></script>
-<script src="js/ui-bridge.js?v=600"></script>
-<script type="module" src="js/ui-store.js?v=600"></script>
-<script type="module" src="js/overview-views.js?v=600"></script>
-<script type="module" src="js/overview-graph.js?v=600"></script>
-<script src="js/control-surfaces.js?v=600"></script>
+<script src="js/terminal.js?v=614"></script>
+<script src="js/composer-operations.js?v=614"></script>
+<script src="js/composer.js?v=614"></script>
+<script src="js/latency.js?v=614"></script>
+<script src="js/image-editor.js?v=614"></script>
+<script src="js/voice.js?v=614"></script>
+<script src="js/local-voice.js?v=614"></script>
+<script src="js/ui-bridge.js?v=614"></script>
+<script type="module" src="js/ui-store.js?v=614"></script>
+<script type="module" src="js/overview-views.js?v=614"></script>
+<script type="module" src="js/overview-graph.js?v=614"></script>
+<script src="js/control-surfaces.js?v=614"></script>
 </body>
 </html>

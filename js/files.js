@@ -4,7 +4,7 @@ $('vWrap').classList.toggle('on', store.get('wrap') !== 'off');
 
 let viewing = null;
 let editing = false;
-let editBase = '', saving = null;
+let editBase = '', editDraft = null, saving = null;
 let fileRequestId = 0, saveRequestId = 0;
 let filePdf = null;
 let readingFile = null;
@@ -138,6 +138,38 @@ function dirtyEdit() {
   const box = $('vEditBox');
   return editing && box && box.value !== editBase;
 }
+function projectEditorText(source, before, after, preferred) {
+  if (before === after) return source;
+  const countBreaks = value => value.split('\n').length - 1;
+  const endings = source.match(/\r\n|[\r\n]/g) || [];
+  const firstEnding = endings[0] || preferred;
+  if (endings.every(ending => ending === firstEnding))
+    return firstEnding === '\n' ? after : after.replaceAll('\n', firstEnding);
+
+  // Textarea normalizes newlines. Keep separators outside the changed span,
+  // reusing each replaced separator before borrowing one for added lines.
+  let start = 0, end = before.length, nextEnd = after.length;
+  while (start < end && start < nextEnd && before[start] === after[start]) start++;
+  while (end > start && nextEnd > start && before[end - 1] === after[nextEnd - 1]) { end--; nextEnd--; }
+  const first = countBreaks(before.slice(0, start));
+  const removed = countBreaks(before.slice(start, end));
+  const added = countBreaks(after.slice(start, nextEnd));
+  const nearby = endings[first + Math.max(0, removed - 1)] || endings[first - 1];
+  const inserted = Array.from({ length: added }, (_, i) => i < removed ? endings[first + i] : nearby);
+  const next = [...endings.slice(0, first), ...inserted, ...endings.slice(first + removed)];
+  let index = 0;
+  return after.replace(/\n/g, () => next[index++]);
+}
+
+function refreshEditorDraft() {
+  const value = $('vEditBox').value;
+  if (value !== editDraft.value) {
+    const preferred = viewing.text.match(/\r\n|[\r\n]/)?.[0] || '\n';
+    editDraft = { value, text: projectEditorText(editDraft.text, editDraft.value, value, preferred) };
+  }
+  return editDraft;
+}
+
 function stopVideo() {
   if (filePdf) {
     filePdf.controller.abort();
@@ -245,6 +277,7 @@ function openChatImage(source, imageId = '') {
 }
 function leaveEdit() {
   editing = false;
+  editDraft = null;
   $('vBody').classList.remove('editing');
   $('vEdit').textContent = '编辑';
   $('vWrap').hidden = false;
@@ -543,7 +576,8 @@ function onSaved(m) {
     return;
   }
   viewing.sha256 = m.sha256;
-  viewing.text = editBase = submitted.text;
+  viewing.text = submitted.text;
+  editBase = submitted.value;
   viewing.hl = null;
   viewing.size = m.size;
   fileSaveStatus(submitted, '已保存');
@@ -574,13 +608,18 @@ function editorStatus(message, ok = true) {
 }
 function saveEdit() {
   if (!editing || saving) return;
+  const draft = refreshEditorDraft();
+  if (draft.value === editBase) {
+    editDraft = { value: editBase, text: viewing.text };
+    return editorStatus('文件未修改');
+  }
   const source = viewing.source;
   const conversation = source?.capability === 'chat-file';
   if (!source || conversation && !source.isCurrent()) return editorStatus('文件来源会话已切换，请返回该会话后保存', false);
   const link = source.link();
   if (!link || conversation && (!authed || ws !== link.socket)) return editorStatus('未连接，文件未发送保存，请重试', false);
   const submitted = saving = { requestId: ++saveRequestId, viewRequestId: fileRequestId, path: viewing.path,
-    host: viewing.host || '', text: $('vEditBox').value, source };
+    host: viewing.host || '', ...draft, source };
   $('vEdit').disabled = true;
   fileSaveStatus(submitted, '正在保存…');
   const message = { t: conversation ? 'saveFile' : 'saveComputerFile', requestId: submitted.requestId,
@@ -623,16 +662,20 @@ $('vEdit').onclick = () => {
   if (!viewing?.text && viewing?.text !== '') return;
   if (!editing) {
     editing = true;
-    editBase = viewing.text;
     $('vBody').classList.add('editing');
     $('vBody').innerHTML = '<textarea id="vEditBox" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>';
     $('vEditBox').value = viewing.text;
+    editBase = $('vEditBox').value;
+    editDraft = { value: editBase, text: viewing.text };
     $('vEdit').textContent = '保存';
     $('vWrap').hidden = true;
     $('vFind').hidden = true;
     $('vTools').hidden = false;
     $('vChanges').hidden = true;
-    $('vEditBox').addEventListener('input', () => { if (!$('vSearch').hidden) findInFile(0); });
+    $('vEditBox').addEventListener('input', () => {
+      refreshEditorDraft();
+      if (!$('vSearch').hidden) findInFile(0);
+    });
     $('vEditBox').focus();
     return;
   }

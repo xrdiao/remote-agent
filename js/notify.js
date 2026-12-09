@@ -219,14 +219,9 @@ function winTargetPending(target) {
 }
 function openWin(id) {
   const parsed = noticeTarget(id);
-  const target = parsed && { ...parsed, computer: parsed.computer || currentComputer()?.id || '' };
-  if (target?.phoneConversation) {
-    closeSheet();
-    if (mode !== 'chat') setMode('chat', false);
-  }
-  const reuse = mode === 'chat' && currentApp === 'codex' && target && !target.project
-    && winTargetReady({ ...target, threadId: undefined });
+  if (!parsed) return false;
   const before = currentComputer()?.id;
+  const target = { ...parsed, computer: parsed.computer || before || '' };
   const here = rememberNotice(id);
   if (!here) return false;
   if (before !== here.id) {
@@ -234,13 +229,25 @@ function openWin(id) {
       const url = new URL('./', here.discovery);
       url.hash = new URLSearchParams({ win: id }).toString();
       openComputerEntry(url.href, here.id);
-    } else useComputer(loadComputers().findIndex(c => c.id === here.id));
+    } else {
+      pendingNotice = id;
+      useComputer(loadComputers().findIndex(c => c.id === here.id));
+    }
     return true;
   }
+  if (target.phoneConversation || mode !== 'chat') closeSheet();
+  if (mode !== 'chat') setMode('chat', false);
   if (!authed) { pendingNotice = id; return false; }
   if (winTargetPending(target)) return true;
+  const reuse = agentFlag(currentApp, 'window', 'resumeThreadSocket') && !target.project && winTargetReady({ ...target, threadId: undefined });
   if (reuse && here.threadId) return openPickedSession(`thread:${here.windowId}:${here.threadId}`, '', false, target);
   return send({ t: 'attach', id: here.win, windowId: here.windowId || '', threadId: here.threadId || '', ...(here.project ? { project: here.project } : {}) }, target);
+}
+function openPendingNotice() {
+  const notice = window.AgentRemoteApp?.takeOpenWin?.() || pendingNotice;
+  if (!notice) return false;
+  pendingNotice = '';
+  return openWin(notice);
 }
 window.openWin = openWin;
 let winBinding = null;
@@ -311,7 +318,7 @@ window.addEventListener('pagehide', suspendComputerConnections);
 
 async function runAgentMenuAction(id, action, extra, target, entry) {
   if (target) {
-    const pending = !target.fusion && action === 'rename' ? ovToast(`<span>${ovT('正在重命名…')}</span>`, null, true) : null;
+    const pending = action === 'rename' ? ovToast(`<span>${ovT('正在重命名…')}</span>`, null, true) : null;
     const feedback = (message, ok = true) => {
       if (pending) ovToast(`<span>${esc(I18N.tr(message))}</span>`);
       else status(message, ok);
@@ -319,15 +326,15 @@ async function runAgentMenuAction(id, action, extra, target, entry) {
     try {
       const result = await ovManageSession(target, action, extra);
       if (action === 'fork') return feedback('已分叉会话 ' + result.thread_id);
-      feedback(action === 'favorite' ? extra.favorite ? '已收藏' : '已取消收藏' : target.fusion
-        ? action === 'rename' ? '已重命名工作台' : action === 'stop' ? '已请求停止工作台' : '已删除工作台' : action === 'rename' ? '已重命名会话' : action === 'close' ? '已关闭会话' : '已删除／归档会话');
+      feedback(action === 'favorite' ? extra.favorite ? '已收藏' : '已取消收藏'
+        : action === 'rename' ? '已重命名会话' : action === 'close' ? '已关闭会话' : '已删除／归档会话');
     } catch (error) { feedback(error.message, false); }
     finally { pending?.remove(); }
     return;
   }
   projectEntry = entry;
   if (action === 'favorite') return setAgentFavorite(id, extra.favorite);
-  send(currentApp === 'codex' ? { t: action === 'rename' ? 'codexRename' : 'codexArchive', id, ...extra }
+  send(agentFlag(currentApp, 'window', 'legacyThreadActions') ? { t: action === 'rename' ? 'codexRename' : 'codexArchive', id, ...extra }
     : { t: 'sessionManage', id, action, ...extra });
   return renderAgentList();
 }
@@ -379,15 +386,11 @@ $('sheet').addEventListener('click', async e => {
     const target = agentActionTarget, app = target?.app || currentApp, entry = projectEntry;
     if (b.dataset.agentAction === 'read') {
       closeSheet();
-      if (target?.fusion) {
-        const run = fusionWorkspaces.get(target.comp)?.runs.find(row => row.id === target.threadId);
-        if (run && fusionReadResult(run)) ovRender();
-      } else if (target && ovMarkRead(target.key, target.run)) ovRender();
+      if (target && ovMarkRead(target.key, target.run)) ovRender();
       return;
     }
     if (b.dataset.agentAction === 'copyLink') return copyText(b.dataset.copyLink, b.querySelector('.lbl'), false);
     if (b.dataset.agentAction === 'open') {
-      if (target?.fusion) return openFusionController(target.comp, target.threadId);
       if (target) { closeSheet(); return ovOpenSession(target.key, ovTarget(target)); }
       return openPickedSession(id, name);
     }
@@ -406,24 +409,13 @@ $('sheet').addEventListener('click', async e => {
       return runAgentMenuAction(id, 'close', {}, target, entry);
     }
     if (b.dataset.agentAction === 'rename') {
-      const next = window.prompt(target?.fusion ? I18N.tr('新的工作台名称') : '新的会话名称', name);
+      const next = window.prompt('新的会话名称', name);
       if (!next?.trim()) return;
       closeSheet();
-      if (!target || target.fusion) status('正在重命名…');
+      if (!target) status('正在重命名…');
       return runAgentMenuAction(id, 'rename', { name: next.trim().slice(0, 80) }, target, entry);
     }
-    if (target?.fusion) {
-      const action = b.dataset.agentAction;
-      if (action === 'tasks' || action === 'config') {
-        closeSheet(); return readFusionView(target.comp, target.threadId, action);
-      }
-      if (action === 'stop') { closeSheet(); return runAgentMenuAction(id, action, {}, target, entry); }
-      if (action === 'remove') {
-        if (!await ask(I18N.tr('删除这个工作台及其绑定的主／子 Agent？对应原生会话将按软件能力删除或归档，执行记录保留。') + '\n' + name, I18N.tr('删除工作台'))) return;
-        closeSheet(); return runAgentMenuAction(id, action, {}, target, entry);
-      }
-    }
-    if (b.dataset.agentAction === 'delete' || (b.dataset.agentAction === 'archive' && app !== 'codex')) {
+    if (b.dataset.agentAction === 'delete' || (b.dataset.agentAction === 'archive' && !agentFlag(app, 'window', 'legacyThreadActions'))) {
       const action = b.dataset.agentAction, label = action === 'delete' ? '删除' : '归档';
       if (!await ask(`${label}「${name}」？`, label)) return;
       closeSheet(); status(`正在${label}…`);
@@ -572,7 +564,7 @@ $('sheet').addEventListener('click', async e => {
       return send({ t: 'pickMenu', kind: 'codex-chat', label: 'Rename', name });
     }
     // Full access requires a deliberate second confirmation before the native RPC.
-    const confirmFullAccess = currentApp === 'codex' && b.dataset.kind === 'permission'
+    const confirmFullAccess = agentFlag(currentApp, 'menu', 'confirmFullAccess') && b.dataset.kind === 'permission'
       && b.dataset.label === 'Full access' && !b.classList.contains('cur');
     if (confirmFullAccess && !await ask('确定把所选 Codex 会话切换为「完全访问」？\n这允许访问网络与本机文件，并取消常规工具审批。正在生成的轮次只有审批审核方式可能立即更新，完整沙箱策略从下一轮生效。', '确认完全访问')) return;
     // Bypass Permissions lets the Agent run every tool call (commands, edits, deletes) without asking.
@@ -587,7 +579,7 @@ $('sheet').addEventListener('click', async e => {
     if (ws?.settingsContract !== 1 && !['codex-chat', 'model', 'effort'].includes(b.dataset.kind)) beginSwitch(b.dataset.kind);
     return send({ t: 'pickMenu', kind: b.dataset.kind, label: b.dataset.label,
       ...(confirmFullAccess ? { confirmFullAccess: true } : {}),
-      ...(['codex', 'claude'].includes(currentApp) && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });
+      ...(agentFlag(currentApp, 'menu', 'modelUsesNativeId') && b.dataset.kind === 'model' ? { name: b.dataset.modelId } : {}) });
   }
   if (b.dataset.chopen) { const diff = changeFiles.find(f => f.name === b.dataset.chopen)?.diff || ''; closeSheet(); return openFile(b.dataset.chopen, diff, true); }
   if (b.dataset.ch) {
@@ -638,7 +630,7 @@ $('sheet').addEventListener('click', async e => {
   else if (act === 'agentStart') return connLaunch();
   else if (act === 'agentInstall') {
     const a = CONN_AGENTS.find(a => a.app === b.dataset.agent);
-    openSheet('agent-install', `<h3>${esc(a.name)} · ${I18N.tr('安装与启动')}</h3><p>${I18N.tr('请在电脑端安装对应应用；Codex 需先安装 VS Code，再安装 Codex 扩展并登录。')}</p><p>${I18N.tr('安装后使用仓库的启动脚本开启调试端口，再返回重新检测。')}</p><pre>Linux: ./scripts/start-${a.app}.sh<br>Windows: window_start/start-agents.ps1 -Apps ${a.app}</pre><p class="hint">${I18N.tr('macOS 请在电脑端以远程调试模式启动应用，当前不支持远程启动。')}</p><button class="opt" data-act="agentManager">返回 Agent 管理</button>`);
+    openSheet('agent-install', `<h3>${esc(a.name)} · ${I18N.tr('安装与启动')}</h3><p>${I18N.tr('请在电脑端安装并登录对应的原生 CLI，再返回重新检测。')}</p><button class="opt" data-act="agentManager">返回 Agent 管理</button>`);
   }
   else if (act === 'localVoiceMenu') return showLocalVoiceMenu();
   else if (act === 'voiceBack') return showMainMenu();
@@ -649,7 +641,7 @@ $('sheet').addEventListener('click', async e => {
   else if (act === 'transfer') return openTransfer();
   else if (act === 'model') return requestMenu('model', '读取模型列表…');
   else if (act === 'mode') return requestMenu('mode', '读取模式列表…', b);
-  else if (act === 'permission') return requestMenu(currentApp === 'devin' && !lastChat?.permission ? 'mode' : 'permission', '读取权限…', b);
+  else if (act === 'permission') return requestMenu(agentFlag(currentApp, 'menu', 'modeAsPermission') && !lastChat?.permission ? 'mode' : 'permission', '读取权限…', b);
   else if (act === 'agentsRefresh') return openAgentList(true);
   else if (act === 'projects') return openProjectPicker();
   else if (act === 'projectNewChat') { if (projectEntry?.source === 'computer') ovShowConversation(); closeSheet(); status('正在新建对话…'); return send({ t: 'newProjectChat' }); }

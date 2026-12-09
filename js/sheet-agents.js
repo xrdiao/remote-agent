@@ -38,14 +38,14 @@ function interruptSessionBatch() {
   status('批量操作已中断，请刷新列表确认已完成结果', false);
 }
 function showProjectWindows(m) {
-  openSheet('project-windows', `<h3>项目窗口</h3>${m.reason ? `<p class="hint">${esc(m.reason)}</p>` : ''}<button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-enabled="${m.enabled ? '0' : '1'}"><span class="lbl">自动关闭空闲窗口</span><span class="switch${m.enabled ? ' on' : ''}"></span></button><label class="pSec">空闲分钟数<input ${m.supported === false ? 'disabled' : ''} data-window-idle type="number" min="1" value="${m.idleMinutes}"></label>${m.windows.map(w => `<div class="pSec">${esc(({cursor:'Cursor',devin:'Devin',codex:'Codex'})[w.app] + ' · ' + w.title)}</div><div class="hint">${esc(w.root)}<br>${esc(w.reason || (w.owned ? '已纳入自动管理' : '未纳入自动管理'))}</div><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-owned="${w.owned ? '0' : '1'}">${w.owned ? '退出自动管理' : '纳入自动管理'}</button><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-keep="${w.keep ? '0' : '1'}">${w.keep ? '取消保留' : '始终保留此窗口'}</button>`).join('')}`);
+  openSheet('project-windows', `<h3>项目窗口</h3>${m.reason ? `<p class="hint">${esc(m.reason)}</p>` : ''}<button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-enabled="${m.enabled ? '0' : '1'}"><span class="lbl">自动关闭空闲窗口</span><span class="switch${m.enabled ? ' on' : ''}"></span></button><label class="pSec">空闲分钟数<input ${m.supported === false ? 'disabled' : ''} data-window-idle type="number" min="1" value="${m.idleMinutes}"></label>${m.windows.map(w => `<div class="pSec">${esc((agentNames[w.app] || w.app) + ' · ' + w.title)}</div><div class="hint">${esc(w.root)}<br>${esc(w.reason || (w.owned ? '已纳入自动管理' : '未纳入自动管理'))}</div><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-owned="${w.owned ? '0' : '1'}">${w.owned ? '退出自动管理' : '纳入自动管理'}</button><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-keep="${w.keep ? '0' : '1'}">${w.keep ? '取消保留' : '始终保留此窗口'}</button>`).join('')}`);
   $('sheet').querySelector('[data-window-idle]').onchange = e => send({ t: 'projectWindowSet', change: { idleMinutes: Number(e.target.value) } });
 }
 const agyOrderingKey = (id, windowId = currentComputer()?.windowId) =>
-  'transport:' + JSON.stringify([currentComputer()?.id || currentComputer()?.key || '', windowId === 'desktop' ? 'agy:desktop' : 'agy:acp', id]);
-const agentOpenedKey = (thread, windowId) => currentApp === 'agy' ? agyOrderingKey(thread, windowId)
+  'transport:' + JSON.stringify([currentComputer()?.id || currentComputer()?.key || '', agentUi[currentApp]?.context?.orderingTransports?.[windowId] || agentUi[currentApp]?.context?.orderingTransports?.default, id]);
+const agentOpenedKey = (thread, windowId) => agentFlag(currentApp, 'context', 'cachePerTransportProject') ? agyOrderingKey(thread, windowId)
   : `${currentComputer()?.id || ''}|${currentAppName}|${thread}`;
-const agentUsageKey = (id, windowId) => currentApp === 'agy' ? agyOrderingKey(id, windowId)
+const agentUsageKey = (id, windowId) => agentFlag(currentApp, 'context', 'cachePerTransportProject') ? agyOrderingKey(id, windowId)
   : `${currentComputer()?.id || currentComputer()?.key || ''}|${currentApp || currentAppName}|${id}`;
 const agentFilterKey = () => `${currentComputer()?.id || currentComputer()?.key || ''}|${currentApp || currentAppName}`;
 const agentFilterLabels = { all: '全部', common: '常用' };
@@ -60,7 +60,7 @@ function setAgentFilter(value) {
 }
 function agentThreadKey(a, app = currentApp) {
   if (a.threadId) return a.threadId;
-  return RemoteAgentRules.parseSessionRef(app, a.id);
+  return RemoteAgentRules.parseSessionRef(agentUi[app]?.window, a.id);
 }
 function legacyAgentLibrary() {
   const entries = new Map();
@@ -70,7 +70,7 @@ function legacyAgentLibrary() {
     if (!prefix) continue;
     const [appName, ...parts] = key.slice(prefix.length).split('|');
     const app = appName.toLowerCase();
-    const id = RemoteAgentRules.parseSessionRef(app, parts.join('|'));
+    const id = RemoteAgentRules.parseSessionRef(agentUi[app]?.window, parts.join('|'));
     if (!executionAppIds.includes(app) || !id || /^(?:pick|new|win|window|project-new):/.test(id)) continue;
     const entry = entries.get(app + '|' + id) || { app, id };
     if (agentFavorites[key]) entry.favorite = true;
@@ -172,7 +172,7 @@ function rememberAgentOpen(m) {
   const target = /^(?:thread|win|new):([^:]+)(?::(.+))?$/.exec(pendingAgentOpen);
   const matched = pendingAgentOpen.startsWith('thread:')
     ? agentThreadKey({ id: pendingAgentOpen }, m.app) === m.threadId
-    : m.app === 'codex' ? target && m.windowId === target[1] && (!target[2] || m.threadId === target[2]) : pendingAgentOpen === m.threadId;
+    : agentFlag(m.app, 'window', 'compositeThreadKey') ? target && m.windowId === target[1] && (!target[2] || m.threadId === target[2]) : pendingAgentOpen === m.threadId;
   if (!m.closed && pendingAgentOpen && matched && m.threadId) {
     const now = Date.now(), openedKey = agentOpenedKey(m.threadId, m.windowId), usageKey = agentUsageKey(m.threadId, m.windowId);
     agentOpened[openedKey] = now;
@@ -185,7 +185,7 @@ function rememberAgentOpen(m) {
 }
 const KIND_TAG = { agents: 'Agents', ssh: 'SSH', local: '本地' };
 
-// Cursor titles look like "file.py — Folder [SSH: host]"; the window is identified by folder (+ host), not the open file.
+// Editor titles can look like "file.py — Folder [SSH: host]"; the window is identified by folder (+ host), not the open file.
 function cleanWindowTitle(title) {
   return RemoteAgentRules.cleanWindowTitle(title);
 }
@@ -248,8 +248,7 @@ function paintRail() {
   const { entries, missingAgents } = windowEntries();
   entries.sort((a, b) => a.app.localeCompare(b.app));
   const collapsed = railCollapsed();
-  const fusion = !!currentFusionRun();
-  const sig = JSON.stringify([currentApp, fusion, mode, I18N.lang, currentComputer()?.name || '', $('dot').className, collapsed,
+  const sig = JSON.stringify([currentApp, mode, I18N.lang, currentComputer()?.name || '', $('dot').className, collapsed,
     entries.map(w => [w.id, w.app, w.transportLabel, windowEntryCurrent(w, entries), appPlans[w.app] || '']), missingAgents]);
   // Latency probes only make sense where the badges render.
   const railOn = document.body.matches('.split');
@@ -259,7 +258,7 @@ function paintRail() {
   const agentRows = entries.map(w => {
     const plan = !w.transportLabel && appPlans[w.app] ? `<span class="tag">${esc(appPlans[w.app])}</span>` : '';
     const label = w.transportLabel || names[w.app] || w.app;
-    return `<button class="railRow ${!fusion && windowEntryCurrent(w, entries) ? 'cur' : ''}" data-win="${esc(w.id)}" title="${esc(label)}"><span class="railLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(label)}</span>${plan}${w.windowId ? '' : `<span class="latency muted" data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span>`}</button>`;
+    return `<button class="railRow ${windowEntryCurrent(w, entries) ? 'cur' : ''}" data-win="${esc(w.id)}" title="${esc(label)}"><span class="railLogo" data-logo="${esc(w.app)}"></span><span class="lbl">${esc(label)}</span>${plan}${w.windowId ? '' : `<span class="latency muted" data-latency="${esc(w.id)}">${latencyMarkup(w.id)}</span>`}</button>`;
   }).join('')
     + (missingAgents.length ? `<button class="railRow" data-rail="windows" title="${esc(I18N.tr('启动未打开的 Agent'))}"><span class="railIc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span><span class="lbl">${I18N.tr('启动未打开的 Agent')}</span></button>` : '');
   const row = (act, label, svg, cur) => `<button class="railRow${cur ? ' cur' : ''}" data-rail="${act}" title="${esc(I18N.tr(label))}"><span class="railIc">${svg}</span><span class="lbl">${I18N.tr(label)}</span></button>`;
@@ -278,10 +277,10 @@ function paintRail() {
     <div class="railComputer"><img src="logo.png" alt=""><button class="railComputerName" data-rail="computers" title="${esc(I18N.tr('切换电脑'))}">${esc(currentComputer()?.name || 'Remote Agent')}</button><span class="railDot${$('dot').classList.contains('ok') ? ' ok' : ''}"></span><button class="railToggle" data-rail="toggle" title="${I18N.tr(toggleLabel)}" aria-label="${I18N.tr(toggleLabel)}">${icRail}</button></div>
     <div class="pSec">Agent</div>
     ${agentRows}
-    <button class="railRow${fusion ? ' cur' : ''}" data-rail="fusion" title="Fusion"><span class="railLogo" data-logo="fusion"></span><span class="lbl">Fusion</span></button>
+    <button class="railRow" data-rail="fusion" title="Fusion"><span class="railLogo" data-logo="fusion"></span><span class="lbl">Fusion</span></button>
     <div class="pSec">${I18N.tr('工作区')}</div>
     ${row('agents', '项目/会话', icFolder)}
-    ${supportsCapability('editor', ['cursor', 'devin', 'codex'].includes(currentApp)) ? row('editor', 'Editor', icEdit) : ''}
+    ${supportsCapability('editor', agentFlag(currentApp, 'window', 'desktopEditorFallback')) ? row('editor', 'Editor', icEdit) : ''}
     ${row('mode-chat', '对话', icChat, mode === 'chat')}
     ${row('mode-terminal', '终端', icTerm, mode === 'terminal')}
     <div class="pSec">${I18N.tr('工具')}</div>
@@ -297,10 +296,7 @@ $('rail')?.addEventListener('click', e => {
   if (!b) return;
   if (b.dataset.win) return switchToWindow(b.dataset.win);
   const act = b.dataset.rail;
-  if (act === 'fusion') {
-    if (currentFusionRun()) { fusionPanelOpen = true; fusionPanelCollapsed = false; readFusionView(currentFusionRun().computer, currentFusionRun().id, 'tasks'); }
-    else { ovBackToBoard(); ovMove({ level: 'fusion', proj: null, open: null }); }
-  }
+  if (act === 'fusion') { ovBackToBoard(); ovMove({ level: 'fusion', proj: null, open: null }); }
   else if (act === 'windows') { send({ t: 'windows' }); showWindows(b); }
   else if (act === 'computers') showComputers();
   else if (act === 'agents') openAgentList();
@@ -318,12 +314,12 @@ $('rail')?.addEventListener('click', e => {
   }
 });
 
-// Devin: which of its two surfaces the desktop shows (chat.surface). Cursor never sets it.
+// Devin: which of its two surfaces the desktop shows (chat.surface).
 let currentSurface = null;
 function paintSurface() {
-  const devin = currentApp === 'devin';
-  document.body.classList.toggle('devin', devin);
-  $('pickEditor').hidden = !supportsCapability('editor', ['cursor', 'devin', 'codex'].includes(currentApp));
+  const bodyClasses = knownAgentCatalog.map(entry => entry.window?.bodyClass).filter(Boolean);
+  for (const name of bodyClasses) document.body.classList.toggle(name, name === agentUi[currentApp]?.window?.bodyClass);
+  $('pickEditor').hidden = !supportsCapability('editor', agentFlag(currentApp, 'window', 'desktopEditorFallback'));
   $('pickAgents').textContent = '项目/会话';
 }
 function startEditor() {
@@ -339,7 +335,7 @@ function showComputerActions(id, app = '') {
   if (!entry?.c) return;
   const metadata = linkForComputerKey(entry.c.key)?.metadata;
   const catalog = metadata?.get('agentCatalog')?.agents || [];
-  app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || 'cursor';
+  app ||= list.find(w => w.windowId === entry.c.windowId)?.app || list[0]?.app || publicAgentCatalog.find(entry => entry.window?.preferredDesktop)?.app;
   const attr = `data-computer-id="${esc(id)}"`;
   const services = metadata?.get('windows')?.list || [];
   const agentRank = key => {
@@ -383,7 +379,7 @@ function agentButton(a, showProject = false) {
   if (a.loadWindow) return `<button class="opt" data-project-load="${esc(a.loadWindow)}">${esc(a.title)}</button>`;
   const tags = a.running ? '<span class="tag">运行中</span>' : '';
   const main = `<button class="opt ${a.current ? 'cur' : ''}" data-agent="${esc(a.id)}" data-agent-title="${esc(a.title)}">${label}${tags}</button>`;
-  if (a.ui || (!String(a.id || '').startsWith('thread:') && !['Cursor', 'Devin'].includes(currentAppName))) return main;
+  if (a.ui || (!String(a.id || '').startsWith('thread:') && !['Grok Build', 'Devin'].includes(currentAppName))) return main;
   const favorite = !!a.favorite;
   return `<div class="optRow">${main}<button type="button" class="agentFavBtn${favorite ? ' on' : ''}" data-agent-favorite="${esc(a.id)}" data-agent-favorite-value="${favorite ? '0' : '1'}" title="${favorite ? '取消常用' : '设置为常用'}" aria-label="${favorite ? '取消常用' : '设置为常用'}">${favorite ? '★' : '☆'}</button><button type="button" class="agentMoreBtn" data-agent-menu="${esc(a.id)}" data-agent-menu-title="${esc(a.title)}" title="更多操作" aria-label="更多操作">…</button></div>`;
 }
@@ -410,28 +406,25 @@ function agentFilterSlider(filters) {
 function showAgentActions(id, title, actions = null, target = null, anchor) {
   agentActionTarget = target;
   const current = !target && (agentLists.get(agentListKey()) || []).find(a => a.id === id);
-  const codexThread = (target ? target.app === 'codex' : currentAppName === 'Codex') && String(id).startsWith('thread:');
+  const codexThread = agentFlag(target?.app || currentApp, 'window', 'compositeThreadKey') && String(id).startsWith('thread:');
   const favorite = target ? target.favorite : agentFavoriteState(id);
-  const fusion = target?.fusion;
   const disabled = target?.off ? ' disabled' : '';
   const nativeDisabled = target?.off || target?.dormant ? ' disabled' : '';
   const rows = [
-    current?.current ? '' : `<button class="opt" data-agent-action="open" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${target?.dormant && !target.workspace ? ' disabled' : ''}><span class="lbl">${fusion ? I18N.tr('打开主对话') : '打开会话'}</span></button>`,
-    (fusion ? target.resultKey && ['done', 'err'].includes(target.state)
-      : target?.state === 'done' || target?.state === 'err' && ovFailureMarker(target.run))
+    current?.current ? '' : `<button class="opt" data-agent-action="open" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${target?.dormant && !target.workspace ? ' disabled' : ''}><span class="lbl">打开会话</span></button>`,
+    (target?.state === 'done' || target?.state === 'err' && ovFailureMarker(target.run))
       ? '<button class="opt" data-agent-action="read"><span class="lbl">已读</span></button>' : '',
     `<button class="opt" data-agent-action="favorite" data-agent-action-id="${esc(id)}"${disabled}><span class="lbl">${target ? favorite ? '取消收藏' : '收藏' : favorite ? '取消常用' : '设置为常用'}</span></button>`,
     codexThread ? `<button class="opt" data-agent-action="copyLink" disabled aria-busy="${!target?.off}"><span class="lbl">复制会话链接</span></button>` : '',
-    ...(actions || (codexThread ? ['rename', 'archive'] : [])).map(action => `<button class="opt${['delete', 'archive', 'remove'].includes(action) ? ' danger' : ''}" data-agent-action="${action}" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${nativeDisabled}><span class="lbl">${fusion ? I18N.tr(({ tasks: '查看任务', config: '工作台设置', rename: '重命名', stop: '停止工作台', remove: '删除工作台' })[action]) : ({ rename: '重命名', delete: '删除', fork: '分叉会话', close: '关闭会话' })[action] || (codexThread ? '删除／归档' : '归档')}</span></button>`),
+    ...(actions || (codexThread ? ['rename', 'archive'] : [])).map(action => `<button class="opt${['delete', 'archive', 'remove'].includes(action) ? ' danger' : ''}" data-agent-action="${action}" data-agent-action-id="${esc(id)}" data-agent-action-title="${esc(title)}"${nativeDisabled}><span class="lbl">${({ rename: '重命名', delete: '删除', fork: '分叉会话', close: '关闭会话' })[action] || (codexThread ? '删除／归档' : '归档')}</span></button>`),
     target?.off ? '<div class="hint">电脑离线，连接后可管理会话</div>' : target?.dormant ? '<div class="hint">项目窗口已关闭，打开对话后可重命名或归档／删除</div>' : actions === null && !codexThread ? '<div class="hint">正在读取会话操作…</div>' : '',
   ].filter(Boolean).join('');
-  const owner = (target ? `<div class="hint">${esc(ovCompName(target.comp))} · ${esc(target.projName)} · ${esc(ovAgName(target))}</div>` : '')
-    + (fusion && target.removal ? `<div class="hint">${I18N.tr('原生会话清理')} ${target.removal.done}/${target.removal.total}${target.removal.error ? `<br>${esc(target.removal.target.app)} · ${esc(target.removal.target.label || I18N.tr('主 Agent'))}：${esc(I18N.tr(target.removal.error))}` : ''}</div>` : '');
+  const owner = target ? `<div class="hint">${esc(ovCompName(target.comp))} · ${esc(target.projName)} · ${esc(ovAgName(target))}</div>` : '';
   openSheet('agent-actions', `<h3>${esc(title)}</h3>${owner}${rows || '<div class="hint">没有可用操作。</div>'}`,
     anchor ? { anchor, placement: 'popover' } : undefined);
   if (codexThread && !target?.off) {
     const requestId = ++agentActionRequest;
-    const copyTarget = target || { comp: currentComputer().id, win: 'codex', windowId: id.split(':')[1], threadId: agentThreadKey({ id }, 'codex') };
+    const copyTarget = target || { comp: currentComputer().id, win: currentApp, windowId: id.split(':')[1], threadId: agentThreadKey({ id }, currentApp) };
     const active = () => sheetKind === 'agent-actions' && agentActionTarget === target && agentActionRequest === requestId;
     ovSessionRequest(copyTarget, 'copyLink').then(value => {
       if (!active()) return;
@@ -534,8 +527,8 @@ function showAgents(list) {
   if (keep) {
     const template = document.createElement('template');
     template.innerHTML = html;
-    const old = [...$('sheet').children];
-    syncChildren($('sheet'), [...template.content.children].map(node => old.find(el => el.outerHTML === node.outerHTML) || node));
+    const sheet = $('sheet');
+    syncChildren(sheet, matchUiChildren([...sheet.children], [...template.content.children], node => node.outerHTML));
   } else openSheet('agents', html);
   if (keep) requestAnimationFrame(() => {
     if (sheetKind !== 'agents' || revision !== projectRevealRevision) return;
@@ -612,16 +605,16 @@ function showAgentManager(refresh = false) {
   const known = rows.filter(a => a.installed === true), unknown = rows.filter(a => a.installed === null), missing = rows.filter(a => a.installed === false);
   const row = a => {
     const ready = agentReports.get(agentComputerKey())?.find(r => r.app === a.app)?.windows;
-    if (a.app === 'opencode') {
+    if (agentFlag(a.app, 'window', 'manualServerEndpoint')) {
       const note = connLaunchNote(a) || (ready || a.running ? '已连接' : a.reason || '未启动 · 点击启动后在后台运行');
-      return `<label class="opt agentManageRow"><span class="optLogo" data-logo="opencode"></span><span class="lbl">OpenCode<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="opencode" aria-label="OpenCode" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label>`;
+      return `<label class="opt agentManageRow"><span class="optLogo" data-logo="${esc(a.app)}"></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span>${a.installed === true ? `<input type="checkbox" data-agent-start="${esc(a.app)}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label>`;
     }
     if (a.onDemand) {
       const note = ready ? '已连接' : agentAvailabilityNote(a) || (a.installed ? '按需运行，无需启动' : '未安装');
       return `<label class="opt agentManageRow"><span class="optLogo" data-logo="${esc(a.app)}"></span><span class="lbl">${esc(a.name)}<span class="sub">${esc(I18N.tr(note))}</span></span></label>`;
     }
     const note = ready ? '已连接' : connLaunchNote(a) || agentAvailabilityNote(a) || (a.installed === null ? '安装状态待确认' : '');
-    return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="logo-${a.app}-dark.svg" alt=""><img class="on-light" src="logo-${a.app}-light.svg" alt=""></span><span class="lbl">${esc(a.name)}${note ? `<span class="sub">${esc(I18N.tr(note))}</span>` : ''}</span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
+    return `<label class="opt agentManageRow"><span class="cTile cBrand agentManageLogo"><img class="on-dark" src="${esc(agentBrand(a.app, 'dark'))}" alt=""><img class="on-light" src="${esc(agentBrand(a.app, 'light'))}" alt=""></span><span class="lbl">${esc(a.name)}${note ? `<span class="sub">${esc(I18N.tr(note))}</span>` : ''}</span>${a.installed === true ? `<input type="checkbox" data-agent-start="${a.app}" aria-label="${esc(a.name)}" ${selected.includes(a.app) ? 'checked' : ''}>` : ''}</label><details data-compatibility-app="${a.app}" ${compatibilityOpen.has(compatibilityKey(a.app)) ? 'open' : ''}><summary>${esc(I18N.tr('版本与适配'))}</summary><pre class="hint">${esc(compatibilityText(a.app))}</pre><button class="opt" data-compatibility-refresh="${a.app}">${esc(I18N.tr('重新检查适配'))}</button></details>`;
   };
   openSheet('agent-manager', `<h3>Agent 管理</h3><p class="hint">${esc(currentComputer()?.name || I18N.tr('当前电脑'))} · ${I18N.tr('选择仅记录启动偏好，不会关闭正在运行的 Agent。')}</p>
     <div class="optRow"><button class="opt" data-act="agentRefresh">重新检测</button><button class="opt" data-act="agentBack">返回菜单</button></div>
@@ -630,7 +623,7 @@ function showAgentManager(refresh = false) {
     <button class="opt" data-act="agentStart" ${selectedLaunchAgents().length ? '' : 'disabled'}>启动所选 Agent</button></section>
     ${unknown.length ? `<section class="agentManageSection"><div class="pSec">待确认</div>${unknown.map(row).join('')}</section>` : ''}
     <section class="agentManageSection"><div class="pSec">未安装</div>${missing.map(a => `<button class="opt" data-act="agentInstall" data-agent="${a.app}"><span class="lbl">${a.name}<span class="sub">查看安装与启动指引</span></span><span class="tag">›</span></button>`).join('') || '<p class="hint">没有未安装的 Agent</p>'}</section>` : ''}
-    <p class="hint">${I18N.tr('Codex 需要 VS Code 和 Codex 扩展；调试端口未开启不代表没有安装。')}</p>`);
+    <p class="hint">${I18N.tr('Codex 需要已登录的 Codex CLI。')}</p>`);
 }
 
 function bindAgentManagementSheetEvents() {

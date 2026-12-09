@@ -35,7 +35,7 @@ function stopComputerProbe(link) { link.probe = null; }
 function probeComputerSocket(link) {
   if (!link.authed || link.socket?.readyState !== 1 || link.probe) return;
   link.probe = { checkedAt: Date.now(), missed: 0 };
-  link.send({ t: 'ping', visible: link.socket === ws && conversationVisible() });
+  link.send({ t: 'ping', visible: link.socket === ws && notifyConversationVisible() });
 }
 // Count unanswered checks while the page runs; a suspended page does not consume
 // its response budget. Both normal heartbeats and foreground restoration use this probe.
@@ -165,7 +165,6 @@ async function openComputerSocket(computer, relay) {
       error: [link.error, 'WebSocket 关闭码 ' + event.code, link.closeSource || 'transport', new Date().toISOString(),
         `lastRx ${link.lastRx ? Date.now() - link.lastRx : 0}ms`].filter(Boolean).join(' · ') };
     ovRender();
-    disconnectFusionNative(expectedId);
     if (link.closed) link.closed(event);
     else disconnectPendingSends(expectedId);
     waitFileSave(expectedId);

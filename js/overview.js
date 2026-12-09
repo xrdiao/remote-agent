@@ -85,7 +85,7 @@ const ovFmt = ms => {
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 };
-const ovAg = app => `<span class="ov-ag">${agentBrandFiles[app]
+const ovAg = app => `<span class="ov-ag">${agentUi[app]?.brand
   ? `<img src="${agentBrand(app)}" alt="">`
   : `<img class="on-dark" src="${agentBrand(app, 'dark')}" alt=""><img class="on-light" src="${agentBrand(app, 'light')}" alt="">`}</span>`;
 const ovLogo = (inner, cls = '') => `<span class="ov-logo${cls}">${inner}</span>`;
@@ -113,7 +113,7 @@ const ovCompName = id => ovList.find(e => e.id === id)?.name || '';
 const ovSessionIdentity = r => r.key;
 const ovCanManage = r => !!r && !r.fusion && !r.off && !!r.threadId;
 const ovTransportStatus = id => /:(?:acp|app-server|agent-sdk|server|http)$/.test(id || '') ? ovT('后台')
-  : /:(?:cdp|desktop)$/.test(id || '') ? ovT('桌面同步') : '';
+  : /:desktop$/.test(id || '') ? ovT('桌面同步') : '';
 const ovContext = r => [r.projName, ovAgName(r), ovTransportStatus(r.transport) || r.transportLabel].filter(Boolean).join(' · ');
 const ovOn = e => ovComputerStatus(e) === 'online';
 
@@ -351,8 +351,7 @@ function ovRecsOf(e, st) {
   }
   return out;
 }
-const ovRecs = () => [...ovList.flatMap(e => ovSt.get(e.id)?.data ? ovRecsOf(e, ovSt.get(e.id)) : []),
-  ...(ovS.level === 'favorites' ? fusionWorkbenchRecords().filter(row => row.favorite) : [])];
+const ovRecs = () => ovList.flatMap(e => ovSt.get(e.id)?.data ? ovRecsOf(e, ovSt.get(e.id)) : []);
 function ovMatches(query, ...values) {
   return !query || values.some(value => String(value || '').toLocaleLowerCase().includes(query));
 }
@@ -524,7 +523,7 @@ function ovSessTile(r, attention = false) {
     ${!open && !ovBatch && opening && html`<small class=${'ov-opening' + (opening.phase === 'error' ? ' ov-opening-error' : '')} role="status">${opening.message}</small>`}
     ${ovBatch && ovCanManage(r) && html`<span class="ov-check" aria-hidden="true">${selected ? '✓' : ''}</span>`}
     <span class="ov-logo"><${Markup} class="ov-inline-icon" content=${ovAg(r.app)}/></span>
-    ${open && html`<span class="ov-usage" data-ov-preserve="" data-ov-quota-key=${quotaKey(r.comp, `${r.app}|${r.windowId || ''}`)}></span>`}
+    ${open && html`<span class="ov-usage" data-ov-preserve="" data-ov-quota-key=${quotaKey(r.comp, `${r.app}|${target.windowId || r.windowId || ''}|${target.threadId || ''}`)}></span>`}
     ${!open && html`<span class="ov-card-surface" aria-hidden="true"></span>`}
     <div class="ov-state"><span class="ov-badge">${label}</span><span class="ov-time">${ovTime(r)}</span></div>
     <div class="ov-title ovRaw" title=${r.title}>${needsAttention ? ovAgName(r) : r.title || ovAgName(r)}</div>
@@ -570,20 +569,14 @@ function ovNavigationChanged(navigation, phase, message) {
 }
 function ovUsageHtml(key, scope) {
   const { context, quota } = ovComposerReady(key) ? currentUsageMeters()
-    : { context: ovPreviews.get(key)?.value?.context, quota: cachedQuotaMeters(scope) };
-  const used = context?.pct == null || context.pct === '' ? null
-    : meterPercent(context.basis === 'remaining' ? 100 - context.pct : context.pct);
-  const meters = [...(used != null ? [{ label: '上下文', pct: used, basis: 'used' }] : []),
-    ...headlineQuota(quota.filter(item => item.pct != null))];
-  return meters.map(item => {
-    const pct = item.pct;
-    const label = esc(`${I18N.tr(item.label)} · ${meterValue(item)}`);
-    return `<svg viewBox="0 0 32 32" role="img" aria-label="${label}"><title>${label}</title>
+    : { context: ovPreviews.get(key)?.value?.context, quota: cachedQuotaSnapshot(scope) };
+  const rawPct = numericMeter(context?.pct);
+  const pct = rawPct === null ? null : meterPercent(context.basis === 'remaining' ? 100 - rawPct : rawPct);
+  const label = esc(`${I18N.tr('上下文')} · ${meterValue({ pct, basis: 'used' })}`);
+  return (pct === null ? '' : `<svg viewBox="0 0 32 32" role="img" aria-label="${label}"><title>${label}</title>
       <circle class="ov-meter-track" cx="16" cy="16" r="13" />
-      <circle class="ov-meter-${item.label === '上下文' ? 'context' : 'quota'}" cx="16" cy="16" r="13"
-        pathLength="100" stroke-dasharray="${pct} ${100 - pct}" transform="rotate(-90 16 16)" />
-      <text x="16" y="16" dy=".35em" text-anchor="middle">${pct}</text></svg>`;
-  }).join('');
+      <circle class="ov-meter-context" cx="16" cy="16" r="13" pathLength="100" stroke-dasharray="${pct} ${100 - pct}" transform="rotate(-90 16 16)" />
+      <text x="16" y="16" dy=".35em" text-anchor="middle">${pct}</text></svg>`) + quotaMetersHtml(quota);
 }
 function ovUpdateUsage() {
   if (document.body.classList.contains('conv')) return;
@@ -707,12 +700,11 @@ function ovEmpty(text, detail = '') {
   return html`<div class="ov-empty">${text}${detail && html`<small>${detail}</small>`}</div>`;
 }
 function ovScopedTile(row) {
-  return row.fusion ? fusionWorkbenchTile(ovList.find(entry => entry.id === row.comp),
-    fusionWorkspaces.get(row.comp).runs.find(run => run.id === row.threadId)) : ovSessTile(row);
+  return ovSessTile(row);
 }
 function ovBoard(all, projs, scoped) {
   const { html } = globalThis.RaBridge?.overviewViews;
-  if (ovS.level === 'fusion') return [fusionHomeSummary(), fusionAttention(), fusionBoard(), RaCoreUI.work()];
+  if (ovS.level === 'fusion') return [fusionBoard(), RaCoreUI.work()];
   if (ovS.level === 'devices') return RaCoreUI.devices(ovList);
   if (ovS.view === 'graph') {
     const graph = globalThis.RaBridge?.overviewGraph;
@@ -799,11 +791,7 @@ function ovPatch(container, html) {
     node.getAttribute('data-ov-session') || node.getAttribute('data-ov-menu') || node.getAttribute('data-ov-node') || node.getAttribute('data-ov-input') || node.getAttribute('data-ov-scroll')
       || node.getAttribute('data-id') || node.getAttribute('data-v') || node.getAttribute('class')?.split(' ')[0] || ''].join('|') : node.nodeName;
   const patch = (parent, next) => {
-    const previous = [...parent.childNodes], pool = new Map();
-    for (const node of previous) { const k = key(node); if (!pool.has(k)) pool.set(k, []); pool.get(k).push(node); }
-    const children = [...next.childNodes].map(wanted => {
-      const node = pool.get(key(wanted))?.shift();
-      if (!node) return wanted;
+    const children = matchUiChildren([...parent.childNodes], [...next.childNodes], key, (node, wanted) => {
       if (node.nodeType === 1 && node.hasAttribute('data-ov-preserve')) return node;
       if (node === active && node.hasAttribute('data-ov-input') && composing) return node;
       if (node.isEqualNode(wanted)) return node;
@@ -815,17 +803,12 @@ function ovPatch(container, html) {
       }
       return node;
     });
-    // Moving a focused editor or held microphone would cancel IME input or pointer capture.
-    const pinned = children.findIndex(node => node.contains(anchor));
-    let before = pinned >= 0 ? children[pinned] : parent.firstChild;
-    for (let i = pinned - 1; i >= 0; i--) { if (children[i].nextSibling !== before) parent.insertBefore(children[i], before); before = children[i]; }
-    before = pinned >= 0 ? children[pinned].nextSibling : parent.firstChild;
-    for (let i = pinned + 1; i < children.length; i++) { if (children[i] !== before) parent.insertBefore(children[i], before); before = children[i].nextSibling; }
-    const kept = new Set(children);
-    if (ovToolState && previous.some(node => !kept.has(node) && node.contains(mentionInput))) {
-      mentionHide(mentionInput); mentionInput = text;
-    }
-    for (const node of previous) if (!kept.has(node)) node.remove();
+    syncChildren(parent, children, { anchor, beforeRemove(removed) {
+      if (ovToolState && removed.some(node => node.contains(mentionInput))) {
+        mentionHide(mentionInput);
+        mentionInput = text;
+      }
+    } });
   };
   patch(container, template.content);
   for (const input of container.querySelectorAll('[data-ov-input]')) ovPaintComposerInput(input);
@@ -939,7 +922,7 @@ function ovRestore(st) {
   for (const id of st?.ovCollapsed || []) ovCollapsed.add(id);
   ovExpanded.clear();
   for (const id of st?.ovExpanded || []) ovExpanded.add(id);
-  if (['fusion', 'favorites'].includes(ovS.level)) refreshFusionWorkspace();
+  if (ovS.level === 'fusion') refreshFusionWorkspace();
   ovRender(true, st?.ovScroll || 0);
 }
 function ovMove(change, push = false) {
@@ -950,7 +933,7 @@ function ovMove(change, push = false) {
   const depth = history.state?.ovDepth || 0;
   const immediate = change.level !== undefined || change.view !== undefined || change.status !== undefined || change.comp !== undefined && !push;
   Object.assign(ovS, change);
-  if (['fusion', 'favorites'].includes(ovS.level)) refreshFusionWorkspace();
+  if (ovS.level === 'fusion') refreshFusionWorkspace();
   history[push ? 'pushState' : 'replaceState']({ ...ovHistory(0), ovDepth: depth + Number(push) }, '');
   // A ViewTransition callback may be delayed when the paired browser is not
   // foregrounded. Commit primary tab/filter changes synchronously so the DOM
@@ -1044,7 +1027,7 @@ async function ovSend(key, act, extra, ok) {
 }
 async function ovSessionRequest(r, action, extra = {}) {
   const entry = ovList.find(e => e.id === r.comp), route = '/api/overview/session';
-  if (r.fusion || ['rename', 'archive', 'delete', 'remove'].includes(action)) {
+  if (['rename', 'archive', 'delete', 'remove', 'close'].includes(action)) {
     const link = linkForComputerKey(entry.c.key), device = link?.auth?.device;
     const target = { ...ovTarget(r), action, ...extra }, identity = JSON.stringify([device, target]);
     const existing = desktopOperations.find(request => request.overview === identity);
@@ -1068,11 +1051,8 @@ async function ovManageSession(r, action, extra = {}) {
   ovBusy.add(r.key); ovRender();
   try {
     const value = await ovSessionRequest(r, action, extra);
-    if (r.fusion) fusionUpdateWorkspace(r.comp, value.run);
-    else {
-      if (action === 'rename') await ovStOf(r.comp).flight;
-      await ovFetch(ovList.find(e => e.id === r.comp));
-    }
+    if (action === 'rename') await ovStOf(r.comp).flight;
+    await ovFetch(ovList.find(e => e.id === r.comp));
     return value;
   } finally { ovBusy.delete(r.key); ovRender(); }
 }
@@ -1100,10 +1080,9 @@ $('sheet').addEventListener('click', e => {
   }
 });
 function ovSessionMenu(key, anchor) {
-  const r = ovRecs().find(r => r.key === key) || fusionWorkbenchRecords().find(r => r.key === key);
+  const r = ovRecs().find(r => r.key === key);
   if (!r) return;
-  if (r.fusion) return showAgentActions(r.threadId, r.title, ['tasks', 'config', 'rename', 'stop', 'remove'], r, anchor);
-  const id = r.app === 'codex' ? `thread:${r.windowId}:${r.threadId}` : r.threadId;
+  const id = agentFlag(r.app, 'window', 'compositeThreadKey') ? `thread:${r.windowId}:${r.threadId}` : r.threadId;
   showAgentActions(id, r.title, null, r, anchor);
 }
 function ovMarkRead(key, run) {
@@ -1311,7 +1290,7 @@ async function ovOpen(target, diff = false) {
   if (target.win === 'fusion' && ovS.level !== 'favorites') { ovS.level = 'fusion'; ovS.proj = null; ovSaveHistory(); }
   const json = JSON.stringify(target), e = ovList.find(x => x.id === target.computer);
   if (e.c.key === currentComputer()?.key) return openWin(json);
-  const resume = mode === 'chat' && target.win.split(':')[0] === 'codex' && !e.foreign && resumableComputerSocket(e.c);
+  const resume = mode === 'chat' && agentFlag(target.win.split(':')[0], 'window', 'resumeThreadSocket') && !e.foreign && resumableComputerSocket(e.c);
   if (resume && computerBindingReady(resume)) {
     ovEnterRequested = false;
     const changing = useComputer(e.index), generation = connGen;
@@ -1325,6 +1304,7 @@ async function ovOpen(target, diff = false) {
   useComputer(loadComputers().findIndex(c => c.key === here.key));
 }
 function conversationVisible() { return document.visibilityState === 'visible' && document.body.classList.contains('conv'); }
+function notifyConversationVisible() { return mode === 'chat' && conversationVisible(); }
 function ovShowConversation() {
   if (document.body.classList.contains('conv')) return;
   const diff = ovOpening?.diff && winTargetReady(ovOpening.target);

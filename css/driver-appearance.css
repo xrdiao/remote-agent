@@ -1,0 +1,16 @@
+body[data-app="cursor"] .appAvatar { background-image: url(../logo-grok-build-dark.svg); }
+:root[data-theme="light"] body[data-app="cursor"] .appAvatar { background-image: url(../logo-grok-build-light.svg); }
+[data-logo="cursor"], .railRow[data-app="cursor"] .railLogo { background-image: url(../logo-grok-build-dark.svg); }
+:root[data-theme="light"] [data-logo="cursor"], :root[data-theme="light"] .railRow[data-app="cursor"] .railLogo { background-image: url(../logo-grok-build-light.svg); }
+body[data-app="devin"] .appAvatar { background-image: url(../logo-devin-dark.svg); }
+:root[data-theme="light"] body[data-app="devin"] .appAvatar { background-image: url(../logo-devin-light.svg); }
+[data-logo="devin"], .railRow[data-app="devin"] .railLogo { background-image: url(../logo-devin-dark.svg); }
+:root[data-theme="light"] [data-logo="devin"], :root[data-theme="light"] .railRow[data-app="devin"] .railLogo { background-image: url(../logo-devin-light.svg); }
+body[data-app="codex"] .appAvatar { background-image: url(../logo-codex-dark.svg); }
+:root[data-theme="light"] body[data-app="codex"] .appAvatar { background-image: url(../logo-codex-light.svg); }
+[data-logo="codex"], .railRow[data-app="codex"] .railLogo { background-image: url(../logo-codex-dark.svg); }
+:root[data-theme="light"] [data-logo="codex"], :root[data-theme="light"] .railRow[data-app="codex"] .railLogo { background-image: url(../logo-codex-light.svg); }
+[data-logo="opencode"], body[data-app="opencode"] .appAvatar { background-image: url(../logo-opencode.svg); }
+[data-logo="claude"], .railRow[data-app="claude"] .railLogo, body[data-app="claude"] .appAvatar { background-image: url(../logo-claude-dark.svg); }
+[data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=614); }
+[data-logo="agy"], .railRow[data-app="agy"] .railLogo { background-size: 90%; }

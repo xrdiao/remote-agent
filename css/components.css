@@ -260,8 +260,6 @@ body.wide #sheet[data-placement="popover"] .opt { min-height: var(--touch-target
 #sheet[data-kind="main"] .mainEntry button { min-height: var(--touch-target); padding: 4px 3px; }
 #sheet[data-kind="main"] .menuHeaderAction { width: var(--touch-target); height: var(--touch-target); border-radius: var(--r-md); }
 
-/* The full-color Antigravity mark has transparent padding in the source asset. */
-[data-logo="agy"], .railRow[data-app="agy"] .railLogo { background-size: 90%; }
 
 /* ---------- shared connection controls ---------- */
 .cTile { flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--s2); display: grid; place-items: center; color: var(--fg-hi); font-weight: 600; font-size: 14px; }

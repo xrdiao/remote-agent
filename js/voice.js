@@ -1,7 +1,7 @@
 /* ---------- image and document attachments ---------- */
 // Photos from phone cameras are several MB; shrink to something the model can read and the relay accepts.
 async function shrinkImage(file, canvas, app) {
-  const png = app === 'devin' && file.type === 'image/webp';
+  const png = agentFlag(app, 'composer', 'convertWebpAttachments') && file.type === 'image/webp';
   const type = png ? 'image/png' : 'image/jpeg';
   if (!png && /^image\/(png|jpeg|gif|webp)$/.test(file.type) && file.size < 600e3) return file;
   const bmp = canvas || await createImageBitmap(file);
@@ -176,7 +176,7 @@ async function attachImageFile(file, options = {}) {
 async function uploadImageFile(id) {
   try {
     const record = imageUploads.get(id), { file, options, scope, sel } = record;
-    const convert = record.app === 'devin' && file.type === 'image/webp';
+    const convert = agentFlag(record.app, 'composer', 'convertWebpAttachments') && file.type === 'image/webp';
     const img = options.prepared && !convert ? file : await shrinkImage(file, undefined, record.app);
     if (record.cancelled) { URL.revokeObjectURL(record.preview); imageUploads.delete(id); return true; }
     record.uploadFile = img;

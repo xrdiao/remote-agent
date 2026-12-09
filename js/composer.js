@@ -28,7 +28,7 @@ let draftRevision = 0, draftAckRevision = 0, pendingDesktopDraft = null;
 let activeDraft = '';
 document.addEventListener('composer-state', updateComposerSendAvailability, true);
 updateComposerSendAvailability();
-function draftKey() { return [currentComputer()?.id || '', mode === 'terminal' ? currentTerminalId : viewSel, mode, ...(questionCompose?.sel === viewSel && mode === 'chat' ? [questionCompose.id] : [])].join('|'); }
+function draftKey() { return [currentComputer()?.id || '', mode === 'terminal' ? currentTerminalId : viewSel, mode, ...(questionCompose?.sel === viewSel && mode === 'chat' ? [questionCompose.key] : [])].join('|'); }
 function saveDraft() { if (activeDraft) { drafts.set(activeDraft, text.value); draftMentions.set(activeDraft, MN.mentions.slice()); } }
 function restoreDraft() {
   endInputRecall(); clearTimeout(draftPushTimer); activeDraft = draftKey();
@@ -42,6 +42,7 @@ function recordDraftEdit() {
   dirtyDrafts.add(activeDraft);
   draftVersions.set(activeDraft, (draftVersions.get(activeDraft) || 0) + 1);
   autosize(); saveDraft();
+  if (mode === 'terminal') updateTerminalControls();
 }
 function queueDraftSync() {
   clearTimeout(draftPushTimer);
@@ -125,6 +126,7 @@ function editComposerInput(input, event) {
   }
   syncMentions(input.value, event, input);
   recordDraftEdit();
+  if (questionCompose) syncQuestionCardFromComposer();
   queueDraftSync();
   mentionUpdate(input);
 }
@@ -150,8 +152,8 @@ function mentionToken(input = composerInput()) {
     const m = /^\s*\/([^\s/@]*)$/.exec(head);
     if (m) return { start: caret - m[1].length - 1, caret, end, q: m[1], trigger: '/' };
   }
-  if (!supportsCapability('fileReferences', service ? currentApp === 'claude' : currentApp === 'devin' || currentApp === 'codex')) return null;
-  if (currentApp === 'codex') {
+  if (!supportsCapability('fileReferences', agentFlag(currentApp, 'composer', 'localReferenceFallback'))) return null;
+  if (agentFlag(currentApp, 'composer', 'nativeMentionContext')) {
     const m = /(^|\s)([@/])([^\s@]*)$/.exec(head);
     return m ? { start: caret - m[3].length - 1, caret, end, q: m[3], trigger: m[2] } : null;
   }
@@ -189,8 +191,8 @@ function mentionUpdate(input = composerInput()) {
   clearTimeout(MN.timer);
   MN.q = queryKey;
   MN.seq++;
-  MN.timer = setTimeout(() => mentionAsk({ q: t.q }, input), currentApp === 'codex' ? 150 : 220);
-  if (currentApp === 'codex' && !composerMentionBox(input).hidden) {
+  MN.timer = setTimeout(() => mentionAsk({ q: t.q }, input), agentFlag(currentApp, 'composer', 'nativeMentionContext') ? 150 : 220);
+  if (agentFlag(currentApp, 'composer', 'nativeMentionContext') && !composerMentionBox(input).hidden) {
     const hint = composerMentionBox(input).querySelector('.mnHint');
     if (hint) hint.textContent = '搜索中…';
     else composerMentionBox(input).insertAdjacentHTML('afterbegin', '<div class="mnHint">搜索中…</div>');
@@ -244,7 +246,7 @@ function openClaudeGoal() {
     + '<button class="opt" id="claudeGoalSet">设置并执行</button>'
     + '<button class="opt" id="claudeGoalClear">清除</button>');
   function request(command) {
-    if (selection !== viewSel || currentApp !== 'claude' || chatBusy || pendingComposerSend()
+    if (selection !== viewSel || !agentFlag(currentApp, 'composer', 'refreshAfterRestore') || chatBusy || pendingComposerSend()
         || desktopAttachments.length || !composerUploadsReady()) return status('请等待当前 Claude 会话空闲并清空附件', false);
     closeSheet();
     submitComposerReceipt(command, 'idle', { goal: true });
@@ -257,7 +259,7 @@ function openClaudeGoal() {
   $('claudeGoalClear').onclick = () => request('/goal clear');
 }
 function submitGoalCommand(input) {
-  if (mode !== 'chat' || currentApp !== 'codex' || MN.mentions.length) return false;
+  if (mode !== 'chat' || !agentFlag(currentApp, 'composer', 'nativeMentionContext') || MN.mentions.length) return false;
   const goal = /^\s*\/goal(?:\s+([\s\S]+))?\s*$/i.exec(input.value);
   if (!goal) return false;
   mentionHide(input);
@@ -265,7 +267,7 @@ function submitGoalCommand(input) {
   return true;
 }
 function submitComposerCommand(input = text) {
-  if (mode !== 'chat' || currentApp !== 'codex' || MN.mentions.length) return false;
+  if (mode !== 'chat' || !agentFlag(currentApp, 'composer', 'nativeMentionContext') || MN.mentions.length) return false;
   if (submitGoalCommand(input)) return true;
   const match = /^\s*\/([^\s/]+)\s*$/.exec(input.value);
   if (!match) return false;
@@ -290,7 +292,7 @@ function pickMention(e, input = composerInput()) {
 }
 function selectComposerMention(r, input, t = mentionToken(input)) {
   if (!r || (!t && !MN.parent)) return;
-  if (usesServiceEntry(currentApp) && (t?.trigger === '/' || supportsCapability('fileReferences', currentApp === 'claude') && t?.trigger === '@')) {
+  if (usesServiceEntry(currentApp) && (t?.trigger === '/' || supportsCapability('fileReferences', agentFlag(currentApp, 'composer', 'serviceFileReferenceFallback')) && t?.trigger === '@')) {
     insertComposerText(r.label + (input.value[t.end] === ' ' ? '' : ' '), input, t.start, t.end);
     if (r.path) {
       MN.mentions.push({ token: r.label, label: r.label, path: r.path, at: t.start });
@@ -300,7 +302,7 @@ function selectComposerMention(r, input, t = mentionToken(input)) {
     return;
   }
   if (MN.root) return mentionAsk({ cat: r.label }, input);
-  if (currentApp === 'codex' && r.section === 'commands' && r.key === 'goal') {
+  if (agentFlag(currentApp, 'composer', 'nativeCommandPicker') && r.section === 'commands' && r.key === 'goal') {
     if (t) {
       input.setRangeText('', t.start, t.end, 'end');
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -308,10 +310,10 @@ function selectComposerMention(r, input, t = mentionToken(input)) {
     mentionHide(input);
     return openCodexGoal();
   }
-  if (currentApp === 'codex' && (r.key === 'context-action:pick-local-files' || (r.section === 'context-actions' && r.label === 'Files and folders'))) {
+  if (agentFlag(currentApp, 'composer', 'nativeCommandPicker') && (r.key === 'context-action:pick-local-files' || (r.section === 'context-actions' && r.label === 'Files and folders'))) {
     return openCodexFilePicker(t, input);
   }
-  const command = currentApp === 'codex' && (MN.parent || r.section === 'commands' || r.section === 'context-actions' || r.section === 'plugins' || r.section === 'apps');
+  const command = agentFlag(currentApp, 'composer', 'nativeCommandPicker') && (MN.parent || r.section === 'commands' || r.section === 'context-actions' || r.section === 'plugins' || r.section === 'apps');
   if (command) {
     if (t) input.setRangeText('', t.start, t.end, 'end');
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -417,14 +419,14 @@ function composerActions() {
   }
   return actions;
 }
-const codexComposerTurn = () => currentApp === 'codex' && !chatStale && lastChat?.busy
+const codexComposerTurn = () => agentFlag(currentApp, 'composer', 'bindActiveTurn') && !chatStale && lastChat?.busy
   && lastChat.thread === viewSel.split('|').at(-1) ? lastChat.run?.id : undefined;
 $('stop').onclick = async () => {
-  const devinCancel = currentApp === 'devin' && devinActionState('cancel');
+  const devinCancel = agentFlag(currentApp, 'composer', 'scopeCancellation') && devinActionState('cancel');
   // Stop stays available as in v538 unless the native profile explicitly reports it unavailable.
   if (devinCancel && !devinCancel.available) return status(devinCancel.reason || '当前 Devin 会话暂不能停止', false);
   const source = SourceRef.current('stop'), originalMode = mode;
-  const devinTurnId = currentApp === 'devin' ? lastChat?.devinActions?.turnId : null;
+  const devinTurnId = agentFlag(currentApp, 'composer', 'scopeCancellation') ? lastChat?.devinActions?.turnId : null;
   const expectedCodexTurnId = viewSel.split('|')[1] === 'backend' ? codexComposerTurn() : undefined;
   const codexTurnId = lastChat?.queued?.length ? expectedCodexTurnId : undefined;
   const question = codexTurnId ? '停止 Codex？\n仅停止本轮后，下一条排队消息将继续运行。'
@@ -618,7 +620,7 @@ document.addEventListener('click', e => {
 function submitComposerReceipt(v, when, extra = {}) {
   const activeCodexTurnId = codexComposerTurn();
   const expectedCodexTurnId = extra.expectedCodexTurnId ?? activeCodexTurnId;
-  if (currentApp === 'codex' && when === 'now' && activeCodexTurnId && expectedCodexTurnId !== activeCodexTurnId)
+  if (agentFlag(currentApp, 'composer', 'bindActiveTurn') && when === 'now' && activeCodexTurnId && expectedCodexTurnId !== activeCodexTurnId)
     return status('Codex 原生轮次已变化，草稿已保留', false);
   const receipt = sendReceipt(v);
   if (!receipt) return;
@@ -678,7 +680,7 @@ $('insertNewline').onclick = () => {
 let composing = false;
 let shiftEnter = false;
 function submitOnEnter(e) {
-  if (shiftEnter || e.shiftKey || e.isComposing || composing) return;
+  if (shiftEnter || !questionEnterAllowed(e, composing)) return;
   e.preventDefault();
   sendComposer();
 }

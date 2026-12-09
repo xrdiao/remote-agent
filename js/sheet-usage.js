@@ -1,11 +1,32 @@
 /* Context, quota and native performance */
 
-function fusionUsageBars(m) {
-  return [...(m.quota || []), ...(m.limits || []), ...((m.quota || m.limits) ? [] : (m.bars || []))].map(b => {
-    if (b.pct == null || b.pct === '' || !Number.isFinite(Number(b.pct))) return b;
-    const n = b.basis === 'remaining' ? Number(b.pct) : 100 - Number(b.pct);
-    return { ...b, basis: 'remaining', pct: Number(Math.max(0, Math.min(100, n)).toFixed(2)) };
-  });
+const quotaStates = {
+  available: '', not_observed: '暂未取得额度', expired: '额度已过期', failed: '额度刷新失败',
+  offline: '额度来源离线', unsupported: '当前来源不支持额度', not_configured: '额度来源未配置',
+  not_logged_in: '账号未登录', ineligible: '账号无此额度',
+};
+const bucketStates = { disabled: '不可用', not_observed: '未上报', expired: '已过期' };
+const numericMeter = value => {
+  const number = typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : value;
+  return typeof number === 'number' && Number.isFinite(number) ? number : null;
+};
+function quotaSnapshot(message) {
+  if (message.accountQuota) return message.accountQuota;
+  if (message.loading || !(message.error || 'quota' in message || 'limits' in message || 'bars' in message)) return null;
+  const buckets = [...(message.quota || []), ...(message.limits || [])];
+  return { ...message, legacy: true, buckets: buckets.length ? buckets : message.bars || [],
+    state: message.error || message.refreshError ? 'failed' : message.missing ? 'not_observed' : 'available',
+    lastGood: !!message.refreshError, detail: message.detail || message.error || message.refreshError,
+    observedAt: message.updated || Date.now(), expiresAt: (message.updated || Date.now()) + 60_000 };
+}
+function liveQuota(snapshot, now = Date.now()) {
+  if (!snapshot) return null;
+  const buckets = snapshot.buckets.map(bucket => bucket.resetAt != null && bucket.resetAt <= now
+    ? { ...bucket, state: 'expired' } : bucket);
+  if (['available', 'failed', 'offline'].includes(snapshot.state) &&
+      (snapshot.expiresAt <= now || buckets.length && buckets.every(bucket => bucket.state === 'expired')))
+    return { ...snapshot, state: 'expired', lastGood: buckets.length > 0, buckets };
+  return { ...snapshot, buckets };
 }
 
 function meterFill(pct, basis) {
@@ -14,14 +35,15 @@ function meterFill(pct, basis) {
   const warm = basis === 'remaining' ? pct <= 25 : pct >= 75;
   return tight ? 'hot' : warm ? 'warm' : '';
 }
-const meterPercent = pct => pct == null || pct === '' || !Number.isFinite(Number(pct))
-  ? null : Math.round(Math.max(0, Math.min(100, Number(pct))));
-const contextMeterScope = () => [currentComputer()?.id || '', viewSel].join('|');
-let contextInfo = null, quotaInfo = null;
-let contextMeterOwner = '', quotaMeterOwner = '';
-function quotaMeterData(m = {}) {
-  return fusionUsageBars(m).filter(b => b?.label && !/^loading\b/i.test(String(b.label)))
-    .map(b => ({ ...b, pct: meterPercent(b.pct), basis: b.basis || 'used' }));
+const meterPercent = value => numericMeter(value) == null ? null : Math.round(Math.max(0, Math.min(100, value)));
+const contextMeterScope = () => quotaKey();
+let contextInfo = null, contextMeterOwner = '';
+function quotaMeterData(snapshot) {
+  return (liveQuota(snapshot)?.buckets || []).filter(b => b?.label && !/^loading\b/i.test(String(b.label)))
+    .map(bucket => {
+      const native = numericMeter(bucket.pct);
+      return { ...bucket, ...(native !== null && { pct: bucket.basis === 'remaining' ? native : Math.max(0, 100 - native), basis: 'remaining' }) };
+    });
 }
 function headlineQuota(bars) {
   const short = bars.find(b => /\b5\s*(?:h\b|hours?\b)|5\s*小时/i.test(b.label));
@@ -29,18 +51,56 @@ function headlineQuota(bars) {
   return [...new Set([short, weekly, ...bars].filter(Boolean))].slice(0, 2);
 }
 function meterValue(b) {
-  const pct = meterPercent(b?.pct);
-  return pct == null ? String(b?.value ?? '未获取') : (b.basis === 'remaining' ? '剩余 ' : '已用 ') + pct + '%';
+  if (bucketStates[b?.state] && (b.state !== 'expired' || b.pct == null && b.value == null)) return bucketStates[b.state];
+  const pct = numericMeter(b?.pct);
+  if (b?.unit === 'minor_currency' && b.currency && numericMeter(b.used) != null) {
+    const amount = value => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: b.currency }).format(value / 10 ** (b.decimalPlaces ?? 2));
+    return amount(b.used) + (numericMeter(b.limit) == null ? '' : ' / ' + amount(b.limit));
+  }
+  if (pct != null) return (b.basis === 'remaining' ? '剩余 ' : '已用 ') + Number(pct.toFixed(4)) + '%';
+  if (numericMeter(b?.value) != null) return (b.basis === 'remaining' ? '剩余 ' : '') + b.value;
+  return typeof b?.value === 'string' && b.value.trim() ? b.value : '未获取';
 }
 function usageRing(b) {
-  const n = b?.pct ?? null;
+  const n = meterPercent(b?.pct);
   return `<span class="track usage-ring" aria-hidden="true" style="--pct:${n ?? 0}" data-n="${n ?? ''}">
     <i class="${meterFill(n, b?.basis)}"></i><b>${n ?? '—'}</b></span>`;
 }
+function quotaStatusText(snapshot) {
+  if (!snapshot) return '';
+  const state = quotaStates[snapshot.state] || '';
+  const timestamp = snapshot.lastGood && snapshot.observedAt ? '上次更新于 ' + new Date(snapshot.observedAt).toLocaleString() : '';
+  return [state, timestamp || snapshot.lastGood && '显示上次有效数据', snapshot.detail].filter(Boolean).join(' · ');
+}
+function quotaResetText(bucket) {
+  return bucket.resetAt > 0 ? '重置 ' + new Date(bucket.resetAt).toLocaleString() : bucket.reset || '';
+}
+function quotaMetersHtml(snapshot, button = false) {
+  snapshot = liveQuota(snapshot);
+  const meters = headlineQuota(quotaMeterData(snapshot));
+  if (!meters.length && !button) return snapshot ? `<span class="hint" title="${esc(quotaStatusText(snapshot))}">${esc(quotaStates[snapshot.state] || '未获取额度')}</span>` : '';
+  const tag = button ? 'button' : 'span';
+  return (meters.length ? meters : [{ label: '额度' }]).map(bucket => {
+    const label = [bucket.label, meters.length && meterValue(bucket), quotaResetText(bucket), quotaStatusText(snapshot)]
+      .filter(Boolean).join(' · ');
+    const graphic = bucket.pct == null && meters.length ? `<small>${esc(meterValue(bucket))}</small>` : usageRing(bucket);
+    return `<${tag} class="meter"${button ? ' type="button"' : ' role="img"'} title="${esc(label)}" aria-label="${esc(label)}">${graphic}</${tag}>`;
+  }).join('');
+}
+function quotaDetailsHtml(snapshot) {
+  snapshot = liveQuota(snapshot);
+  if (!snapshot) return '';
+  const bars = quotaMeterData(snapshot);
+  return `${snapshot?.plan ? `<p>方案 · ${esc(snapshot.plan)}</p>` : ''}
+    ${bars.map(b => `<p>${esc(b.label)} · ${esc(meterValue(b))}
+      ${b.detail ? `<br><span class="hint">${esc(b.detail)}</span>` : ''}
+      ${quotaResetText(b) ? `<br><span class="hint">${esc(quotaResetText(b))}</span>` : ''}</p>`).join('')}
+    ${quotaStatusText(snapshot) ? `<p class="hint">${esc(quotaStatusText(snapshot))}</p>` : ''}
+    ${snapshot?.observedAt && bars.length ? `<p class="hint">额度更新 · ${esc(new Date(snapshot.observedAt).toLocaleString())}</p>` : ''}`;
+}
 function currentUsageMeters() {
-  if (!windowReady) return { context: null, quota: [] };
-  return { context: contextMeterOwner === contextMeterScope() ? contextInfo : null,
-    quota: quotaInfo && quotaMeterOwner === quotaKey() && !quotaInfo.missing ? quotaMeterData(quotaInfo) : [] };
+  if (!windowReady) return { context: null, quota: null };
+  return { context: contextMeterOwner === contextMeterScope() ? contextInfo : null, quota: cachedQuotaSnapshot(quotaKey()) };
 }
 const hasCallContext = info => !!info && typeof info === 'object' && 'used' in info && 'limit' in info;
 function renderContext(info) {
@@ -79,7 +139,7 @@ function fmtTok(n) {
 function buildPerfPanel(panel, info) {
   const row = (label, val) => '<div class="perf-row"><span class="perf-key">' + label + '</span><span class="perf-val">' + esc(val) + '</span></div>';
   const tokens = info.tokens;
-  const cacheRate = info.source === 'codex' && Number.isFinite(tokens?.input) && tokens.input > 0
+  const cacheRate = agentFlag(info.source, 'usage', 'showCacheRate') && Number.isFinite(tokens?.input) && tokens.input > 0
     && Number.isFinite(tokens.cacheRead) ? Math.round(tokens.cacheRead / tokens.input * 1000) / 10 : info.cacheRate;
   const token = value => value == null ? info.busy ? '待返回' : '—' : fmtTok(value);
   panel.innerHTML = row(info.label, info.speed) + (info.interval ? row('统计区间', fmtDuration(info.intervalMs)) : '')
@@ -94,7 +154,7 @@ function renderPerfChip(info) {
   if (!info) { _perfOpen = false; perfSample = null; chip.hidden = true; panel.hidden = true; return; }
   const key = JSON.stringify([contextMeterScope(), info.source, info.runId, info.usageId, info.model, info.unit]);
   const now = performance.now(), counter = info.counter ?? null;
-  const codexInterval = info.source === 'codex' && info.unit === 'tokens';
+  const codexInterval = agentFlag(info.source, 'usage', 'deriveTokenIntervals') && info.unit === 'tokens';
   if (perfSample?.key !== key) {
     _perfOpen = false;
     perfSample = { key, counter, baseline: counter, at: now, rate: null, intervalMs: null };
@@ -118,7 +178,7 @@ function renderPerfChip(info) {
       perfSample.baseline = perfSample.counter;
     }
   }
-  const interval = info.unit === 'tokens' && (info.source === 'codex' || info.rate == null);
+  const interval = info.unit === 'tokens' && (agentFlag(info.source, 'usage', 'deriveTokenIntervals') || info.rate == null);
   const rate = interval ? perfSample.rate : info.rate;
   const label = info.unit === 'characters' ? '实时字符速度' : codexInterval ? '更新区间平均速度' : interval ? '3 秒估算速度'
     : Object.hasOwn(info, 'usageId') ? '轮次平均' : '本次平均';
@@ -133,49 +193,92 @@ function renderPerfChip(info) {
   panel.hidden = !_perfOpen;
 }
 const quotaCache = new Map();
-const quotaKey = (computer = currentComputer()?.id || '', selection = viewSel) => [computer, ...selection.split('|').slice(0, 2)].join('|');
-function cachedQuotaMeters(key) {
-  const cached = quotaCache.get(key);
-  return cached && !cached.missing ? quotaMeterData(cached) : [];
+const quotaKey = (computer = currentComputer()?.id || '', selection = viewSel) => [computer, selection].join('|');
+const cachedQuotaSnapshot = key => liveQuota(quotaCache.get(key));
+let quotaExpiryTimer;
+function quotaChanged() {
+  if (quotaExpiryTimer != null) clearTimeout(quotaExpiryTimer);
+  const now = Date.now();
+  let next = Infinity;
+  for (const value of quotaCache.values()) {
+    if (!value.buckets.length || value.expiresAt <= now) continue;
+    next = Math.min(next, value.expiresAt, ...value.buckets.map(row => row.resetAt).filter(at => at > now));
+  }
+  if (Number.isFinite(next)) quotaExpiryTimer = setTimeout(quotaChanged, Math.max(1, next - now));
+  paintQuotaMeters();
+  document.dispatchEvent(new Event('usage-state'));
+}
+function rememberQuota(key, message, epoch) {
+  let snapshot = quotaSnapshot(message);
+  if (!snapshot) return false;
+  const previous = quotaCache.get(key);
+  if (previous && previous.epoch === snapshot.epoch && previous.connection === epoch &&
+      (Number.isFinite(snapshot.revision) && snapshot.revision < previous.revision
+       || snapshot.legacy && snapshot.observedAt < previous.observedAt)) return false;
+  const conflicting = previous && (previous.account && snapshot.account && previous.account !== snapshot.account ||
+    previous.provider && snapshot.provider && previous.provider !== snapshot.provider ||
+    previous.entitlement && snapshot.entitlement && previous.entitlement !== snapshot.entitlement);
+  if (previous?.buckets.length && !snapshot.buckets.length && !conflicting &&
+      ['not_observed', 'expired', 'failed', 'offline'].includes(snapshot.state) &&
+      !/account_changed|credential_changed|provider_changed/.test(snapshot.reason || '')) {
+    snapshot = { ...snapshot, state: 'expired', buckets: previous.buckets,
+      source: previous.source, provider: previous.provider, account: previous.account, entitlement: previous.entitlement,
+      accountScope: previous.accountScope, observedAt: previous.observedAt,
+      expiresAt: Math.min(previous.expiresAt, Date.now()), lastGood: true };
+  }
+  if (quotaCache.size >= 256 && !quotaCache.has(key)) quotaCache.delete(quotaCache.keys().next().value);
+  if (snapshot.accountScope === 'machine') {
+    const computer = key.split('|', 1)[0];
+    for (const [otherKey, other] of quotaCache) {
+      if (!otherKey.startsWith(computer + '|') || other.source !== snapshot.source || other.provider !== snapshot.provider ||
+          other.connection === epoch && other.epoch === snapshot.epoch && other.revision > snapshot.revision) continue;
+      if (other.account !== snapshot.account || other.entitlement !== snapshot.entitlement) quotaCache.delete(otherKey);
+      else if (other.account) quotaCache.set(otherKey, { ...snapshot, connection: epoch });
+    }
+  }
+  quotaCache.set(key, { ...snapshot, connection: epoch });
+  quotaChanged();
+  return true;
+}
+function invalidateQuotaAccount(computer, sel, account) {
+  const key = quotaKey(computer, sel), prior = quotaCache.get(key);
+  if (!prior || prior.account === account) return;
+  for (const [scope, snapshot] of quotaCache) {
+    if (scope === key || prior.account && scope.startsWith(computer + '|') &&
+        snapshot.source === prior.source && snapshot.provider === prior.provider && snapshot.account === prior.account)
+      quotaCache.delete(scope);
+  }
+  quotaChanged();
+}
+function resetQuotaMeters() {
+  paintQuotaMeters(null);
+}
+function paintQuotaMeters(snapshot = cachedQuotaSnapshot(quotaKey())) {
+  const host = $('quotaMeters');
+  host.title = quotaStatusText(snapshot);
+  host.innerHTML = quotaMetersHtml(snapshot, true);
+  host.querySelectorAll('button').forEach(button => button.onclick = showUsageDetails);
+  $('quotaStatus').textContent = quotaStatusText(snapshot);
 }
 document.addEventListener('composer-state', () => {
   if (windowReady) return;
   renderContext(null);
-  renderQuota({ missing: true, quota: [], limits: [] });
+  resetQuotaMeters();
 });
-function renderQuota(m) {
-  if ('context' in m) renderContext(m.context);
-  if (hasCallContext(m.context) && !m.automatic) finishPending(['正在读取上下文…']);
-  if (m.error) { renderQuota({ missing: true, quota: [], limits: [], detail: m.detail || m.error }); $('quotaStatus').textContent = m.error; $('quotaStatus').title = m.detail || m.error; if (!m.automatic) status('额度刷新失败：' + m.error, false); return; }
-  if (!m.cached || m.updated > (quotaCache.get(quotaKey())?.updated || 0)) $('quotaStatus').textContent = '';
-  if (m.refreshError) { $('quotaStatus').textContent = '刷新失败，显示桌面缓存'; $('quotaStatus').title = m.refreshError; }
-
-  if (m.loading) return;
-  if (!('quota' in m) && !('limits' in m) && !('bars' in m)) {
-    return;
-  }
-  quotaInfo = m;
-  quotaMeterOwner = quotaKey();
-  if (!m.missing && !m.loading) quotaCache.set(quotaKey(), m);
-  const bars = quotaMeterData(m);
-  document.dispatchEvent(new Event('usage-state'));
-  const host = $('quotaMeters'), meters = m.missing ? [] : headlineQuota(bars);
-  const when = m.updated ? new Date(m.updated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  const reset = [...new Set(bars.map(b => b.reset).filter(Boolean))].join(' · ') || (m.lines || []).find(l => /reset/i.test(l)) || '';
-  host.title = [m.detail || (!meters.length ? '没有额度数据' : reset), when ? `更新于 ${when}` : ''].filter(Boolean).join(' · ');
-  host.innerHTML = (meters.length ? meters : [{ label: '额度' }]).map(b => {
-    const label = [b.label, meters.length ? meterValue(b) : m.detail || meterValue(b), b.reset].filter(Boolean).join(' · ');
-    return `<button class="meter" type="button" title="${esc(label)}" aria-label="${esc(label)}">${usageRing(b)}</button>`;
-  }).join('');
-  host.querySelectorAll('button').forEach(btn => btn.onclick = showUsageDetails);
+function renderQuota(message, epoch) {
+  if ('context' in message) renderContext(message.context);
+  if (hasCallContext(message.context) && !message.automatic) finishPending(['正在读取上下文…']);
+  if (!rememberQuota(quotaKey(), message, epoch)) return;
+  const snapshot = cachedQuotaSnapshot(quotaKey());
+  if (!message.automatic && snapshot?.state === 'failed') status(quotaStatusText(snapshot), false);
 }
 $('meterCtx').onclick = showUsageDetails;
 function showUsageDetails() {
   const context = contextMeterOwner === contextMeterScope() ? contextInfo : null;
-  const quota = quotaMeterOwner === quotaKey() ? quotaInfo || {} : {};
+  const quota = cachedQuotaSnapshot(quotaKey());
   const local = hasCallContext(context), bars = quotaMeterData(quota);
   const model = context?.model || lastChat?.model || '';
-  const contextUpdatedAt = context?.updated, quotaUpdatedAt = quota.updated;
+  const contextUpdatedAt = context?.updated, quotaUpdatedAt = quota?.observedAt;
   const timestamp = Math.max(contextUpdatedAt || 0, quotaUpdatedAt || 0);
   const updated = timestamp ? new Date(timestamp).toLocaleString() : '';
   const display = head => `<div class="usage-summary-item">${usageRing(head)}<span>${esc(I18N.tr(head.label))}</span></div>`;
@@ -186,18 +289,12 @@ function showUsageDetails() {
     ${context.nativeCostUsd == null ? '' : `<p>SDK 累计用量估算 · USD ${esc(String(context.nativeCostUsd))}</p>`}
     ${context.nativeRateLimit ? `<p>Claude 原生额度状态 · ${esc(context.nativeRateLimit.status || '')}</p>` : ''}`
     : `<p>${esc(meterValue(context))}</p><p class="hint">上下文表示当前会话的上下文容量使用情况，与账号额度分别统计。</p>`;
-  const quotaRows = bars.map(b => `<p>${esc(b.label)} · ${esc(meterValue(b))}
-    ${b.detail ? `<br><span class="hint">${esc(b.detail)}</span>` : ''}${b.reset ? `<br><span class="hint">${esc(b.reset)}</span>` : ''}</p>`).join('');
   openSheet('usage', `<h3>${I18N.tr('上下文与额度')}</h3><div class="usage-summary">${summary.map(display).join('')}</div>
     <div class="usage-meta">${model ? `<p>${I18N.tr('模型')} · ${esc(model)}</p>` : ''}
-      ${updated ? `<p>${I18N.tr('最近更新')} · ${esc(updated)}${quota.cached ? ' · 缓存额度' : ''}</p>` : ''}</div>
+      ${updated ? `<p>${I18N.tr('最近更新')} · ${esc(updated)}${quota?.lastGood ? ' · 缓存额度' : ''}</p>` : ''}</div>
     <div class="usage-breakdown"><section><h4>上下文</h4>${ctxRows}</section>
-      <section><h4>额度</h4>${quota.plan ? `<p>方案 · ${esc(quota.plan)}</p>` : ''}
-      ${quotaRows || `<p>${esc(quota.detail || '未获取额度数据')}</p>`}
-      ${quotaUpdatedAt ? `<p class="hint">额度更新 · ${esc(new Date(quotaUpdatedAt).toLocaleString())}</p>` : ''}
-      ${quota.extra ? `<p>额外用量余额 · ${esc(quota.extra)}</p>` : ''}
-      ${$('quotaStatus').textContent ? `<p class="hint">${esc($('quotaStatus').textContent)}</p>` : ''}</section></div>
-    ${supportsCapability('usage') ? `<button id="refreshUsage" class="opt" type="button">${I18N.tr('刷新数据')}</button>` : ''}`);
+      <section><h4>额度</h4>${quotaDetailsHtml(quota) || '<p>未获取额度数据</p>'}</section></div>
+    ${(quota?.refresh ?? supportsCapability('usage')) ? `<button id="refreshUsage" class="opt" type="button">${I18N.tr('刷新数据')}</button>` : ''}`);
   if ($('refreshUsage')) $('refreshUsage').onclick = () => { closeSheet(); status(local ? '正在读取上下文…' : '正在读取额度…'); send({ t: 'usage' }); };
 }
 
