@@ -2,7 +2,11 @@
 
 ## 开发候选
 
-`refactor/slim-architecture` 在 lihe 完成 Fusion Agent 协作和 RA MCP 接入。候选通过隔离原生验收，主要证据为 `_shots/fusion-agent-20261209/`，接口、同题量化对比和验证边界见 [Fusion for Agents](docs/integrations/fusion-agent.md)。候选尚未切入正式服务。 候选产品指纹为 `8c8ae865dae7542344125363d826a068d4af4daa4f6103d9b839b8ee11511b31`。
+lihe 候选分支 `refactor/slim-architecture` 已实现 Fusion 批次派工、结果聚合唤醒和单步交付，开放 `fusion_update.op` 与待处理交互的 `next_call`。历史 PWA 工作台沿用既有流程。产品指纹为 `8fabd33843aff6b52ffacf7a196d352c0bae1c87c5daa985a2b9ad75993515f8`。
+
+同题真实 Codex 验收从 `ee585c26` 的 53.05 秒降至自主拆分 31.64 秒。调用方有现成拆分时，使用 MCP `batch.tasks` 得到 20.84 和 24.01 秒，两次都独立核对后由一次 `deliver` 交付。真实续接使用同一主线程、原工作项和原 alpha Worker 线程。回归 642 项通过。跨节点验证仅在 lihe 的隔离 Relay，已读回 OpenCode 原生线程，跨节点成功交付与 Claude 支持待后续验证。正式服务仍运行原版本。
+
+使用方式、计时口径和证据索引见 [Fusion for Agents](docs/integrations/fusion-agent.md)。本轮原始证据在 `_shots/fusion-fast-20261209/`。
 
 ## 三台 Linux 正式运行
 

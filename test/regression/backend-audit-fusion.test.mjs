@@ -7,7 +7,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FusionAgent } from '../../server/fusion/agent.mjs';
-import { FusionRunner } from '../../server/fusion/runner.mjs';
+import { FusionRunner, batchReviewReady } from '../../server/fusion/runner.mjs';
+import { applyFusionControl } from '../../server/fusion/control.mjs';
+import { fusionInteractionCalls } from '../../server/fusion/mcp-host.mjs';
 import { FusionState, fusionProject, newFusionAttempt, newFusionRun } from '../../server/fusion/state.mjs';
 import { FusionStore } from '../../server/core/fusion-store.mjs';
 import { createMcpEvents } from '../../server/integrations/ra-mcp/events.mjs';
@@ -297,3 +299,75 @@ for (const transport of ['in-memory', 'unix-socket']) {
     }
   });
 }
+
+test('single-call delivery is atomic, exact to the live controller turn and replay safe', () => {
+  const { run, attemptId } = workspace('fast-atomic-delivery');
+  const runner = silentRunner(run);
+  const who = { threadId: 'main-thread', turnId: 'main-turn', requestId: 'deliver-1', decisionId: 'd1' };
+  runner.commit(next => {
+    next.projectScoped = true;
+    const work = next.works[0];
+    work.planId = 'plan-id';
+    work.plans.push({ id: work.planId, confirmed: true, scope: ['.'], criteria: [] });
+    const mainAttempt = newFusionAttempt(next, null, null, 'main');
+    Object.assign(mainAttempt, { workId: work.id, bindingId: 'main-binding', native: who, status: 'running',
+      submission: 'accepted', acceptedAt: Date.now() });
+    const task = next.tasks[0];
+    task.required = true;
+    const child = next.attempts[0];
+    Object.assign(child, { status: 'awaiting_review', endedAt: Date.now(), result: { text: 'actual result', completed: true } });
+    task.status = 'awaiting_review';
+    const other = { ...structuredClone(task), id: 'other', attemptIds: [], assignmentIds: [], status: 'queued' };
+    next.tasks.push(other);
+    newFusionAttempt(next, other, { id: 'other-binding', app: 'codex' });
+  });
+  const action = { action: 'deliver', workId: 'work-id', summary: 'Verified', conclusions: [{ attemptId, summary: 'Checked against source' }] };
+  assert.throws(() => applyFusionControl(run, action, who), /未验收/);
+  assert.equal(run.tasks[0].reviews.length, 0);
+  assert.equal(run.tasks[0].status, 'awaiting_review');
+  assert.equal(run.works[0].deliveries.length, 0);
+  const otherId = run.tasks[1].attemptIds[0];
+  runner.commit(next => {
+    const task = next.tasks[1], row = next.attempts.find(item => item.id === otherId);
+    Object.assign(row, { status: 'awaiting_review', endedAt: Date.now(), result: { completed: true, text: 'second' } });
+    task.status = 'awaiting_review';
+  });
+  action.conclusions.push({ attemptId: otherId, summary: 'Checked independently' });
+  const first = applyFusionControl(run, action, who);
+  assert.deepEqual(applyFusionControl(run, action, who), first);
+  assert.equal(run.works[0].status, 'completed');
+  assert.equal(run.works[0].deliveries.length, 1);
+  assert.deepEqual(run.tasks.map(row => row.status), ['accepted', 'accepted']);
+  assert.equal(run.attempts.find(row => row.kind === 'main').status, 'running');
+});
+
+test('batch wake waits for independent members and breaks for dependencies and uncertainty', () => {
+  const first = { id: 'alpha-try', taskId: 'alpha', batchId: 'batch', status: 'awaiting_review', endedAt: 10 };
+  const second = { id: 'beta-try', taskId: 'beta', batchId: 'batch', status: 'running' };
+  const run = { projectScoped: true, status: 'running', attempts: [first, second], works: [], tasks: [], questions: [] };
+  const row = { attemptId: first.id, taskId: first.taskId, workId: 'work' };
+  assert.equal(batchReviewReady(run, row), false);
+  assert.equal(batchReviewReady(run, { ...row, outcome: 'failed' }), true);
+  run.tasks.push({ workId: 'work', status: 'queued', dependsOn: ['alpha'] });
+  assert.equal(batchReviewReady(run, row), true);
+  run.tasks = [];
+  second.status = 'unknown';
+  assert.equal(batchReviewReady(run, row), true);
+  second.status = 'awaiting_review'; second.endedAt = 15;
+  assert.equal(batchReviewReady(run, row), true);
+});
+
+test('status offers exact per-choice approvals and leaves user text pending', () => {
+  const pending = [{ kind: 'question', questionId: 'answer-id' }, { kind: 'plan', planId: 'plan-id' }];
+  const native = [{ app: 'codex', attemptId: 'attempt-id', bindingId: 'binding-id', requests: [{
+    id: 'native-id', text: 'Approve?', buttons: [{ label: 'accept', role: 'submit' }, { label: 'decline', role: 'decline' }],
+  }], items: [] }];
+  const [question, plan, approval] = fusionInteractionCalls('run-id', pending, native);
+  assert.deepEqual(question.next_call.required_fields, ['text']);
+  assert.deepEqual(plan.choices.map(row => row.decision), ['confirm', 'revise', 'reject']);
+  const params = approval.choices.map(row => row.next_call.arguments.params);
+  assert.deepEqual(params.map(row => row.native_action), [0, 1].map(n =>
+    ({ kind: 'codexRequest', id: 'native-id', n, fields: [], bindingId: 'binding-id' })));
+  assert(params.every(row => row.op === 'answer' && row.attempt_id === 'attempt-id'));
+  assert.notEqual(params[0].client_request_id, params[1].client_request_id);
+});

@@ -249,10 +249,9 @@ export const backgroundCodex = {
       ...spec, tools, stdio: !IS_WIN, identify: input => identifyBackendCall(context, input), changed: () => context.fusionChanged?.(),
       recordConfig: mcp => agent.commit(run, next => { next.bindings.find(row => row.id === binding.id).mcp = mcp; }),
     });
-    const developerInstructions = spec.instructions
-      + '\n先用 ra_fusion_read 的 read_workspace 查看快照；read_task 查看已有结果，list_models 查看已登记的模型索引。'
-      + '\n已登记模型及详情可通过 ra_fusion_read 读取。派工、验收、交付和刷新模型使用 ra_fusion。'
-      + '\n独立 Worker 放在同一次 dispatch。继续执行使用实际 taskId，复用上下文。执行需要的原生权限照常处理。';
+    const developerInstructions = spec.instructions + (run.projectScoped
+      ? '\n需要超出随批输出的证据时才调用 ra_fusion_read 的 read_task。'
+      : '\n使用 ra_fusion_read 查看工作台和执行证据，ra_fusion 提交协作动作。');
     const channel = context.fusionMcp;
     const config = IS_WIN ? { url: channel.config.url } : channel.config;
     // This profile is installed only on the bound controller's native thread.

@@ -18,16 +18,16 @@ export const RA_MCP_GUIDANCE = [
 export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_projects', 'list_models'];
 const SNAPSHOT_ACTIONS = ['read_workspace', 'read_task', 'list_models'];
 export const FUSION_ACTIONS = [...FUSION_READ_ACTIONS, 'create_work', 'plan', 'dispatch',
-  'continue_task', 'review', 'wait', 'ask_user', 'cancel_task', 'finish'];
+  'continue_task', 'review', 'wait', 'ask_user', 'cancel_task', 'finish', 'deliver'];
 export const ACTION_FIELDS = {
   read_task: ['taskId'], list_models: ['app'], create_work: ['title', 'goal'],
   plan: ['workId', 'summary', 'scope', 'criteria', 'requiresConfirmation'], dispatch: ['workId', 'tasks'],
   continue_task: ['taskId'], review: ['taskId', 'verdict'],
   ask_user: ['workId', 'question'], cancel_task: ['taskId', 'reason'],
-  finish: ['workId', 'summary'],
+  finish: ['workId', 'summary'], deliver: ['workId'],
 };
 export const WORKSPACE_VIEWS = ['overview', 'dispatch', 'worker', 'reviews', 'history', 'protocol'];
-export const MODEL_VIEWS = ['index', 'profile', 'source'];
+export const MODEL_VIEWS = ['index', 'profile'];
 export const MODEL_PAGE_LIMIT = 8;
 export const EVIDENCE_FIELDS = { criterion: '返回的标准ID，不是标准正文', detail: '主控实际核对的证据和结论',
   reference: '证据位置；本轮主控成果填 management.evidenceReference',
@@ -67,25 +67,17 @@ export function modelQuery(input, app = 'all') {
   return validateModelQuery(queryObject('list_models', input, { action: 'list_models', app }), app);
 }
 export function validateModelQuery(query, app = 'all') {
-  const read = { action: 'list_models', app, ...(Array.isArray(query.snapshotIds) ? { query: { snapshotIds: query.snapshotIds } } : {}) };
-  if (query.view && !MODEL_VIEWS.includes(query.view)) throw new FusionControlError('list_models input 需要 index/profile/source JSON 对象', 'query.view', MODEL_VIEWS, read);
-  if (query.snapshotIds !== undefined && !Array.isArray(query.snapshotIds)) throw new FusionControlError('模型资料 snapshotIds 需要数组', 'input.snapshotIds', '返回的原生快照ID数组', { action: 'list_models', app });
-  if (query.needs !== undefined && (!query.needs || typeof query.needs !== 'object' || Array.isArray(query.needs))) throw new FusionControlError('模型需求 needs 需要对象', 'input.needs', '任务需求JSON对象', read);
-  if (!query.view || query.view === 'index') {
-    if (query.offset !== undefined && (!Number.isInteger(query.offset) || query.offset < 0))
-      throw new FusionControlError('模型索引分页需要有效 offset，limit 为 1–8', 'query.offset', '非负整数；复制返回read分页', read);
-    if (query.limit !== undefined && (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > MODEL_PAGE_LIMIT))
-      throw new FusionControlError('模型索引分页需要有效 offset，limit 为 1–8', 'query.limit', { min: 1, max: MODEL_PAGE_LIMIT, paging: '复制返回read，无需自行设置limit' }, read);
-  }
-  if (query.view === 'source') {
-    if (query.offset !== undefined && (!Number.isInteger(query.offset) || query.offset < 0))
-      throw new FusionControlError('资料原文分页 offset/length 无效', 'query.offset', '非负整数；沿nextOffset分页', read);
-    if (query.length !== undefined && (!Number.isInteger(query.length) || query.length <= 0))
-      throw new FusionControlError('资料原文分页 offset/length 无效', 'input.length', '正整数', read);
-  }
-  const field = query.view === 'profile' ? 'model' : query.view === 'source' ? 'source' : null;
-  if (field && (typeof query[field] !== 'string' || !query[field].trim()))
-    throw new FusionControlError(`模型详情需要${field}`, `input.${field}`, '复制对应模型或资料源的read', read);
+  const read = { action: 'list_models', app };
+  if (query.view && !MODEL_VIEWS.includes(query.view))
+    throw new FusionControlError('模型目录包含原生型号与设置', 'query.view', MODEL_VIEWS, read);
+  if (query.snapshotIds !== undefined && !Array.isArray(query.snapshotIds))
+    throw new FusionControlError('snapshotIds 需要列表', 'query.snapshotIds', '原生快照 ID', read);
+  if (query.offset !== undefined && (!Number.isInteger(query.offset) || query.offset < 0))
+    throw new FusionControlError('offset 需要非负整数', 'query.offset', '非负整数', read);
+  if (query.limit !== undefined && (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > MODEL_PAGE_LIMIT))
+    throw new FusionControlError('limit 须为 1–8', 'query.limit', { min: 1, max: MODEL_PAGE_LIMIT }, read);
+  if (query.view === 'profile' && (typeof query.model !== 'string' || !query.model.trim()))
+    throw new FusionControlError('模型详情需要型号', 'query.model', '原生型号', read);
   return query;
 }
 export function scopeList(value, field, read) {
@@ -149,11 +141,8 @@ const task = { type: 'object', additionalProperties: false, required: ['goal', '
   acceptance: { ...strings, minItems: 1, description: 'An array of plain criterion text, not objects. RA returns the resulting criterion IDs.' },
   required: { type: 'boolean' },
 } };
-const worker = { type: 'object', additionalProperties: false, required: ['workerId', 'label', 'reason'], properties: {
-  workerId: { type: ['string', 'null'], description: 'Use the existing Worker id when reusing a worker; use null when creating a new Worker. Do not omit.' }, label: string, reason: string,
-  compared: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['workerId', 'reason'],
-    properties: { workerId: string, reason: string } } },
-} };
+const worker = { type: 'object', required: ['workerId', 'label'],
+  properties: { workerId: { type: ['string', 'null'] }, label: string } };
 const dispatchedTask = { ...task, properties: { ...task.properties, execution: dispatchExecution, cost, worker, workerId: string, prompt: string } };
 const evidence = { type: 'object', additionalProperties: false, required: ['criterion', 'detail', 'reference'], properties: {
   ...Object.fromEntries(Object.entries(EVIDENCE_FIELDS).map(([name, description]) => [name, { ...string, description }])),
@@ -188,3 +177,24 @@ export function validateFusionSnapshot(action) {
   const query = validateFusionAction(action);
   return query;
 }
+
+const fastTask = {
+  ...task, required: ['goal', 'scope'],
+  properties: { ...task.properties, workerId: string, target: string, execution, prompt: string },
+};
+const conclusion = {
+  type: 'object', additionalProperties: false, required: ['attemptId', 'summary'],
+  properties: { attemptId: string, summary: string },
+};
+export const FUSION_FAST_TOOLS = [{ ...FUSION_TOOLS[0],
+  description: 'Dispatch independent Workers in one call. Continue an existing task on its Worker. Deliver once with a summary and a verified conclusion for every new required result. Use ask_user or cancel_task when blocked.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
+    action: { type: 'string', enum: ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task'] },
+    workId: string, taskId: string, attemptId: string,
+    tasks: { type: 'array', minItems: 1, maxItems: 24, items: fastTask },
+    wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'Default batch wakes the thread when peers settle. Inline waits briefly in this turn for short batches.' },
+    execution, prompt: string, summary: string,
+    conclusions: { type: 'array', maxItems: 96, items: conclusion, description: 'Verified native results. To release dependent jobs before final delivery, submit conclusions without a summary.' },
+    reason: string, question: string, options: strings,
+  } },
+}];

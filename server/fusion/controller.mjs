@@ -1,7 +1,7 @@
 import { timing } from '../task-timing.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
-import { FUSION_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
+import { FUSION_TOOLS, FUSION_FAST_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
 import { fusionEvent, newFusionAttempt, stateOfFusionRun } from './state.mjs';
 import { FUSION_READ_TOOL, FusionControlError } from './contract.mjs';
 import { nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
@@ -55,8 +55,9 @@ export class FusionController {
   }
   provider(context) { return this.runner.agent.providerFor(context); }
   async bind(context) {
+    const tools = this.run.projectScoped ? FUSION_FAST_TOOLS : FUSION_TOOLS;
     const result = await this.provider(context).bindController(this.runner.agent, context, this.run, {
-      names: FUSION_TOOLS.map(row => row.name), tools: FUSION_TOOLS, instructions: fusionControllerPrompt(this.run),
+      names: tools.map(row => row.name), tools, instructions: fusionControllerPrompt(this.run),
     });
     this.profileReady = result.profileReady;
   }
@@ -206,7 +207,8 @@ export class FusionController {
       if (native.threadId !== context.native.threadId || !run.attempts.some(row => row.kind === 'main'
           && !row.endedAt && !row.nativeTerminal && row.native?.threadId === native.threadId && row.native.turnId === native.turnId)) continue;
       this.pending.set(key, context);
-      if (request.params.arguments?.action === 'wait') {
+      if (request.params.arguments?.action === 'wait'
+          || request.params.arguments?.action === 'dispatch' && request.params.arguments.wake === 'inline') {
         this.waiting.set(key, native);
         this.reply(context, request, native).catch(error => this.failed(context, error));
       } else await this.reply(context, request, native);

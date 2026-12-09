@@ -1,50 +1,50 @@
 # Fusion Agent 使用与验收
 
-沿用 RA MCP 的 ra_read 和 ra_control。调用方给出目标、授权项目和约束，Fusion 维护主会话、Worker、任务记录和回执。
+Fusion 沿用 RA MCP 的 `ra_read` 和 `ra_control`。给出目标和授权项目即可开始。主 Agent 可以直接执行，也可以把独立工作交给多个原生 Worker。
 
 | 工具 | 动作 | 常用参数 |
 | --- | --- | --- |
-| ra_read | fusion_status | 省略参数可发现工作台和原生主控。传 run_id 读工作台，传 work_id 聚焦工作项，detail=true 读取原生证据与待处理交互。 |
-| ra_control | fusion_submit | 传 project_path、prompt、client_request_id。默认复用匹配的工作台。session_policy=new 创建新工作台。 |
-| ra_control | fusion_submit | 传 run_id、work_id、新 prompt 和新 client_request_id，续接原工作项和原主会话。 |
-| ra_control | fusion_update | 传 run_id 和稳定 client_request_id。action 选择 stop、resume、reconcile 或 answer。 |
+| `ra_read` | `fusion_status` | 省略参数可发现工作台和主控。传 `run_id` 查看工作台，传 `work_id` 聚焦该工作。用 `wait_ms` 等待交付或阻塞，单次最多 20 秒。 |
+| `ra_control` | `fusion_submit` | 传 `project_path`、`prompt` 和 `client_request_id`。默认复用匹配的工作台，`session_policy=new` 创建新工作台。 |
+| `ra_control` | `fusion_submit` | 传 `run_id`、已有 `work_id`、新目标和新请求键，可续接原工作项及主会话。 |
+| `ra_control` | `fusion_update` | 传 `run_id` 和请求键，用 `op` 选择 `stop`、`resume`、`reconcile` 或 `answer`。旧内层字段 `action` 仍可用。 |
 
-提交回执记录已入队的 Attempt。用 fusion_status 读取实际交付，传 work_id 和 wait_ms 可等待交付、待处理交互或阻塞，单次最多 20 秒。回执丢失时通过 operation_status 查询原 action 和 client_request_id。遇到 UNKNOWN 时用 reconcile 核对原生证据。stop 和 resume 修改执行意图，已停止的 Attempt 不自动重派。
+回执确认入队，实际结果以 `fusion_status.works[].delivery` 为准。回执丢失时用 `operation_status` 查询原请求键。遇到 `UNKNOWN`，用 `op=reconcile` 核对原生证据。停止后恢复工作台会保留原线程与 Attempt。重新执行需要新的明确指令。
 
-用 detail=true 取得 question_id 或 plan_id。answer 可带 text 回答问题，带 decision 处理方案。原生审批需要相同的 attempt_id 和 native_action。Codex 块使用 kind=codexRequest、id、bindingId、n 和 fields，选择和字段来自该原生请求。
+`fusion_status.attention` 会给出待处理交互。问题使用 `next_call`，方案和原生审批使用对应的 `choices[].next_call`。提供真实的用户答复或确认，按 `required_fields` 补全输入即可调用。选项附带绑定、请求和幂等键。用 `detail=true` 查完整执行证据。
 
-主 Agent 可以自行完成目标，也可一次 dispatch 多个独立任务。每项提供 goal、scope 和 acceptance。默认只读，dependsOn 声明需要先验收的前置任务，workerId 可指定复用的 Worker。省略的执行设置沿用原 Worker 或主控的原生候选，系统保留实际来源。显式数字预算仍需相应单位的成本证据。
+## 分工与交付
 
-Worker 结果回传后可唤醒原主会话，并带上输出摘要。用 ra_fusion_read 读取完整证据，review 提供 taskId、verdict 和实际核对的 summary。用 continue_task 传 taskId 和 prompt，在原任务及 Worker 上追加。完成后用 finish 提交 workId 和 summary，系统在原生轮次结束并通过必要验收检查后登记交付。
+- `dispatch` 一次接受多个子任务。每项用 `goal` 和 `scope` 给出目标和范围，默认只读。可指定 `workerId` 复用上下文，用 `dependsOn` 等待前置任务通过核对。模型和 effort 默认沿用所选执行器或已有 Worker。
+- 独立任务默认整批到达终态后唤醒原主线程。失败、阻塞和原生审批可提前通知。显式设 `wake=each` 可逐项唤醒，`wake=inline` 可在本轮等短任务，超过 15 秒后由结果事件续接。
+- 唤醒消息附实际 Worker 输出、文件变更摘要，以及能安全读取的小型项目文件原始片段。完整记录可用 `ra_fusion_read.read_task` 查询。上层仍需独立判断结果。
+- `continue_task` 接受原 `taskId` 和新 `prompt`。已验收结果需要修订时附上 `reason`。同一 Worker 只有上一轮结束后才接续新轮次。
+- `deliver` 一次提交工作 `workId`、交付 `summary` 和已核对子任务的 `conclusions`。每项引用实际 `taskId` 和 `attemptId`，记录 `verdict` 与核对 `summary`。写入子任务结论与交付时使用同一次状态事务。省略最终摘要可先验收依赖任务。主控可用 `ask_user` 等待答复，或用 `cancel_task` 停止单个任务。
+- 外部调用者已经知道如何拆分时，可以随 `fusion_submit` 传 `batch.tasks`。每项需要 `goal` 和 `scope`，可另外指定原生执行设置。Fusion 先派发原生 Worker，结果聚合后由主 Agent 做独立核对和交付，省下一次原生规划轮次。
+- 已授权签名 Peer 工作区可随 `fusion_submit` 声明为 `worker_targets`，格式为目标别名到工作区 ID 的映射。子任务以 `target` 选择别名，目标 Relay 判定原生模型、席位与访问权限。当前支持现有 OpenCode Peer 执行通道。
 
-MCP 创建的工作台受原项目和现有持久授权约束。其 Codex 主会话在 approve_for_me 模式为该线程的两个 Fusion 工具设置工具级授权。显式 ask 继续呈现原生审批。沙箱、通用审批策略和其他工具继续由各自的原生权限控制。现有 PWA 工作台仍可使用。参见 [Codex MCP 工具审批配置](https://learn.chatgpt.com/docs/config-file/config-reference)。
+已授权 Fusion 主线程通过工具级授权运行协作接口。显式 `ask`、原生沙箱和其他工具的审批沿用原有规则。PWA 既有工作台可继续使用原协议。
 
-## lihe 验收
+## lihe 同题实测
 
-基线为 ba0b5e04 的 fusion-oce-smoke-20261209。同题验收使用相同输入文件和模型，主控 GPT-6.2-Sol medium，两个 Worker 均为 low。基线从原生发送确认计时，候选从 MCP 提交计时，时钟终点是已登记交付。候选客户端首次读到交付耗时 53.08 秒。
+同题为两个只读原生 Worker 分别读取 alpha 和 beta，主控独立核对两份小计并交付合计 124。新旧候选均使用 GPT-6.2-Sol medium 主控和 low Worker、默认三席。计时截至持久交付。正式基线从原生发送确认计时，候选从 MCP 提交计时。
 
-| 指标 | 基线 | 候选 |
-| --- | ---: | ---: |
-| 人工流程依赖的原生审批 | 7 次，由外部脚本逐次应答 | 0 次 |
-| 外部工具调用 | 至少 47 个 PWA WebSocket 业务调用 | 6 次 RA MCP |
-| 主控 Fusion 工具调用 | 22 次，其中 7 次控制调用 | 9 次，其中 4 次控制调用 |
-| control-error 和纠正 | 1 次，wait 时已有待审结果，后续改为读取和验收 | 0 次 |
-| 提交至持久交付 | 211.91 秒 | 53.05 秒 |
-| alpha / beta 原生执行 | 5.351 / 5.804 秒 | 11.043 / 6.863 秒 |
-| Worker 原生执行区间重叠 | 0 秒 | 6.749 秒 |
-| 主控验收和交付 | 两项验收，合计 124 | 结束首轮，结果唤醒原会话，验证两项并交付 124 |
+| 指标 | 正式基线 `ba0b5e04` | 前一候选 `ee585c26` | 本轮自主拆分 | 本轮调用方提供拆分 |
+| --- | ---: | ---: | ---: | ---: |
+| 人工审批 | 7 | 0 | 0 | 0 |
+| 外部工具调用 | ≥47，PWA | 6，MCP | 5，MCP | 5，MCP |
+| 主控 Fusion 读 / 写 | 15 / 7 | 5 / 4 | 0 / 2 | 0 / 1 |
+| `control-error` / 纠正 | 1 / 1 | 0 / 0 | 0 / 0 | 0 / 0 |
+| 提交至持久交付 | 211.91 s | 53.05 s | 31.64 s | 20.84 s |
+| alpha / beta 原生执行 | 5.351 / 5.804 s | 11.043 / 6.863 s | 5.118 / 5.761 s | 5.806 / 5.099 s |
+| 执行区间重叠 | 0 s | 6.749 s | 4.842 s | 5.099 s |
+| 主控自主核对、交付 124 | 是 | 是 | 是 | 是 |
+| 主会话续接 | 单轮完成 | 同一线程被结果唤醒 | 同一线程聚合唤醒，续用原工作项和 alpha 线程 | 同一工作台主线程仅需一个核对轮次 |
 
-基线外部调用按探针初始化、可见轮询、结果审计和审批操作推得下界。原生工具调用总数来自同一主线程的 thread/read 记录。候选使用隔离 Relay 的真实 MCP 接口、真实 Codex App Server 和独立临时工作区。
+自主拆分保留 11.25 秒原生规划轮次。调用方已给出拆分时，两个 Worker 结束后 2.46 秒进入核对轮次，真实交付在 20.84 秒入账，客户端在 20.85 秒读回。另一轮得到 24.01 秒，并从原生线程读回成功的 `deliver`。自主拆分另跑得 37.88 秒，首轮额外做一次模型查询。
 
-基线两项任务同批入队，且都无前置依赖。beta 在 alpha 终态后 14 ms 才获准准备，79 ms 后建立绑定。旧 Fusion 队列按项目折叠候选，调度遍历与共享席位仲裁分别排序。两者不一致时，准备就绪的任务会被拒绝至下一次唤醒。主控、Worker 和普通任务仍按应用共享设备席位。基线未留当时的共享席位快照，无法从归档中确认该次等待是席位用尽还是队首等待。候选让队列遍历与准入共用顺序，依赖与已有 Worker 的互斥按任务判断，并按需保留候选入队时的容量拒绝证据。验收保持默认三席。
+同一工作项第二轮复用原 alpha 任务和线程，核对最大值 23，仍交付合计 124。实测还包括通过 `next_call` 放行一次明确的原生审批、旧 `action` 字段取消和恢复、缺失文件及用户答复、丢失原生确认后用原 Attempt 恢复，以及普通 RA MCP 与 PWA 从同一真实 Codex 线程读回结果。
 
-另外完成以下场景。
+跨节点使用 lihe 同机的两个隔离 Relay，验证签名授权、派工和 OpenCode 原生线程。旧 OpenCode 的模型供应端要求升级。新版本试跑遇到目标回执超时，原 Attempt 进入 `UNKNOWN` 并保留原生身份。跨节点成功交付和 Claude Peer 支持尚未完成。
 
-- 相同请求键重放返回原操作和 Attempt。原工作项、原主线程以及 alpha Worker 的原线程经过第二轮复核，alpha 最大值 23，合计仍为 124。
-- 显式 ask 触发真实原生审批。使用精确请求和 Binding 通过 MCP 放行一次。取消读到真实原生停止，恢复同一线程且没有重派。
-- 隔离接收链路丢弃真实 turn/start 回执，落盘 UNKNOWN。重放原请求没有第二个 native start，原生证据核对恢复到原轮次的停止终态，无交付。
-- 文件缺失时 Worker 如实报告失败，工作项等待用户，未登记交付。MCP 用户答复随后唤醒原主线程。
-- 普通 submit_task、get_task、read_session 和 PWA attach/chat 从同一真实原生线程读回 FUSION_QA_ORDINARY_OK。补齐了仅启用 Codex 时总览错误查找禁用驱动的问题。
-- 跨设备路由覆盖接口回归。实际使用和故障注入均在 lihe。
-
-原始材料在候选树的 _shots/fusion-agent-20261209/。matched-medium/final.json 和 mcp.jsonl 是同题验收，native-tool-counts.json 是基线及候选原生工具计数，live-final/iteration.json 是第二轮，native-approval-answered/、native-unknown-v2/、failed-work-and-answer/ 和 ordinary-mcp-pwa-v3/ 分别记录异常、回执和入口复验。
+证据位于 `_shots/fusion-fast-20261209/`。同题记录使用 `same-work-native`、`confirmed-caller-batch-medium` 和 `caller-batch-medium`，原生线程调用清单为 `native-tool-counts.json`。前一候选的记录保留在 `_shots/fusion-agent-20261209/`。

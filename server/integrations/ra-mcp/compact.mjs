@@ -466,6 +466,12 @@ const definitionArgs = (def, input) => Object.fromEntries(Object.keys(def.inputS
 
 async function normalizeCallArgs(action, args, device, settingBinding) {
   const def = publicActionDefinition(action);
+  if (action === 'fusion_update') {
+    const { op, action: alias, ...fields } = args;
+    if (op && alias && op !== alias) fail('fusion_invalid_update', ['op']);
+    if (!op && !alias) fail('missing_required_argument', ['op']);
+    args = { ...fields, op: op ?? alias };
+  }
   if (!usesImplicitSessionAddress(action)) {
     checkArgs(def, args);
     return normalizeMcpPaths(action, args);

@@ -13,8 +13,7 @@ import { nativeDefaultApproval, newTaskApprovalMode } from '../agent/new-task-ap
 import { fusionStatusEvent, publishFusionTaskEvent } from './task-events.mjs';
 import { assertNativeSessionUnclaimedByTask, reconcileNativeSessionTaskClaim } from '../core/driver.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
-import { fusionModelCatalog } from './model-catalog.mjs';
-import { FUSION_TOOLS, fusionControllerPrompt, fusionTaskInput } from './control.mjs';
+import { FUSION_TOOLS, FUSION_FAST_TOOLS, fusionControllerPrompt, fusionTaskInput, fusionWorkerProject, assertScopedFusionProject } from './control.mjs';
 import { fusionProviders, UI_AGENT_REGISTRY } from '../agents/registry-access.mjs';
 import { resolveAgentCapabilities } from '../agents/capabilities.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
@@ -26,7 +25,7 @@ import { remotePeerProject, verifyRemotePeerProject, executeRemotePeer, stopRemo
 
 const executeFile = promisify(execFile);
 
-export async function fusionWorkspaceSnapshot(project, scope = []) {
+export async function fusionWorkspaceSnapshot(project, scope = [], { sample = false } = {}) {
   if (project.host) return { available: false, reason: '远程工作区差异需由原生 Agent 提供证据', at: Date.now() };
   const git = findBin('git');
   const root = localFilePath(project.root);
@@ -36,8 +35,15 @@ export async function fusionWorkspaceSnapshot(project, scope = []) {
     const file = path.resolve(root, localFilePath(name));
     try {
       const stat = await fs.stat(file);
+      const bytes = stat.isFile() ? await fs.readFile(file) : null;
+      const sha256 = bytes && crypto.createHash('sha256').update(bytes).digest('hex');
+      let excerpt;
+      if (sample && bytes?.length <= 2048 && !bytes.includes(0) && !/^(?:\.|.*\/[.])/.test(name)) {
+        try { excerpt = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        catch { /* Binary content has a digest only. */ }
+      }
       return { path: name, exists: true, directory: stat.isDirectory(),
-        ...(stat.isFile() ? { sha256: crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex') } : {}) };
+        ...(sha256 && { sha256 }), ...(excerpt !== undefined && { excerpt }) };
     } catch (error) { if (error.code === 'ENOENT') return { path: name, exists: false }; throw error; }
   }));
   try {
@@ -62,7 +68,7 @@ export function fusionProviderFor(context, adapterRegistry, providers = fusionPr
 
 export class FusionAgent {
   constructor({ adapterRegistry, providers = fusionProviders, providerFor = context => fusionProviderFor(context, adapterRegistry, providers),
-    onEvent = () => {}, catalog = fusionModelCatalog, receiptTimeout = timing('fusion_receipt'),
+    onEvent = () => {}, receiptTimeout = timing('fusion_receipt'),
     receiptGrace = timing('fusion_receipt_grace'), evidenceTimeout = timing('fusion_usage') } = {}) {
     this.providers = providers;
     this.contextProviders = new WeakMap();
@@ -71,7 +77,6 @@ export class FusionAgent {
     this.receiptTimeout = receiptTimeout;
     this.receiptGrace = receiptGrace;
     this.evidenceTimeout = evidenceTimeout;
-    this.catalog = catalog;
     this.live = new Map();
     this.onEvent = onEvent;
     this.active = new Map();
@@ -117,7 +122,7 @@ export class FusionAgent {
     const models = await provider.models(controller.project.root);
     if (!models.length && provider.modelSource) throw new Error(`未读取到 ${provider.name} 后台模型候选`);
     const snapshot = nativeCostSnapshot(app, models, null, { windowId: provider.windowId, host: '', read: 'native-model-catalog' });
-    return this.catalog.enrich(provider.modelSource ? { ...snapshot, source: provider.modelSource } : snapshot);
+    return provider.modelSource ? { ...snapshot, source: provider.modelSource } : snapshot;
   }
   async createBinding(controller, owner, app, project, role, spec, preferred = '', routing) {
     const ownerId = role === 'main' ? '' : owner.id;
@@ -206,17 +211,18 @@ export class FusionAgent {
     if (!controller.main.windowId) await this.prepareProject(controller);
     return this.createBinding(controller, controller.main, controller.main.app, controller.project, 'main',
       { title: controller.title, model: controller.main.model, effort: controller.main.effort,
-        instructions: fusionControllerPrompt(controller), tools: FUSION_TOOLS }, controller.main.windowId);
+        instructions: fusionControllerPrompt(controller), tools: controller.projectScoped ? FUSION_FAST_TOOLS : FUSION_TOOLS }, controller.main.windowId);
   }
   async workerBinding(controller, task, assignment, attemptId, reroute, beforeCreate) {
     const agent = controller.agents.find(row => row.id === assignment.agentId);
     const work = controller.works.find(row => row.id === task.workId);
+    const project = fusionWorkerProject(work, task);
     const attempt = controller.attempts.find(row => row.id === attemptId);
     if (attempt.bindingId) return { binding: controller.bindings.find(row => row.id === attempt.bindingId) };
     const ownIds = new Set([agent.bindingId, ...(agent.creations || []).map(row => row.bindingId)]);
     const candidates = controller.bindings.filter(row => ownIds.has(row.id) && row.role === 'worker'
       && row.approval_initialization?.state !== 'blocked'
-      && row.app === assignment.app && row.project.id === work.project.id);
+      && row.app === assignment.app && row.project.id === project.id);
     const index = routingSettingsIndex();
     const hint = row => {
       const saved = index[routingKey(row)];
@@ -228,22 +234,22 @@ export class FusionAgent {
       const current = sameNative(row.bindingId);
       return !!current && sameNativeConversation(current, binding);
     });
-    const peer = remotePeerProject(work.project);
+    const peer = remotePeerProject(project);
     if (peer) {
       const current = candidates.find(row => row.id === agent.bindingId);
       if (current) return { binding: current };
-      verifyRemotePeerProject(work.project);
+      verifyRemotePeerProject(project);
       if (!agentDefinitions[assignment.app]?.fusion?.peerWorker) throw new Error('远端 RA Peer 目前只允许 OpenCode Worker');
       const id = crypto.randomUUID();
       this.commit(controller, next => {
         next.bindings.push({ id, role: 'worker', app: assignment.app, windowId: 'ra-peer:' + peer.target,
-          threadId: 'peer-pending:' + id, host: work.project.host, project: work.project,
+          threadId: 'peer-pending:' + id, host: project.host, project: project,
           remote: { target: peer.target, workspace: peer.workspace, jobs: [] }, created: Date.now() });
         next.agents.find(row => row.id === agent.id).bindingId = id;
       });
       return { binding: controller.bindings.find(row => row.id === id) };
     }
-    const pending = agent.creations?.findLast(row => row.app === assignment.app && row.projectId === work.project.id
+    const pending = agent.creations?.findLast(row => row.app === assignment.app && row.projectId === project.id
       && !['bound', 'rejected'].includes(row.status) && (!row.attemptId || row.attemptId === attemptId));
     const reasons = new Set(reroute ? [reroute.reason] : []);
     const rank = row => Number(hint(row)) * 2 + Number(row.id === agent.bindingId);
@@ -272,7 +278,7 @@ export class FusionAgent {
     }
     const reason = pending?.reason || (reasons.has('target_busy') ? 'target_busy'
       : reasons.has('tuple_unconfirmed') ? 'tuple_unconfirmed' : 'tuple_mismatch');
-    return { binding: await this.createBinding(controller, agent, assignment.app, work.project, 'worker', { title: `Fusion · ${task.goal}`,
+    return { binding: await this.createBinding(controller, agent, assignment.app, project, 'worker', { title: `Fusion · ${task.goal}`,
       model: assignment.model, effort: assignment.effort },
       '',
       { attemptId, reason, beforeCreate }) };
@@ -351,7 +357,7 @@ export class FusionAgent {
       onSubmitted: async (threadId, messageId = 'peer:' + attemptId) => {
         this.commit(run, next => {
           const row = next.attempts.find(row => row.id === attemptId);
-          Object.assign(row, { status: 'running', submission: 'submitted',
+          Object.assign(row, { status: 'running', submission: 'submitted', acceptedAt: row.acceptedAt || Date.now(),
             native: { threadId, turnId: messageId, messageId } });
         });
         await flushFusion(run);
@@ -403,7 +409,7 @@ export class FusionAgent {
       if (selected.context) runtime.context = selected.context;
       if (!binding) throw new Error('原生执行缺少已登记的 Binding，结果待核对');
       if (binding.app !== current().app || assignment && assignment.app !== binding.app
-          || binding.project.id !== (work?.project || run.project).id)
+          || binding.project.id !== (fusionWorkerProject(work, task) || run.project).id)
         throw new Error('Fusion attempt 与已登记原生 Binding 不一致');
       checkCancelled();
       if (current().bindingId !== binding.id) update(attempt => { attempt.bindingId = binding.id; });
@@ -500,11 +506,13 @@ export class FusionAgent {
       const terminal = await (provider.observe ? provider.observe(context, execute) : execute());
       // Supplemental evidence may fail after native completion. The terminal fact is already durable.
       const [settings, changes] = await Promise.all([
-        this.usageEvidence(run, () => provider.info(this, context, 'settings')),
-        task ? this.workspaceEvidence(run, work.project, task.scope) : null,
+        run.projectScoped ? null : this.usageEvidence(run, () => provider.info(this, context, 'settings')),
+        task ? this.workspaceEvidence(run, work.project, task.scope, {
+          sample: run.projectScoped && task.access === 'read' && task.scope.length <= 4,
+        }) : null,
       ]);
-      return { ...terminal, changes, usage: { native: settings.usage, observedAt: terminal.endedAt,
-        basis: settings.usageBasis || '原生未提供可读取的会话用量', actualCost: 'unknown' } };
+      return { ...terminal, changes, ...(settings && { usage: { native: settings.usage, observedAt: terminal.endedAt,
+        basis: settings.usageBasis || '原生未提供可读取的会话用量', actualCost: 'unknown' } }) };
     } catch (error) {
       const attempt = current();
       if (recovering || !error.workerRoutingReason || attempt.sessionRoute !== 'reused'
@@ -538,8 +546,11 @@ export class FusionAgent {
       return {};
     } finally { clearTimeout(timer); }
   }
-  async workspaceEvidence(run, project, scope) {
-    try { return await fusionWorkspaceSnapshot(project, scope); }
+  async workspaceEvidence(run, project, scope, options) {
+    try {
+      if (options?.sample) assertScopedFusionProject(project, scope);
+      return await fusionWorkspaceSnapshot(project, scope, options);
+    }
     catch (error) {
       stateOfFusionRun(run).report('workspace', error, run);
       return { available: false, at: Date.now(), reason: error.message };

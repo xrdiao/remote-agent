@@ -1,5 +1,24 @@
 import { timing } from '../task-timing.mjs';
 import { boundPeerWorkspace, peerWorkspaceBindings, sendPeerWorkspace } from '../peer/workspace.mjs';
+import { fusionProject } from './state.mjs';
+
+export async function resolveWorkerTargets(requested, signal) {
+  if (!requested || Object.keys(requested).length === 0) return {};
+  const bindings = new Map(peerWorkspaceBindings().map(row => [row.workspace, row.target]));
+  const entries = Object.entries(requested);
+  if (entries.length > 8) throw Error('fusion_invalid_update');
+  return Object.fromEntries(await Promise.all(entries.map(async ([name, workspace]) => {
+    const target = bindings.get(workspace);
+    if (!target || !/^[a-zA-Z0-9_-]{1,40}$/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name))
+      throw Error('workspace_not_authorized');
+    boundPeerWorkspace(workspace, target);
+    const inspected = await sendPeerWorkspace({ workspace }, 'inspect', signal);
+    if (inspected.computer !== target || typeof inspected.root !== 'string') throw Error('workspace_not_authorized');
+    const project = fusionProject(inspected.root, 'ra-peer:' + target + ':' + workspace);
+    const catalog = await remotePeerCatalog(project, signal);
+    return [name, { project, app: catalog.app, model: catalog.model, effort: catalog.effort }];
+  })));
+}
 
 const pattern = /^ra-peer:([a-f0-9]{16}):([0-9a-f-]{36})$/;
 export function remotePeerProject(project) {
