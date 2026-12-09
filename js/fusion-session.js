@@ -41,7 +41,7 @@ function fusionInjected(text) {
 }
 function fusionSessionClock(at) {
   if (!Number.isFinite(at)) return '';
-  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 const fusionBrief = (value, length = 44) => {
   const text = String(value || '').replace(/\s+/g, ' ').trim();
@@ -52,21 +52,42 @@ const fusionNeutralStatus = status => ['awaiting_review', 'accepted', 'reported'
 const fusionRoleLink = (id, label, css = '') => '<button type="button" class="' + css + '" data-fs-role="' + esc(id) + '">' + esc(label) + '</button>';
 const fusionRaw = raw => '<details class="fs-raw"><summary aria-label="查看原文" title="查看原文">&lt;/&gt;</summary><div><button type="button" data-fs-copy>复制原文</button><pre>' + esc(raw) + '</pre></div></details>';
 
+function fusionTaskLabel(task) {
+  if (!task) return '';
+  for (const value of [task.shortId, task.slug, task.task_id, task.id, task.goal]) {
+    if (typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,30}$/i.test(value)) return value;
+  }
+  return task.id ? String(task.id).slice(0, 8) : '';
+}
+function fusionPlainText(markdown) {
+  const node = document.createElement('template');
+  node.innerHTML = fusionSessionDoc.render(String(markdown || ''));
+  return [...node.content.childNodes].map(child => child.textContent).join(' ').replace(/[*`]/g, '');
+}
+function fusionReferenceFile(ref) {
+  const source = typeof ref === 'string' ? ref : ref?.path || ref?.file;
+  if (typeof source !== 'string' || /^(?:message|attempt|work|event):/i.test(source)) return '';
+  const file = source.trim().replace(/[:#]L?\d+(?:-L?\d+)?$/, '').split(/[\\/]/).at(-1);
+  return file && /^[^<>:*?"|\s]+\.[\w-]{1,16}$/u.test(file) ? file : '';
+}
+function fusionCardHead(label, route, at, hasRaw) {
+  return '<div class="fs-card-head' + (hasRaw ? ' fs-card-has-raw' : '') + '"><span class="fs-badge">' + label
+    + '</span><div class="fs-route">' + route + '</div><time>' + esc(fusionSessionClock(at)) + '</time></div>';
+}
 function fusionSessionMessage(row, roles, raw = JSON.stringify(row, null, 2)) {
   const kind = Object.hasOwn(fusionMessageKinds, row.kind) ? row.kind : 'info';
   const author = roles.get(row.from);
-  const authoredTask = author?.tasks.find(task => task.id === row.taskId);
-  const sender = row.from === 'main' ? '主控' : fusionBrief(row.taskGoal || authoredTask?.goal) || author?.label || '子 Agent';
+  const authoredTask = author?.tasks.find(task => row.taskId && task.id === row.taskId || row.attemptId && task.attempt_id === row.attemptId);
+  const sender = row.from === 'main' ? '主控' : fusionTaskLabel(authoredTask || { goal: row.taskGoal }) || author?.label || '子 Agent';
   const recipient = roles.get(row.to)?.label || (row.to === 'main' ? '主控' : '子 Agent');
-  const references = Array.isArray(row.references) ? row.references : [];
-  return '<article class="fs-message fs-' + kind + '"><div class="fs-message-head"><span class="fs-badge">'
-    + fusionMessageKinds[kind] + '</span><span class="fs-route">'
-    + (roles.has(row.from) ? fusionRoleLink(row.from, sender) : esc(sender)) + ' → ' + esc(recipient)
-    + '</span><time>' + esc(fusionSessionClock(row.at)) + '</time>' + fusionRaw(raw) + '</div>'
+  const route = (author ? fusionRoleLink(row.from, sender) : esc(sender)) + ' → ' + esc(recipient);
+  const files = [...new Set((Array.isArray(row.references) ? row.references : []).map(fusionReferenceFile).filter(Boolean))];
+  return '<article class="fs-card fs-message fs-' + kind + '">'
+    + fusionCardHead(fusionMessageKinds[kind], route, row.at, true)
     + '<div class="fs-md">' + fusionSessionDoc.render(row.text || '') + '</div>'
     + '<button type="button" class="fs-more" aria-expanded="false" data-fs-more hidden>展开全文</button>'
-    + (references.length ? '<div class="fs-refs">' + references.map(ref => '<code>' + esc(typeof ref === 'string' ? ref : JSON.stringify(ref)) + '</code>').join('') + '</div>' : '')
-    + '</article>';
+    + (files.length ? '<div class="fs-refs">' + files.map(file => '<code>' + esc(file) + '</code>').join('') + '</div>' : '')
+    + fusionRaw(raw) + '</article>';
 }
 function fusionSessionWorkerCard(data, raw = '', label = '子 Agent 任务') {
   const access = ({ read: '只读', write: '读写' })[data?.access];
@@ -112,23 +133,29 @@ function fusionNativeAction(item) {
   const tasks = Array.isArray(rows) ? rows.filter(Boolean).map((row, i) => ({ ...args?.tasks?.[i], ...row }))
     : action === 'continue_task' ? [{ ...args, ...payload }] : [];
   return { action, tasks, at: item.sentAt || item.at || item.order, messageId: payload?.message?.id,
-    raw: item.output || JSON.stringify(args, null, 2) };
+    text: args?.summary, workId: payload?.workId || args?.workId, raw: item.output || JSON.stringify(args, null, 2) };
 }
 function fusionActionCard(entry, roles) {
-  const label = fusionActionNames[entry.action];
+  const delivery = entry.action === 'deliver';
+  const label = (delivery ? '✓ ' : '↗ ') + fusionActionNames[entry.action];
+  const goals = [];
   const targets = (entry.tasks || []).map(task => {
     const owner = roles.get(task.workerId || task.worker_id) || [...roles.values()].find(row =>
       row.tasks.some(known => known.id === (task.taskId || task.id) || task.goal && known.goal === task.goal));
-    const known = owner?.tasks.find(known => known.id === (task.taskId || task.id));
-    const role = owner?.id;
-    const name = fusionBrief(task.goal || known?.goal) || owner?.label || '';
+    const known = owner?.tasks.find(row => row.id === (task.taskId || task.id));
+    const goal = task.goal || known?.goal;
+    const name = fusionTaskLabel(known || { id: task.taskId || task.id, goal }) || owner?.label || '';
+    if (goal && goal !== name) goals.push(goal);
     const app = task.app || task.execution?.app || known?.app;
-    const meta = [({ read: '只读', write: '读写' })[task.access || known?.access], OV_AGENT[app] || app].filter(Boolean);
-    const title = name + (meta.length ? '（' + meta.join(' · ') + '）' : '');
-    return title && (roles.has(role) ? fusionRoleLink(role, title) : esc(title));
+    const title = name + (name && app ? '（' + (OV_AGENT[app] || app) + '）' : '');
+    return title && (owner ? fusionRoleLink(owner.id, title) : esc(title));
   }).filter(Boolean);
-  return '<div class="fs-action"><span>↗ ' + label + '</span>' + targets.join('<span>·</span>')
-    + (entry.text ? '<span>' + esc(entry.text) + '</span>' : '') + (entry.raw ? fusionRaw(entry.raw) : '') + '</div>';
+  const route = targets.length ? '→ ' + targets.join('、') : esc(entry.title || (delivery ? '工作项' : '主控'));
+  const content = entry.text || goals.join('\n\n');
+  return '<article class="fs-card fs-action ' + (delivery ? 'fs-delivery' : 'fs-dispatch') + '">'
+    + fusionCardHead(label, route, entry.at, Boolean(entry.raw))
+    + (content ? '<div class="fs-md">' + fusionSessionDoc.render(content) + '</div>' : '')
+    + (entry.raw ? fusionRaw(entry.raw) : '') + '</article>';
 }
 function fusionSessionItem(item, variant) {
   const roles = fusionSession.roles;
@@ -157,7 +184,8 @@ function fusionRoleData(run, supplemental = []) {
     const id = task.worker_id || task.id;
     const role = roles.get(id) || { id, tasks: [] };
     role.tasks.push(task);
-    role.label = fusionBrief(task.goal) || '子 Agent';
+    const label = fusionTaskLabel(task);
+    if (!role.label || label && label !== String(task.id).slice(0, 8)) role.label = label || '子 Agent';
     roles.set(id, role);
   }
   for (const role of roles.values()) {
@@ -170,7 +198,7 @@ function fusionRoleData(run, supplemental = []) {
       : fusionRunning(task.status) ? 'run' : 'idle';
     else if (needsAction || pendingHelp) role.state = 'wait';
     const lastMessage = role.messages.filter(row => row.from === role.id).at(-1);
-    role.progress = fusionBrief(needsAction?.text || task?.error || task?.result || lastMessage?.text || (role.id === 'main' ? run.overview?.current?.text : ''), 118);
+    role.progress = fusionBrief(fusionPlainText(needsAction?.text || task?.error || task?.result || lastMessage?.text || (role.id === 'main' ? run.overview?.current?.text : '')), 180);
     role.status = role.state === 'wait' ? (needsAction ? '等待确认' : pendingHelp ? '求助待接收' : '等待输入')
       : task ? fusionNeutralStatus(task.status) : ({ run: '运行中', err: '异常', done: '已完成', idle: '空闲' })[role.state] || '空闲';
     const duration = task?.duration_ms;
@@ -208,20 +236,21 @@ function fusionSessionTimeline(run, roles, actions, extraMessages) {
   const entries = [...messages.values()].map(row => ({ at: row.at, tone: row.kind || 'info', html: fusionSessionMessage(row, roles) }));
   for (const entry of actions) {
     if (entry.action !== 'communicate' && entry.action !== 'deliver')
-      entries.push({ at: entry.at, tone: 'info', html: fusionActionCard(entry, roles) });
+      entries.push({ at: entry.at, tone: 'dispatch', html: fusionActionCard(entry, roles) });
   }
   for (const work of run.workflow?.works || []) if (work.delivery) {
-    entries.push({ at: work.delivery.at || run.updated, tone: 'proposal', html: fusionActionCard({ action: 'deliver', text: fusionBrief(work.delivery.summary, 220), raw: JSON.stringify(work.delivery, null, 2) }, roles) });
+    const at = work.delivery.at || actions.find(action => action.action === 'deliver' && action.workId === work.id)?.at;
+    entries.push({ at: at || Infinity, tone: 'delivery', html: fusionActionCard({ action: 'deliver', title: work.title, text: work.delivery.summary, at, raw: JSON.stringify(work.delivery, null, 2) }, roles) });
   }
   entries.sort((left, right) => (left.at || 0) - (right.at || 0));
-  return entries.length ? '<ol class="fs-timeline">' + entries.map(row => '<li class="fs-' + esc(Object.hasOwn(fusionMessageKinds, row.tone) ? row.tone : 'info')
+  return entries.length ? '<ol class="fs-timeline">' + entries.map(row => '<li class="fs-' + esc(['dispatch', 'delivery'].includes(row.tone) || Object.hasOwn(fusionMessageKinds, row.tone) ? row.tone : 'info')
     + '">' + row.html + '</li>').join('') + '</ol>' : '<p class="fs-hint">暂无协作记录</p>';
 }
 function fusionSessionOverview(run, roles, actions, messages) {
   return '<section aria-label="协作总览"><h3>角色状态</h3><div class="fs-roles">'
     + [...roles.values()].map(role => '<button type="button" class="fs-role fs-state-' + role.state + '" data-fs-role="' + esc(role.id) + '">'
-      + '<strong><i class="fs-dot"></i>' + esc(role.label) + '</strong><small>' + esc([role.status, role.duration, role.messages.length + ' 条消息'].filter(Boolean).join(' · ')) + '</small>'
-      + (role.progress ? '<span>' + esc(role.progress) + '</span>' : '') + '</button>').join('')
+      + '<span class="fs-role-head"><strong><i class="fs-dot"></i><span>' + esc(role.label) + '</span></strong><small>' + esc([role.status, role.duration, role.messages.length + '条'].filter(Boolean).join(' · ')) + '</small></span>'
+      + (role.progress ? '<span class="fs-role-summary">' + esc(role.progress) + '</span>' : '') + '</button>').join('')
     + '</div><h3>沟通时间线</h3>' + fusionSessionTimeline(run, roles, actions, messages) + '</section>';
 }
 function fusionProjectedPane(run, roles, role) {
@@ -276,6 +305,7 @@ function paintFusionSession(chat) {
   if (!tabs) {
     tabs = document.createElement('nav');
     tabs.id = 'fusionSessionTabs';
+    tabs.className = 'fusion-role-bar';
     tabs.setAttribute('aria-label', 'Fusion 角色');
     panel = document.createElement('div');
     panel.id = 'fusionSessionPanel';
@@ -340,7 +370,7 @@ function paintFusionSession(chat) {
   const tabId = document.activeElement?.closest('#fusionSessionTabs [data-fs-role]')?.dataset.fsRole;
   setFusionMarkup(tabs, [[ 'overview', '协作总览', '' ], ...[...roles.values()].map(row => [row.id, row.label, row.state])]
     .map(([id, label, state]) => '<button type="button" class="fs-pill fs-state-' + state + '" data-fs-role="' + esc(id) + '" aria-pressed="' + (id === tab) + '" title="' + esc([label, roles.get(id)?.status].filter(Boolean).join(' · ')) + '">'
-      + (state ? '<i class="fs-dot"></i>' : '') + esc(label) + '</button>').join(''));
+      + (state ? '<i class="fs-dot"></i>' : '') + '<span class="label">' + esc(label) + '</span></button>').join(''));
   tabs.scrollLeft = left;
   if (tabId && !tabs.contains(document.activeElement)) [...tabs.children].find(button => button.dataset.fsRole === tabId)?.focus({ preventScroll: true });
   if (projected) {

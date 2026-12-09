@@ -1,12 +1,25 @@
 /* ---------- Fusion observation ---------- */
 .fusion-board { grid-column: 1 / -1; width: 100%; min-width: 0; }
-.fusion-observer-computer { display: grid; gap: 8px; margin-block: 12px 18px; }
-.fusion-observer-computer h3 { margin: 0; color: var(--fg-3); font-size: 13px; }
-.fusion-observer-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--s1); color: var(--fg-hi); text-align: start; }
-.fusion-observer-card .lbl { min-width: 0; }
-.fusion-observer-card strong, .fusion-observer-card small, .fusion-observer-task small { display: block; white-space: normal; overflow-wrap: anywhere; }
-.fusion-observer-card small, .fusion-observer-task small { margin-top: 4px; color: var(--fg-3); font-size: 12px; }
-.fusion-observer-card .tag, .fusion-observer-work .tag { flex: none; }
+#overview .fusion-workbench.ov-st-wait { border: 2px solid var(--status-wait-emphasis); }
+#overview .fusion-workbench.ov-session.ov-compact { grid-template-rows: auto auto 1fr auto; grid-template-areas: "logo title" "logo badge" "context context" "foot foot"; }
+#overview .fusion-workbench.ov-compact > .ov-foot { display: flex; align-items: center; }
+#overview .fusion-workbench .ov-num { font-size: 16px; }
+#overview .fusion-workbench .ov-num small { font-size: 12px; }
+#overview .fusion-workbench-item { display: flex; flex-direction: column; padding: 4px; }
+#overview .fusion-workbench-item .fusion-workbench { flex: 1; }
+#overview .fusion-workbench-details { align-self: flex-end; margin: 4px 2px 2px; }
+.fusion-workbench-current { grid-area: current; margin: 0; color: var(--fg-3); font-size: 12px; white-space: pre-line; overflow-wrap: anywhere; }
+#overview .fusion-workbench:has(.fusion-workbench-current) { grid-template-areas: "logo title" "logo badge" "context context" "current current" "foot foot"; }
+#overview .fusion-workbench .ov-foot { justify-content: space-between; gap: 12px; }
+#overview .fusion-board > .ov-computer, #overview .fusion-workbench-item {
+  min-width: 0; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--s1);
+}
+#overview .fusion-board > .ov-computer { padding: 4px 8px 8px; }
+#overview .fusion-board .ov-computer-toggle { padding-inline: 6px; }
+#overview .fusion-workbench { width: 100%; text-align: start; }
+#overview .fusion-workbench-details { min-height: 36px; padding: 0 9px; border-radius: var(--r-sm); background: var(--s2); color: var(--accent-text); font-size: 12px; }
+#overview .fusion-grid > .hint { grid-column: 1 / -1; }
+@media (max-width: 500px) { #overview .fusion-grid { grid-template-columns: minmax(0, 1fr); } }
 .fusion-observer-view { min-width: 0; overflow-wrap: anywhere; }
 #fusionWelcome { padding: 12px; }
 .fusion-observer-work { margin-block: 12px; padding: 12px; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--s1); }
@@ -264,9 +277,11 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-usage:empty { display: none; }
 #overview .ov-usage svg { width: 26px; height: 26px; fill: none; stroke-width: 2.5; stroke-linecap: round; }
 #overview .ov-usage text { fill: var(--fg-hi); font-size: 10px; font-weight: 700; }
-#overview .ov-meter-track { stroke: var(--line-2); }
-#overview .ov-meter-context { stroke: var(--accent); }
+#overview .ov-meter-track { stroke: var(--line-3); }
+#overview .ov-meter-context { stroke: var(--status-run); }
 #overview .ov-meter-quota { stroke: var(--status-done); }
+#overview .ov-usage circle.warm { stroke: var(--status-wait); }
+#overview .ov-usage circle.hot { stroke: var(--status-err); }
 #overview .ov-card-controls { grid-area: close; display: flex; align-items: center; }
 #overview .ov-tile.ov-open .ov-close { display: grid; }
 #overview .ov-tile.ov-open > .ov-card { display: block; grid-area: card; margin-top: 12px; }
@@ -483,6 +498,7 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 
 #overview :is(.ov-ibtn, .ov-filter-buttons button, .ov-filters input, .ov-sum button, .ov-computer-agents button,
   .ov-computer-tool, .ov-computer-action, .ov-computer-info, .ov-computer-fold, .ov-inactive-toggle,
+  .ov-session-more, .ov-close, .ov-link, .ov-lane-item, .fusion-attention-card button, .fusion-workbench-details, .ra-control) {
   min-height: var(--touch-target);
 }
 #overview :is(.ov-ibtn, .ov-session-more, .ov-close, .ov-computer-info, .ov-computer-fold) { min-width: var(--touch-target); }

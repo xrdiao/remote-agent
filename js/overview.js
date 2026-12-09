@@ -570,13 +570,21 @@ function ovNavigationChanged(navigation, phase, message) {
 function ovUsageHtml(key, scope) {
   const { context, quota } = ovComposerReady(key) ? currentUsageMeters()
     : { context: ovPreviews.get(key)?.value?.context, quota: cachedQuotaSnapshot(scope) };
-  const rawPct = numericMeter(context?.pct);
-  const pct = rawPct === null ? null : meterPercent(context.basis === 'remaining' ? 100 - rawPct : rawPct);
-  const label = esc(`${I18N.tr('上下文')} · ${meterValue({ pct, basis: 'used' })}`);
-  return (pct === null ? '' : `<svg viewBox="0 0 32 32" role="img" aria-label="${label}"><title>${label}</title>
+  const contextPct = meterPercent(context?.pct);
+  const used = contextPct === null ? null
+    : meterPercent(context.basis === 'remaining' ? 100 - Number(context.pct) : Number(context.pct));
+  const meters = [...(used != null ? [{ label: '上下文', pct: used, basis: 'used', tone: meterFill(contextPct, context.basis) }] : []),
+    ...headlineQuota(quotaMeterData(liveQuota(quota)).filter(item => item.pct != null))];
+  return meters.map(item => {
+    const pct = Math.round(item.pct);
+    const tone = item.tone ?? meterFill(pct, item.basis);
+    const label = esc(`${I18N.tr(item.label)} · ${meterValue(item)}`);
+    return `<svg viewBox="0 0 32 32" role="img" aria-label="${label}"><title>${label}</title>
       <circle class="ov-meter-track" cx="16" cy="16" r="13" />
-      <circle class="ov-meter-context" cx="16" cy="16" r="13" pathLength="100" stroke-dasharray="${pct} ${100 - pct}" transform="rotate(-90 16 16)" />
-      <text x="16" y="16" dy=".35em" text-anchor="middle">${pct}</text></svg>`) + quotaMetersHtml(quota);
+      <circle class="ov-meter-${item.label === '上下文' ? 'context' : 'quota'}${tone ? ' ' + tone : ''}" cx="16" cy="16" r="13"
+        pathLength="100" stroke-dasharray="${pct} ${100 - pct}" transform="rotate(-90 16 16)" />
+      <text x="16" y="16" dy=".35em" text-anchor="middle">${pct}</text></svg>`;
+  }).join('');
 }
 function ovUpdateUsage() {
   if (document.body.classList.contains('conv')) return;
