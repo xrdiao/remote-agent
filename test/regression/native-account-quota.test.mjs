@@ -307,6 +307,16 @@ test('Grok context uses the latest exact turn, inclusive input accounting and na
   const flatNormal = await flatRead('acp/grok/' + sessionId);
   assert.deepEqual([flatNormal.used, flatNormal.limit, flatNormal.pct], [25600, 256000, 10]);
   assert.equal((await flatRead('acp/grok/' + sessionId, { maxMode: true })).limit, 500000);
+
+  // A valid but older agent-host cache must not hide a model in the flat cache.
+  const staleDirectory = path.join(flatHome, '.grok', 'agent-host');
+  await mkdir(staleDirectory);
+  const staleFile = path.join(staleDirectory, 'models_cache.json');
+  await writeFile(staleFile, JSON.stringify({ models: { old: { name: 'other-model', contextTokenLimit: 128_000 } } }));
+  assert.equal((await flatRead(sessionId, { refresh: true })).limit, 256000);
+  await writeFile(staleFile, JSON.stringify({ models: { current: { name: 'grok-4.7', contextTokenLimit: 128_000 } } }));
+  assert.equal((await flatRead(sessionId, { refresh: true })).limit, 128000);
+  assert.equal((await flatRead(sessionId, { maxMode: true, refresh: true })).limit, 500000);
 });
 
 test('Devin context reads only the latest token metadata for the exact session', async () => {

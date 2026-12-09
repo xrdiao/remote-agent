@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 await import('../../server/overview.mjs');
 const { Session } = await import('../../server/session.mjs');
@@ -145,7 +146,6 @@ test('selecting a remote Codex Fusion project is rejected before a workbench is 
 
 test('Remote SSH editor history is ignored without hiding local projects', async () => {
   const { workspaces, windowRoots } = await import('../../lib/files.mjs');
-  const { pathToFileURL } = await import('node:url');
   const root = path.join(scope, 'local-stage4');
   const storage = path.join(appUserDir('code'), 'workspaceStorage');
   mkdirSync(root, { recursive: true });
@@ -158,6 +158,47 @@ test('Remote SSH editor history is ignored without hiding local projects', async
   assert(workspaces().some(row => row.root === root));
   assert(workspaces().every(row => !row.host && row.root !== '/remote/project'));
   assert.deepEqual(windowRoots('local-stage4 [SSH: fixture-ssh] - Visual Studio Code', 'code', root), []);
+});
+
+test('showDocs uses the historical workspace storage key after Grok Build is renamed', async t => {
+  const { titleFolder, windowRoots } = await import('../../lib/files.mjs');
+  const roots = {};
+  function remember(storage, name, folder) {
+    const id = path.join(appUserDir(storage), 'workspaceStorage', name);
+    mkdirSync(id, { recursive: true });
+    writeFileSync(path.join(id, 'workspace.json'), JSON.stringify({ folder }));
+  }
+  for (const [app, key] of [['cursor', 'cursor'], ['codex', 'code'], ['devin', 'devin']]) {
+    const root = roots[app] = path.join(scope, 'docs-' + key);
+    mkdirSync(root);
+    remember(key, 'docs-local', pathToFileURL(root).href);
+  }
+  remember('cursor', 'docs-shared', pathToFileURL(roots.codex).href);
+  remember('cursor', 'docs-remote', 'vscode-remote://ssh-remote+fixture/docs-remote');
+  assert.equal(agentDefinitions.cursor.ui.editorBin, 'grok-build');
+  assert.equal(agentDefinitions.cursor.platform.workspaceStorage, 'cursor');
+  for (const [app, transport, window] of backendViews) {
+    const view = makeView(app, transport, window);
+    const frames = [];
+    t.mock.method(view, 'emit', row => frames.push(row));
+    const current = t.mock.method(view, 'currentRoots', async () => []);
+    await view.showDocs('docs-fallback');
+    const fallback = frames.at(-1);
+    assert.equal(fallback.requestId, 'docs-fallback');
+    const candidates = fallback.projects.map(row => row.path);
+    assert(candidates.includes(roots[app] || roots.cursor), app);
+    const allowed = app === 'devin' ? [roots.devin] : app === 'codex' ? [roots.codex] : [roots.cursor, roots.codex];
+    for (const root of Object.values(roots)) assert.equal(candidates.includes(root), allowed.includes(root), app);
+    assert(!candidates.some(root => root.includes('docs-remote')));
+    current.mock.mockImplementation(async () => [{ root: roots.devin }]);
+    await view.showDocs('docs-bound');
+    assert.equal(frames.at(-1).root, roots.devin, app);
+  }
+  for (const label of ['Grok Build', 'Cursor']) {
+    const title = 'example.js - docs-cursor - ' + label;
+    assert.equal(titleFolder(title, 'cursor').name, 'docs-cursor');
+    assert.deepEqual(windowRoots(title, 'cursor').map(row => row.root), [roots.cursor]);
+  }
 });
 
 test('PWA Codex selects the backend queue without consulting a desktop renderer', async () => {
