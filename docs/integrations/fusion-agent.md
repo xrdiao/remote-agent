@@ -30,6 +30,16 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 ## 实际能力边界
 
-本地原生工作流使用现有模型、席位和权限。已授权工作台的 Fusion 工具按原生方式绑定，显式 `ask` 和原生沙箱继续生效。远端 Worker 使用 `worker_targets` 映射已授权的签名 Peer 工作区，子任务用 `target` 选择。当前远端 Worker 通道支持 OpenCode。目标 Relay 判定访问权限、模型与席位，源 Relay 匹配任务与原生线程身份。只读任务可从目标独立签名回读文件作为核对证据。等待链路失联时查原任务，写入沿原请求身份恢复。
+本地原生工作流使用现有模型、席位和权限。已授权工作台的 Fusion 工具按原生方式绑定，显式 `ask` 和原生沙箱继续生效。
+
+### 签名 Peer Worker
+
+在目标 Relay 核对发起机指纹并明确授权工作目录，在源 Relay 登记该 Peer 工作区。向 `fusion_submit` 传 `worker_targets`，将别名映射到已登记的工作区 ID，例如 `{"lab":"<工作区 ID>"}`。主 Agent 派工时为子任务设置 `target: "lab"`，并用目标工作区的相对路径填写 `scope`。目标 Relay 只开放已确认默认模型的 OpenCode Worker，原生运行在目标机。普通 Hub 配对与 Peer 工作区授权分别核验。
+
+`access: "read"` 是默认值。`access: "write"` 的文件编辑仍要通过目标原生单次审批，在 `fusion_status.attention[].paths` 核对请求中的路径，按用户决定选择对应的 `next_call`。目标 Relay 检查请求归属、路径、符号链接与任务范围。Fusion 的远端 Worker 权限规则禁止 shell、外部目录与二次派工。
+
+只读和写入任务完成后，源 Relay 对 `scope` 中最多四个显式路径尝试签名回读。回读证据限于授权工作区内、每个至多 2 KiB 的 UTF-8 文件。主 Agent 可核对片段或 SHA-256，再提交实际验收结论。Git 差异与未列名文件需要另行核对。
+
+链路失联后用 `op=reconcile` 查原 Attempt。丢失提交回执时，先读目标 Relay 的原任务回执。目标也缺原生提交回执时，从原会话核对已登记的消息 ID 与输入摘要，证实后才补回提交身份。证据不足时保留 `UNKNOWN`。
 
 正式状态、最新同题数据及证据路径见 [当前交接](../../HANDOFF.md)。此前自主拆分和两个隔离 Relay 的实测证据保存在 `_shots/fusion-followup-20261209/`，上一版 PWA 签名观察证据位于 `_shots/fusion-observer-20261209/`。

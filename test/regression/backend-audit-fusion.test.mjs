@@ -389,6 +389,17 @@ test('compact response recipes bind the original choice without exposing native 
   assert.deepEqual(resolveFusionResponse('run-id', revise, pending, native), { plan_id: 'plan-id', decision: 'revise', text: 'Revise the scope' });
 });
 
+test('Fusion shows Peer approval paths with the original narrow response handle', () => {
+  const native = [{ app: 'opencode', taskId: 'task-id', attemptId: 'attempt-id', bindingId: 'binding-id', requests: [], items: [],
+    remoteWaiting: { kind: 'permission', id: 'peer-request-id', permission: 'edit', patterns: ['proof.txt'] } }];
+  const [row] = fusionInteractionCalls('run-id', [], native);
+  assert.deepEqual([row.text, row.paths], ['edit', ['proof.txt']]);
+  assert.deepEqual(row.choices.map(choice => choice.label), ['once', 'reject']);
+  const params = row.choices[0].next_call.arguments.params;
+  assert.equal(params.native_action, undefined);
+  assert.equal(resolveFusionResponse('run-id', params, [], native).native_action.id, 'peer-request-id');
+});
+
 test('Fusion maps answer lists to the pending native form', () => {
   const native = [{ app: 'opencode', attemptId: 'attempt-id',
     bindingId: 'binding-id', requests: [], items: [], openCodeQuestions: [{ requestID: 'question-id',

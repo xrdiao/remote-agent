@@ -2,14 +2,19 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
+function within(base, target) {
+  const relative = path.relative(base, target);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
 export function scopedNativePermissions(grant, access, scope, nativeBase) {
   if (!['read', 'write'].includes(access) || !Array.isArray(scope) || scope.length === 0)
     throw new PeerError(400, '远端任务访问权限无效');
-  if (typeof nativeBase !== 'string' || !path.isAbsolute(nativeBase)
-      || path.relative(nativeBase,grant.root) === '' || path.relative(nativeBase,grant.root).startsWith('..'))
+  if (typeof nativeBase !== 'string' || !path.isAbsolute(nativeBase))
     throw new PeerError(409, '未核实原生工作区权限基准目录，不能执行远程任务');
   const root = fs.realpathSync(grant.root);
   const base = fs.realpathSync(nativeBase);
+  if (!within(base, root)) throw new PeerError(409, '未核实原生工作区权限基准目录，不能执行远程任务');
   const rules = [
     ...['bash', 'external_directory', 'task', 'worktree_create', 'worktree_delete', 'execute', 'webfetch', 'websearch']
       .map(permission => ({ permission, pattern: '*', action: 'deny' })),
@@ -22,7 +27,7 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
         || item.includes('\\') || item.split('/').includes('..') || /[?*[\]]/.test(item))
       throw new PeerError(400, '远端任务范围包含无效路径或通配符');
     const full = path.resolve(root, item), relative = path.relative(root, full);
-    if (relative.startsWith('..') || path.isAbsolute(relative))
+    if (!within(root, full))
       throw new PeerError(400, '远端任务范围超出授权工作区');
     let walk = root;
     for (const part of relative.split(path.sep).filter(Boolean)) {
@@ -34,8 +39,12 @@ export function scopedNativePermissions(grant, access, scope, nativeBase) {
       try { return fs.statSync(full).isDirectory(); } catch { return false; }
     })();
     const relativeFromNative = path.relative(base, full).split(path.sep).join('/');
-    const patterns = [relativeFromNative, full,
-      ...(isDir ? [relativeFromNative.replace(/\/$/, '')+'/*', full+'/*'] : [])];
+    const patterns = [full];
+    if (relativeFromNative) patterns.push(relativeFromNative);
+    if (isDir) {
+      patterns.push(full + '/*');
+      if (relativeFromNative) patterns.push(relativeFromNative + '/*');
+    }
     for (const permission of ['read', ...(access === 'write' ? ['edit'] : [])])
       for (const pattern of [...new Set(patterns)])
         rules.push({permission,pattern,action:permission === 'edit' ? 'ask' : 'allow'});
@@ -122,7 +131,11 @@ async function nativeJobState(row) {
   const status = { state, text, error: failed ? reply.info.error.data?.message || reply.info.error.name || 'native_turn_failed' : '',
     tools, threadId: row.threadId, jobId: row.id, submitted: row.submission === 'submitted',
     ...(waiting && { waiting }), ...(state === 'unknown' && { reason: 'native_status_unverified' }) };
-  return { current, busy, latest, pending, status, statusKnown };
+  const nativePrompt = turn.user?.parts?.filter(part => part.type === 'text').map(part => part.text);
+  const submissionConfirmed = current && nativePrompt?.length === 1
+    && typeof nativePrompt[0] === 'string'
+    && crypto.createHash('sha256').update(nativePrompt[0]).digest('hex') === row.promptHash;
+  return { current, busy, latest, pending, status, statusKnown, submissionConfirmed };
 }
 
 const canCheckPeerTerminal = row => row?.phase === 'open' && row.submission === 'submitted' && !!row.messageId && !row.terminal;
@@ -268,7 +281,8 @@ export async function peerNativeAction(grant, action, args = {}) {
       const nativeProject = await nativeResult(openCodeDriver.runtime.readProject(grant.root, nativeOptions()));
       const candidates = [nativeProject?.worktree, ...(nativeProject?.sandboxes || [])]
         .filter(v => typeof v === 'string' && path.isAbsolute(v))
-        .filter(v => { const relative = path.relative(v,grant.root); return relative && !relative.startsWith('..') && !path.isAbsolute(relative); })
+        .map(v => { try { return fs.realpathSync(v); } catch { return null; } })
+        .filter(v => v && within(v, grant.root))
         .sort((a,b)=>b.length-a.length);
       const nativeBase = candidates[0];
       if (!nativeBase) throw new PeerError(409,'原生项目根目录尚未确认，拒绝派工');
@@ -325,10 +339,6 @@ export async function peerNativeAction(grant, action, args = {}) {
             || !requested.patterns.length)
           throw new PeerError(403, '远程权限范围缺少可验证的身份');
         const root = fs.realpathSync(grant.root);
-        const within = (base, target) => {
-          const rel = path.relative(base, target);
-          return rel === '' || rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
-        };
         for (const pattern of requested.patterns) {
           if (typeof pattern !== 'string' || !pattern
               || pattern.includes('*') || pattern.includes('?')
@@ -364,7 +374,8 @@ export async function peerNativeAction(grant, action, args = {}) {
       return { jobId: id, state: 'answered', requestId };
     }
     if (action === 'agent-status') {
-      const identity = { computer: computerId(), root: grant.root };
+      const identity = { computer: computerId(), root: grant.root,
+        ...(row.submission === 'submitted' && { messageId: row.messageId, submitted: true }) };
       if (row.phase === 'stopped') {
         const status = { state: 'stopped', threadId: row.threadId };
         if (!row.terminal) {
@@ -373,18 +384,26 @@ export async function peerNativeAction(grant, action, args = {}) {
         }
         return { ...identity, ...status, jobId: id };
       }
-      if (row.phase !== 'open' || row.submission !== 'submitted')
-        return { ...identity, jobId: id, state: 'unknown', phase: row.phase, submission: row.submission };
+      const unknown = { ...identity, jobId: id, state: 'unknown', phase: row.phase, submission: row.submission };
+      if (row.phase !== 'open' || !row.messageId || !['submitting', 'submitted'].includes(row.submission))
+        return unknown;
       if (row.terminal) return { ...identity, ...row.terminal, jobId: id };
       const native = await nativeJobState(row).catch(error => {
         if (!row.occupancyRelease) throw error;
         return null;
       });
-      const terminal = native && peerTerminal(row, native);
-      if (terminal) await save(key, { ...row, terminal, nativeObservedAt: Date.now() });
+      let observed = row;
+      if (row.submission === 'submitting') {
+        if (!native?.submissionConfirmed) return unknown;
+        observed = { ...row, submission: 'submitted', submittedAt: Date.now() };
+        await save(key, observed);
+        Object.assign(identity, { messageId: row.messageId, submitted: true });
+      }
+      const terminal = native && peerTerminal(observed, native);
+      if (terminal) await save(key, { ...observed, terminal: { ...terminal, submitted: true }, nativeObservedAt: Date.now() });
       if (!terminal && row.occupancyRelease)
         return { ...identity, jobId: id, state: 'unknown', reason: row.occupancyRelease.reason, threadId: row.threadId };
-      return { ...identity, ...native.status, jobId: id };
+      return { ...identity, ...native.status, submitted: true, jobId: id };
     }
     if (action === 'agent-stop') {
       if (row.phase === 'stopped') return { jobId: id, state: 'stopped' };

@@ -312,6 +312,7 @@ export class FusionAgent {
     return executeRemotePeer({
       project: binding.project, jobId: attemptId, model: current().model, prompt: current().prompt || '',
       previousJobId: binding.remote.jobs?.at(-1), expectedThreadId: binding.threadId,
+      expectedMessageId: current().native?.messageId,
       access: task.access, scope: task.scope,
       recovering, signal: runtime.abort.signal, timeoutMs: timing('fusion_peer_deadline'),
       onWaiting: waiting => {
@@ -354,11 +355,12 @@ export class FusionAgent {
         await flushFusion(run);
         validateSubmit();
       },
-      onSubmitted: async (threadId, messageId = 'peer:' + attemptId) => {
+      onSubmitted: async (threadId, messageId) => {
         this.commit(run, next => {
           const row = next.attempts.find(row => row.id === attemptId);
           Object.assign(row, { status: 'running', submission: 'submitted', acceptedAt: row.acceptedAt || Date.now(),
             native: { threadId, turnId: messageId, messageId } });
+          delete row.error; delete row.outcomeUnknown;
         });
         await flushFusion(run);
       },

@@ -134,8 +134,9 @@ export function fusionInteractionCalls(runId, attention, nativeInteractions, res
       ] });
     }
     if (item.remoteWaiting?.kind === 'permission') {
-      const { id, permission } = item.remoteWaiting;
-      rows.push({ ...prefix, text: permission, choices: ['once', 'reject'].map(reply => ({
+      const { id, permission, patterns } = item.remoteWaiting;
+      rows.push({ ...prefix, text: permission,
+        ...(Array.isArray(patterns) && { paths: patterns }), choices: ['once', 'reject'].map(reply => ({
         label: reply, next_call: choose([id, reply], { kind: 'remotePermission', id, reply }),
       })) });
     }

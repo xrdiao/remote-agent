@@ -63,14 +63,16 @@ async function peerEvidence(request, scope, target, workspace) {
       sha256: createHash('sha256').update(file.text).digest('hex') };
   }))).filter(Boolean);
   return { available: false, at: Date.now(), source: 'RA Peer 签名文件回读', files,
-    reason: '远端文件片段已按授权范围读取；不包含 Git 差异' };
+    reason: files.length ? '已回读授权范围内的远端文件片段，供独立核对' : '没有可回读的授权小文件' };
 }
 
 export async function executeRemotePeer({ project, jobId, model, prompt, access = 'read', scope = ['.'], recovering = false,
-  previousJobId, expectedThreadId, signal, onSubmitting = () => {}, onSubmitted = () => {}, onOpen = () => {}, onWaiting = () => {}, timeoutMs = timing('fusion_peer_deadline') }) {
+  previousJobId, expectedThreadId, expectedMessageId, signal, onSubmitting = () => {}, onSubmitted = () => {}, onOpen = () => {}, onWaiting = () => {}, timeoutMs = timing('fusion_peer_deadline') }) {
   const { target, workspace, root } = verifyRemotePeerProject(project);
   const request = (action, fields = {}) => sendPeerWorkspace({ workspace, ...fields }, action, signal);
   let threadId = expectedThreadId;
+  let messageId = expectedMessageId?.startsWith('peer:') ? undefined : expectedMessageId;
+  let reconciling = recovering;
   if (!recovering) {
     const catalog = await remotePeerCatalog(project, signal);
     if (model && model !== catalog.model)
@@ -91,9 +93,11 @@ export async function executeRemotePeer({ project, jobId, model, prompt, access 
     await onOpen(threadId);
     await onSubmitting();
     const submitted = await request('agent-submit', { jobId, text: prompt, model, access, scope });
-    if (submitted.state !== 'submitted' || submitted.threadId !== opened.threadId)
+    if (submitted.state !== 'submitted' || submitted.threadId !== opened.threadId
+        || submitted.jobId !== jobId || !submitted.messageId)
       throw new Error('远端提交结果未知：不能重复提交');
-    await onSubmitted(submitted.threadId, submitted.messageId);
+    messageId = submitted.messageId;
+    await onSubmitted(submitted.threadId, messageId);
   }
   const deadline = Date.now() + timeoutMs;
   let unconfirmedSince;
@@ -112,8 +116,16 @@ export async function executeRemotePeer({ project, jobId, model, prompt, access 
     unconfirmedSince = undefined;
     const terminal = ['completed', 'failed', 'stopped'].includes(status.state);
     if (status.computer !== target || status.root !== root || status.jobId !== jobId
-        || (status.threadId || terminal) && status.threadId !== threadId)
+        || (status.threadId || terminal || status.submitted) && status.threadId !== threadId
+        || (messageId && status.messageId && status.messageId !== messageId))
       throw new Error('远端状态回执身份不匹配');
+    if (reconciling && status.submitted && (status.messageId || messageId)) {
+      messageId ||= status.messageId;
+      reconciling = false;
+      await onSubmitted(threadId, messageId);
+    }
+    if (!messageId && ['completed', 'failed', 'awaiting_user'].includes(status.state))
+      throw new Error('远端未确认原生消息身份：保留原任务待核对');
     if (status.state === 'awaiting_user') {
       if (!status.waiting || !['permission', 'question'].includes(status.waiting.kind)
           || !status.waiting.id) throw new Error('远端审批身份不完整，任务保留待核对');
@@ -126,9 +138,7 @@ export async function executeRemotePeer({ project, jobId, model, prompt, access 
     if (status.state === 'completed')
       return { completed: true, text: status.text, endedAt: Date.now(),
         usage: { actualCost: 'unknown', basis: '远端未提供实际计费' },
-        changes: access === 'read' ? await peerEvidence(request, scope, target, workspace) : {
-          available: false, at: Date.now(), reason: '远端变更需以授权工作区文件回读复核',
-        },
+        changes: await peerEvidence(request, scope, target, workspace),
         remote: { target, workspace, threadId: status.threadId, tools: status.tools } };
     if (status.state === 'unknown') throw new Error('远端 Agent 状态未知：保留原任务 ID 待人工核对，禁止重新派工');
     await delay(timing('fusion_peer_poll'), undefined, { signal });

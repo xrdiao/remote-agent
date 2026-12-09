@@ -10,7 +10,7 @@ import { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims } from '
 
 assert.equal(os.homedir(), process.env.RA_MCP_TEST_ROOT);
 
-function peerFixture(t) {
+function peerFixture(t, { atProjectRoot = false, submitReceiptLost = false } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-peer-'));
   const root = path.join(base, 'grant');
   fs.mkdirSync(root);
@@ -21,7 +21,7 @@ function peerFixture(t) {
   const calls = [], messages = [], requests = [], questions = [];
   const defaultModel = 'fixture/family/model';
   const originalFetch = globalThis.fetch;
-  let phase = 'busy', missing = false, rawStatus;
+  let phase = 'busy', missing = false, rawStatus, hiddenHistory = false;
   const grantsFile = 'peer-workspace-grants.json';
   writePeerFile(grantsFile, [...readPeerFile(grantsFile, []), grant]);
   globalThis.fetch = async (target, { method, body }) => {
@@ -32,7 +32,7 @@ function peerFixture(t) {
     const value = body && JSON.parse(body);
     calls.push({ route, method, value });
     if (route === '/config') return Response.json({ model: defaultModel });
-    if (route === '/project/current') return Response.json({ worktree: base, sandboxes: [] });
+    if (route === '/project/current') return Response.json({ worktree: atProjectRoot ? root : base, sandboxes: [] });
     if (route === '/session' && method === 'POST') return Response.json({ id: threadId, directory: root });
     if (route === '/session/status') return Response.json(rawStatus ?? { [threadId]: { type: phase } });
     if (route === '/permission') return Response.json(requests);
@@ -48,11 +48,13 @@ function peerFixture(t) {
       return Response.json(true);
     }
     assert(route === '/session/' + threadId || route.startsWith('/session/' + threadId + '/'));
-    if (route.endsWith('/message')) return Response.json(messages);
+    if (route.endsWith('/message')) return Response.json(hiddenHistory ? [] : messages);
     if (route.endsWith('/prompt_async')) {
       assert.equal(method, 'POST');
       messages.push({ info: { role: 'user', id: value.messageID }, parts: value.parts });
-      requests.push({ id: 'perm-peer-1', sessionID: threadId, permission: 'edit', patterns: ['grant/fixture.txt'] });
+      requests.push({ id: 'perm-peer-1', sessionID: threadId, permission: 'edit',
+        patterns: [atProjectRoot ? 'fixture.txt' : 'grant/fixture.txt'] });
+      if (submitReceiptLost) throw new Error('OpenCode response dropped after acceptance');
       return new Response(null, { status: 204 });
     }
     if (route.endsWith('/abort')) return new Response(null, { status: 204 });
@@ -73,6 +75,8 @@ function peerFixture(t) {
   return { invoke, threadId, calls, defaultModel,
     setQuestions(...rows) { requests.length = 0; questions.push(...rows); }, setNativeIdle() { phase = 'idle'; requests.length = 0; },
     deleteNativeSession() { missing = true; },
+    hideHistory(value) { hiddenHistory = value; },
+    changeObservedPrompt(text) { messages[0].parts[0].text = text; },
     setStatusShape(value) { rawStatus = value; },
     addReply(messageId, { finish, parts = [], replyThreadId = threadId, error } = {}) {
       messages.push({ info: { id: randomUUID(), role: 'assistant', sessionID: replyThreadId, parentID: messageId,
@@ -114,6 +118,50 @@ test('peer sends once, authorizes the exact native request, and aborts the same 
   assert.equal((await invoke('agent-stop')).state, 'stopped');
   assert.equal((await invoke('agent-stop')).state, 'stopped');
   assert.equal(calls.filter(call => call.route.endsWith('/abort')).length, 1);
+});
+
+test('peer accepts a verified native project root and preserves the named file approval boundary', async t => {
+  const { invoke, calls, defaultModel } = peerFixture(t, { atProjectRoot: true });
+  await invoke('agent-open');
+  await assert.rejects(invoke('agent-submit', { text: 'outside', scope: ['../fixture.txt'] }), /无效路径/);
+  const sent = await invoke('agent-submit', { text: 'write fixture', model: defaultModel, scope: ['fixture.txt'], access: 'write' });
+  const rules = calls.find(call => call.method === 'PATCH').value.permission;
+  assert(rules.some(row => row.permission === 'edit' && row.pattern === 'fixture.txt' && row.action === 'ask'));
+  assert(rules.some(row => row.permission === 'bash' && row.action === 'deny'));
+  assert(!rules.some(row => row.action !== 'deny' && ['', '*', '/*'].includes(row.pattern)));
+  const status = await invoke('agent-status');
+  assert.equal(status.messageId, sent.messageId);
+  assert.equal(status.state, 'awaiting_user');
+  const answer = { kind: 'permission', requestId: status.waiting.id, reply: 'once' };
+  assert.equal((await invoke('agent-answer', answer)).state, 'answered');
+});
+
+test('peer reconciles a lost native submission receipt from the original message without resending', async t => {
+  const { invoke, calls, addReply, hideHistory, changeObservedPrompt, setNativeIdle } = peerFixture(t, { submitReceiptLost: true });
+  await invoke('agent-open');
+  const args = { text: 'irreversible fixture', scope: ['fixture.txt'], access: 'write' };
+  await assert.rejects(invoke('agent-submit', args), /原生服务不可用/);
+  const replay = await invoke('agent-submit', args);
+  assert.equal(replay.state, 'submitting');
+  hideHistory(true);
+  const unverified = await invoke('agent-status');
+  assert.equal(unverified.state, 'unknown');
+  assert.equal(unverified.messageId, undefined);
+  hideHistory(false);
+  changeObservedPrompt('different native input');
+  assert.equal((await invoke('agent-status')).state, 'unknown');
+  changeObservedPrompt(args.text);
+  const recovered = await invoke('agent-status');
+  assert.equal(recovered.state, 'awaiting_user');
+  assert.equal(recovered.messageId, replay.messageId);
+  assert.equal(recovered.submitted, true);
+  addReply(replay.messageId, { finish: 'stop' });
+  setNativeIdle();
+  const completed = await invoke('agent-status');
+  assert.equal(completed.state, 'completed');
+  assert.equal(completed.messageId, replay.messageId);
+  assert.equal((await invoke('agent-status')).messageId, replay.messageId);
+  assert.equal(calls.filter(call => call.route.endsWith('/prompt_async')).length, 1);
 });
 
 test('peer projects a complete native question and submits the answer to the original request', async t => {
