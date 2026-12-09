@@ -43,6 +43,8 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 - 默认模式可在本轮 Worker 会话中直接使用已授权工具。显式 `ask` 保留原生审批，目标机上的原生任务审批继续生效。拒绝、丢失回执及目标机原始终态应分别处理。
 - 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，在同一个 `computer_id` 上调用 `ra_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `ra_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
 
+Hub 路线的实机验收覆盖 lihe 本地 Codex Worker 到 sysu 隔离 Relay 的读写、命令及断连后按原键取回回执。部署的实际配对路线见 [当前交接](../../HANDOFF.md)。
+
 ### 签名 Peer Worker
 
 在目标 Relay 核对发起机指纹并明确授权工作目录，在源 Relay 登记该 Peer 工作区。向 `fusion_submit` 传 `worker_targets`，将别名映射到已登记的工作区 ID，例如 `{"lab":"<工作区 ID>"}`。主 Agent 派工时为子任务设置 `target: "lab"`，并用目标工作区的相对路径填写 `scope`。目标 Relay 只开放已确认默认模型的 OpenCode Worker，原生运行在目标机。普通 Hub 配对与 Peer 工作区授权分别核验。
