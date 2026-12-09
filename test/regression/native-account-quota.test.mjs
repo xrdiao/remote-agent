@@ -280,16 +280,19 @@ test('Grok context uses the latest exact turn, inclusive input accounting and na
     } });
   const latest = await read(sessionId);
   assert.deepEqual([latest.used, latest.limit, latest.pct], [25200, 256000, 9.8]);
-  assert.strictEqual(await read(sessionId), latest);
+  assert.strictEqual(await read('acp/grok/' + sessionId), latest);
+  assert.equal(await read('acp/devin-cli/' + sessionId), null);
+  assert.equal(await read('acp/grok/../' + sessionId), null);
   assert.equal(calls, 1);
   assert.equal((await read(sessionId, { maxMode: true })).limit, 500000);
   now += 15001;
   newest.modelCalls = 2;
   assert.equal(await read(sessionId), null);
   newest.modelCalls = 1;
-  newest.primaryModelId = 'unknown';
+  newest.primaryModelId = 'default';
+  newest.modelUsage = { default: { modelCalls: 1, inputTokens: 24000 } };
   now += 15001;
-  assert.equal(await read(sessionId), null);
+  assert.equal(await read('acp/grok/' + sessionId), null);
 });
 
 test('Devin context reads only the latest token metadata for the exact session', async () => {
@@ -313,6 +316,9 @@ test('Devin context reads only the latest token metadata for the exact session',
   const context = await read('one');
   assert.deepEqual([context.model, context.used, context.limit, context.pct], ['swe-2-1-medium', 26200, 262000, 10]);
   assert.equal(context.updated, 1796656507000);
+  assert.deepEqual(await read('acp/devin-cli/one'), context);
+  assert.equal(await read('acp/grok/one'), null);
+  assert.equal(await read('acp/devin-cli/../one'), null);
   assert.equal(await read('other'), null);
   assert.equal(await read('missing'), null);
   assert.equal(calls, 1);

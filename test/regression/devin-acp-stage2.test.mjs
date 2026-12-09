@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,9 @@ import { promisify } from 'node:util';
 
 assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
 await import('../../server/overview.mjs');
+const { createDevinContextReader } = await import('../../server/drivers/devin/acp/context.mjs');
+const { createGrokContextReader } = await import('../../server/drivers/cursor/acp/context.mjs');
+const { grokBinding } = await import('../../server/drivers/cursor/acp/state.mjs');
 const { createAcpWindowUi } = await import('../../server/drivers/shared/acp-window-ui.mjs');
 const { acpProjectChanges } = await import('../../server/drivers/shared/acp-workspace.mjs');
 const { FusionAgent } = await import('../../server/fusion/agent.mjs');
@@ -38,18 +42,21 @@ test('Devin default PWA and MCP creation use ACP with a canonical backend addres
   assert.equal(plan.binding.windowId, 'backend');
 });
 
-function viewFixture(app, { history, availability, readContext, submitted } = {}) {
-  const trace = [], active = new Map();
+function viewFixture(app, { history, availability, readContext, submitted, live = false, makeBinding, threadId = thread } = {}) {
+  const trace = [], active = new Map(), events = new EventEmitter(), frames = new EventEmitter();
+  const client = new EventEmitter();
+  client.ping = payload => queueMicrotask(() => client.emit('pong', payload));
   const accepted = { outcome: 'submitted', ids: { nativeMessageId: 'native-id' } };
   const ui = createAcpWindowUi({
-    app, name: app, windowId: 'backend', makeBinding: (deviceId, projectPath, threadId) => ({ deviceId, projectPath, app, threadId }),
+    app, name: app, windowId: 'backend', makeBinding: makeBinding || ((deviceId, projectPath, threadId) => ({ deviceId, projectPath, app, threadId })),
     project: fs.realpath, runtime: { active }, queue: { list: () => [] },
     startView: () => ({ available: true, capabilities: { promptCapabilities: { image: availability !== false } } }), renderImages: true,
     unsupported: () => { throw Error('unsupported'); }, labels: {}, readContext,
     driver: {
+      events: { subscribe(fn) { events.on('turn', fn); return () => events.off('turn', fn); } },
       session: {
-        listSessions: async () => [{ id: thread, cwd: root }],
-        createSession: async (binding, { beforeCreate }) => { beforeCreate(); return { binding: { ...binding, threadId: thread } }; },
+        listSessions: async () => [{ id: threadId, cwd: root }],
+        createSession: async (binding, { beforeCreate }) => { beforeCreate(); return { binding: { ...binding, threadId } }; },
         readHistory: history || (async () => ({ rows: [{ id: 'a', role: 'assistant', blocks: [{ type: 'text', text: '**answer**' }] }], config: {} })),
       },
       submission: {
@@ -57,13 +64,24 @@ function viewFixture(app, { history, availability, readContext, submitted } = {}
       },
     },
   });
-  const view = { deviceId: device, mode: 'chat', sel: 0, emit: message => trace.push(message),
+  const view = { deviceId: device, mode: 'chat', sel: 0, visible: live, client,
+    emit(message, sent) { trace.push(message); frames.emit('frame', message); sent?.(); },
     selectionKey() { return [this.app || '', this.windowId || '', this.threadId || ''].join('|'); },
     replaceBinding(fields) { Object.assign(this, fields); this.sel++; },
-    async setMode() {}, connectionView: { matchesDelivery: () => true },
+    async setMode() { if (live) return ui.setMode.call(this); },
+    stopChatUpdates() { this.chatUpdatesStop?.(); this.chatUpdatesStop = null; },
+    connectionView: { matchesDelivery: () => true, acceptsDelivery: () => live },
     async openFile(_value, _diff, _changes, _request, options) { return options.resolve(_value); },
   };
-  return { ui, view, trace, send: (type, message = {}) => ui.routes[type].call(view, message) };
+  async function waitForFrame(match) {
+    const signal = AbortSignal.timeout(2000);
+    while (!signal.aborted) {
+      const [frame] = await once(frames, 'frame', { signal });
+      if (match(frame)) return frame;
+    }
+    assert.fail('expected context frame');
+  }
+  return { ui, view, trace, events, waitForFrame, send: (type, message = {}) => ui.routes[type].call(view, message) };
 }
 
 test('shared Devin and Grok ACP PWA browse, edit and find project files without CDP', async () => {
@@ -122,15 +140,48 @@ test('ACP reports a claimed native session without replacing the current binding
   assert.equal(trace.some(row => row.t === 'attached'), false);
 });
 
-test('ACP forwards the native context ratio to the phone usage view', async () => {
-  const context = { basis: 'used', used: 12000, limit: 240000, pct: 5, updated: 1796656507000 };
-  for (const app of ['devin', 'cursor']) {
-    const reads = [];
-    const { ui, view, send, trace } = viewFixture(app, { readContext: async sessionId => { reads.push(sessionId); return context; } });
-    await ui.attach.call(view, { project: { root }, threadId: thread });
+test('prefixed Grok and Devin sessions deliver real context readers through attach, usage and terminal updates', async t => {
+  const grokId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const cache = path.join(root, '.grok', 'agent-host');
+  await fs.mkdir(cache, { recursive: true });
+  await fs.writeFile(path.join(cache, 'models_cache.json'), JSON.stringify({ models: {
+    grok: { name: 'grok-4.7', contextTokenLimit: 200000 },
+  } }));
+  let grokTokens = 10000;
+  const readGrok = createGrokContextReader({ home: root, now: () => 100,
+    executable: async () => ({ file: '/native/grok' }), run: async (_, args) => {
+      assert.deepEqual(args, ['usage', grokId]);
+      return { stdout: JSON.stringify({ sessionId: grokId, turns: [{
+        turnNumber: 1, modelCalls: 1, primaryModelId: 'grok-4.7', inputTokens: grokTokens, outputTokens: 0,
+      }] }) };
+    },
+  });
+  const dbPath = path.join(root, 'test-devin-sessions.db');
+  const db = new DatabaseSync(dbPath);
+  t.after(() => db.close());
+  db.exec("CREATE TABLE sessions (id TEXT, model TEXT); CREATE TABLE message_nodes (row_id INTEGER, session_id TEXT, created_at INTEGER, metadata TEXT); INSERT INTO sessions VALUES ('owned','swe-test')");
+  const record = (seq, tokens) => db.prepare('INSERT INTO message_nodes VALUES (?, ?, ?, ?)').run(seq, 'owned', seq, JSON.stringify({ num_tokens_preceding: tokens }));
+  record(1, 10000);
+  const readDevin = createDevinContextReader({ database: () => dbPath,
+    executable: async () => ({ file: '/native/devin' }),
+    execute: async () => ({ stdout: '  swe-test     SWE Test [200K context]\n' }),
+  });
+  for (const [app, threadId, readContext, makeBinding, finish] of [
+    ['cursor', 'acp/grok/' + grokId, readGrok, grokBinding, () => { grokTokens = 20000; }],
+    ['devin', thread, readDevin, devinAcpBinding, () => record(2, 20000)],
+  ]) {
+    const { ui, view, send, trace, events, waitForFrame } = viewFixture(app, { threadId, live: true, readContext, makeBinding });
+    t.after(() => view.stopChatUpdates());
+    const attachedContext = waitForFrame(frame => frame.t === 'chat' && frame.chat?.context?.pct === 5);
+    await ui.attach.call(view, { project: { root }, threadId });
+    assert.equal((await attachedContext).chat.thread, threadId);
+    assert.equal(view.threadId, threadId);
     await send('usage', { sel: view.selectionKey() });
-    assert.deepEqual(reads, [thread]);
-    assert.deepEqual(trace.findLast(row => row.t === 'usage' && row.context)?.context, context);
+    assert.equal(trace.findLast(row => row.t === 'usage' && row.context)?.context.pct, 5);
+    finish();
+    const finalContext = waitForFrame(frame => frame.t === 'chat' && frame.chat?.context?.pct === 10);
+    events.emit('turn', makeBinding(device, root, threadId), { terminal: 'completed' });
+    assert.equal((await finalContext).chat.thread, threadId);
   }
 });
 

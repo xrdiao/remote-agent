@@ -12,11 +12,8 @@ import { timing } from '../../../task-timing.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { dispatchQueueChanged } from '../../../core/driver.mjs';
 import { acpError, acpPreflightError, acpWireId, acpWireKey } from '../../shared/acp-stdio-client.mjs';
-import { GROK_TRANSPORT, GROK_WINDOW, GrokAcpClient, nativeGrokId, requestIdValue } from './client.mjs';
+import { GROK_TRANSPORT, GROK_WINDOW, GrokAcpClient, nativeGrokId, rawId, GROK_THREAD_PREFIX as prefix, requestIdValue } from './client.mjs';
 
-const prefix = 'acp/grok/';
-const rawId = value => typeof value === 'string' && value.startsWith(prefix) && nativeGrokId(value.slice(prefix.length))
-  ? value.slice(prefix.length) : null;
 export const isGrokThread = value => !!rawId(value);
 export const grokBinding = (deviceId, projectPath, threadId, origin) => ({
   bindingVersion: 1, app: 'cursor', transportId: GROK_TRANSPORT, windowId: GROK_WINDOW,

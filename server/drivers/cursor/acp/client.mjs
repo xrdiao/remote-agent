@@ -12,6 +12,9 @@ export const GROK_TRANSPORT = 'cursor:acp';
 export const GROK_WINDOW = 'backend';
 export const requestIdValue = value => typeof value === 'string' && /^[\w.#:-]{1,256}$/.test(value);
 export const nativeGrokId = value => typeof value === 'string' && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(value);
+export const GROK_THREAD_PREFIX = 'acp/grok/';
+export const rawId = value => typeof value === 'string' && value.startsWith(GROK_THREAD_PREFIX) && nativeGrokId(value.slice(GROK_THREAD_PREFIX.length))
+  ? value.slice(GROK_THREAD_PREFIX.length) : null;
 const run = promisify(execFile);
 const authentication = /not (?:logged|signed) in|log in|login required|authentication required|unauthenticated/i;
 

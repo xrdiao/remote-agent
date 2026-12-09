@@ -9,9 +9,8 @@ import { timing } from '../../../task-timing.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { dispatchQueueChanged, registerDispatchActivity } from '../../../core/driver.mjs';
 import { acpPreflightError, acpWireId, acpWireKey } from '../../shared/acp-stdio-client.mjs';
-import { DEVIN_ACP, DEVIN_ACP_WINDOW, DevinAcpClient, acpError, nativeId } from './client.mjs';
+import { DEVIN_ACP, DEVIN_ACP_WINDOW, DevinAcpClient, acpError, nativeId, devinNativeId, DEVIN_THREAD_PREFIX as prefix } from './client.mjs';
 
-const prefix = 'acp/devin-cli/';
 const clientMessage = 'cognition.ai/clientMessageId';
 const eventId = 'cognition.ai/eventId';
 const daemonStatus = 'cognition.ai/daemon/sessionStatus';
@@ -31,8 +30,7 @@ export function devinSessionStatus(row, turn) {
 }
 
 export const devinThread = id => prefix + id;
-export const devinNativeId = id => typeof id === 'string' && id.startsWith(prefix) && nativeId(id.slice(prefix.length))
-  ? id.slice(prefix.length) : undefined;
+export { devinNativeId };
 export const devinAcpBinding = (deviceId, projectPath, threadId) => ({
   bindingVersion: 1, app: 'devin', transportId: DEVIN_ACP, windowId: DEVIN_ACP_WINDOW,
   deviceId, projectPath, threadId, nativeSessionId: threadId,

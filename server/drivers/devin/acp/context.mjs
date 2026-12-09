@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { devinDatabase, readDevinDatabase } from '../local-data.mjs';
-import { devinExecutable, nativeId } from './client.mjs';
+import { devinExecutable, nativeId, devinNativeId } from './client.mjs';
 
 const exec = promisify(execFile);
 const latestContext = `
@@ -38,8 +38,9 @@ export function createDevinContextReader({ executable = devinExecutable, execute
     catalog = { until: now() + 300_000, pending };
     return pending;
   }
-  return async sessionId => {
-    if (!nativeId(sessionId)) return null;
+  return async threadId => {
+    const sessionId = devinNativeId(threadId) ?? (nativeId(threadId) ? threadId : null);
+    if (!sessionId) return null;
     try {
       const row = readDevinDatabase(database(), latestContext, sessionId);
       if (!row?.model || !Number.isSafeInteger(row.tokens) || row.tokens < 0) return null;

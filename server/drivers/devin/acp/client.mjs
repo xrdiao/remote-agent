@@ -11,6 +11,9 @@ export { acpError };
 export const DEVIN_ACP = 'devin:acp';
 export const DEVIN_ACP_WINDOW = 'backend';
 export const nativeId = value => typeof value === 'string' && /^[\w.#:-]{1,256}$/.test(value);
+export const DEVIN_THREAD_PREFIX = 'acp/devin-cli/';
+export const devinNativeId = id => typeof id === 'string' && id.startsWith(DEVIN_THREAD_PREFIX) && nativeId(id.slice(DEVIN_THREAD_PREFIX.length))
+  ? id.slice(DEVIN_THREAD_PREFIX.length) : undefined;
 
 export async function devinExecutable({ env = process.env, home = os.homedir() } = {}) {
   const configured = env.RA_DEVIN_BIN;

@@ -110,12 +110,13 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     return true;
   }
 
-  async function refreshContext(view) {
+  async function refreshContext(view, options) {
     if (!readContext || !view.acpWindowView || !view.threadId) return false;
     const selection = ConversationRef.capture(view);
     const state = view.acpWindowView;
-    const value = await readContext(selection.threadId).catch(() => null);
-    if (!selection.isCurrent(view) || view.acpWindowView !== state) return false;
+    const pending = state.contextRead = readContext(selection.threadId, options).catch(() => null);
+    const value = await pending;
+    if (!selection.isCurrent(view) || view.acpWindowView !== state || state.contextRead !== pending) return false;
     state.context = value;
     return true;
   }
@@ -163,7 +164,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         if (binding.threadId !== this.threadId || binding.projectPath !== rootOf(this)) return;
         if (turn?.rows) this.acpWindowView.history = { rows: turn.rows, config: turn.config };
         refresh();
-        if (turn?.terminal) void refreshContext(this).then(updated => { if (updated) refresh(); });
+        if (turn?.terminal) void refreshContext(this, { refresh: true }).then(updated => { if (updated) refresh(); });
       }), sent => publish(this, sent));
     publish(this);
     if (readContext) void refreshContext(this).then(updated => { if (updated) publish(this); });
