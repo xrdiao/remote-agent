@@ -1,5 +1,5 @@
 import { isBackendBinding } from './binding.mjs';
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 import { visualCapture, visualWindows, isWayland } from '../visual/capture.mjs';
 import { terminalService } from '../terminal-service.mjs';
 import { bindConnectionDelivery } from './connection-view.mjs';
@@ -64,14 +64,14 @@ export const subscriptionMethods = {
       this.navigationFirstScreen = null;
       this.stopChatUpdates();
     }
-    if (!this.editorCdp && !isBackendBinding(this) && this.mode !== 'screen') return;
+    if (!isBackendBinding(this) && this.mode !== 'screen') return;
     if (!this.visible && this.mode === 'screen') return this.stopVisual();
     if (this.visible) return this.setMode(this.mode, false, true);
   },
 
   async syncSubscriptions(mode) {
     this.invalidateChatWatchers();
-    cdpRead.run(null, () => this.stopChatUpdates());
+    readScope.run(null, () => this.stopChatUpdates());
     this.stopTerminalUpdates();
     if (this.mode === 'screen' && mode !== 'screen') this.stopVisual();
     this.mode = mode === 'screen' || mode === 'terminal' ? mode : 'chat';

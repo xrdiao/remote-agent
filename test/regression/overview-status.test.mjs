@@ -35,7 +35,7 @@ const overview = vm.runInNewContext(source.slice(0, startup)
   store: { get: () => null },
   document: element,
   addEventListener() {},
-  agentNames: { cursor:'Cursor', devin:'Devin', codex:'Codex', fusion:'Fusion', opencode:'OpenCode', claude:'Claude Code', agy:'Antigravity' },
+  agentNames: { cursor:'Grok Build', devin:'Devin', codex:'Codex', fusion:'Fusion', opencode:'OpenCode', claude:'Claude Code', agy:'Antigravity' },
   I18N: { lang: 'zh', tr: value => value },
   sameWinTarget: (left, right) => JSON.stringify(left) === JSON.stringify(right), modelEffortLabel: () => '',
   fusionAttentionCount: () => 0, fusionWorkbenchRecords: () => [],
@@ -69,13 +69,13 @@ test('dormant and not-loaded sessions contribute to the same idle group', () => 
 
 test('the PWA session subtitle displays the current native transport', () => {
   const projection = { projectId: 'isolated', project: 'QA', threadId: 'same-thread', app: 'codex', statusKnown: true };
-  const records = (transportLabel, transport) => overview.ovRecsOf({ id: 'computer', foreign: true }, {
-    fetched: true, dataStatus: 'online', first: new Map(), data: { sessions: [{ ...projection, transportLabel, transport }] },
+  const records = (transportLabel, transport, app = projection.app) => overview.ovRecsOf({ id: 'computer', foreign: true }, {
+    fetched: true, dataStatus: 'online', first: new Map(), data: { sessions: [{ ...projection, app, transportLabel, transport }] },
   });
   assert.equal(overview.ovContext(records('VS Code')[0]), 'QA · Codex · VS Code');
   assert.equal(overview.ovContext(records('App Server')[0]), 'QA · Codex · App Server');
   assert.equal(overview.ovContext(records()[0]), 'QA · Codex');
-  assert.equal(overview.ovContext(records('VS Code', 'codex:cdp')[0]), 'QA · Codex · 桌面同步');
+  assert.equal(overview.ovContext(records('Desktop', 'agy:desktop', 'agy')[0]), 'QA · Antigravity · 桌面同步');
   assert.equal(overview.ovContext(records('App Server', 'codex:app-server')[0]), 'QA · Codex · 后台');
   assert.equal(records('VS Code')[0].key, records('App Server')[0].key);
 });

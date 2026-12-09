@@ -16,7 +16,7 @@ const labels = {
   native_session_claimed: '这个会话由其他连接持有',
 };
 export const grokUi = createAcpWindowUi({
-  app: 'cursor', name: 'Grok', windowId: GROK_WINDOW, makeBinding: grokBinding,
+  app: 'cursor', name: 'Grok Build', windowId: GROK_WINDOW, makeBinding: grokBinding,
   project: grokProject, runtime: grokAcp, driver: grokDriver, queue: grokQueue,
   unsupported: unsupportedGrok, labels, renderImages: true, effort: true,
   accountUsage: readGrokQuota, readContext: readGrokContext,

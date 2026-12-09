@@ -1,6 +1,6 @@
 import { localFilePath } from '../../lib/platform.mjs';
 import { recoverEntrySelection } from './selection-recovery.mjs';
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 import { listWindows } from '../windows.mjs';
 import { assertFusionReady } from '../fusion/state.mjs';
 import { AGENT_REGISTRY } from '../apps/index.mjs';
@@ -25,7 +25,7 @@ export const bindingMethods = {
     }
     request = await recoverEntrySelection(this.deviceId, app, request, () => origin.assertCurrent(this), !this.fusionBinding);
     origin.assertCurrent(this);
-    cdpRead.getStore()?.throwIfAborted();
+    readScope.getStore()?.throwIfAborted();
     if (request.project) request = { ...request, project: { ...request.project, root: localFilePath(request.project.root) } };
     return adapter.attach.call(this, request);
   },
@@ -48,19 +48,19 @@ export const bindingMethods = {
     this.switchingThread = false;
     this.clearViewState();
     SessionBinding.commit(this, { app, bindingReady: false, selectionHome: true, threadId: '', selectedThread: '',
-      ...(!this.cdp ? { windowId: '', targetId: '' } : {}) });
+      windowId: '', targetId: '' });
     this.emit({ t: 'attachFailed', home: true, ready: false, app, appName: this.appMessage('{app}'), id: this.targetId || app,
-      windowId: this.windowId || '', threadId: '', sel: this.selectionKey(), connected: !!this.cdp,
+      windowId: this.windowId || '', threadId: '', sel: this.selectionKey(), connected: false,
       navigationId: message.navigationId, message: failure });
   },
 
   suspendBackend() {
-    if (isBackendBinding(this)) cdpRead.run(null, () => this.adapter?.suspendBackend?.call(this))
+    if (isBackendBinding(this)) readScope.run(null, () => this.adapter?.suspendBackend?.call(this))
       ?.catch(error => console.log('[settings close]', error.message));
   },
 
   replaceBinding(changes) {
-    cdpRead.getStore()?.throwIfAborted();
+    readScope.getStore()?.throwIfAborted();
     this.releaseBinding(changes);
   },
 
@@ -71,7 +71,7 @@ export const bindingMethods = {
     this.navigationFirstScreen = null;
     this.suspendBackend();
     const binding = ConversationRef.capture(this);
-    if (isBackendBinding(binding)) cdpRead.run(null, () => this.adapter?.detach?.call(this, binding))
+    if (isBackendBinding(binding)) readScope.run(null, () => this.adapter?.detach?.call(this, binding))
       ?.catch(error => this.emit({ t: 'status', ok: false, msg: error.message }));
     this.stopCatalogUpdates();
     this.rememberedSelection = '';
@@ -84,27 +84,12 @@ export const bindingMethods = {
     this.desktopSettingsOwned = undefined;
     this.desktopSettingsSection = '';
     this.invalidateChatWatchers();
-    cdpRead.run(null, () => this.stopChatUpdates());
+    readScope.run(null, () => this.stopChatUpdates());
     this.stopVisual();
-    clearTimeout(this.focusTimer);
-    this.focusTimer = null;
-    this.focusCount = 0;
     this.stopChatTimer();
-    const connections = new Set([this.cdp, this.editorCdp]);
     if (changes) this.clearViewState();
-    SessionBinding.commit(this, { cdp: null, editorCdp: null, bindingReady: false, nativeTransport: '', nativeProject: '',
+    SessionBinding.commit(this, { bindingReady: false, nativeTransport: '', nativeProject: '',
       sessionProject: null, sessionCwd: '', ...changes }, true);
-    cdpRead.run(null, () => {
-      for (const cdp of connections) {
-        if (cdp) cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {})
-          .finally(() => cdp.close());
-      }
-    });
-  },
-
-  async refreshViewport() {
-    const v = await this.editorCdp.evaluate('({ w: innerWidth, h: innerHeight })');
-    if (v) this.viewport = v;
   },
 
   beginNavigation(message, signal, collect) {
@@ -115,7 +100,7 @@ export const bindingMethods = {
   },
 
   stageNavigationEvent(obj, sent) {
-    const result = cdpRead.getStore()?.navigation;
+    const result = readScope.getStore()?.navigation;
     if (!result || result !== this.navigationResult) return false;
     if (obj?.t === 'attached' && !obj.closed) {
       result.attached = { ...result.attached, ...obj,

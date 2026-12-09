@@ -1,5 +1,5 @@
 import { timing } from '../../../task-timing.mjs';
-import { cdpRead } from '../../../cdp.mjs';
+import { readScope } from '../../../read-scope.mjs';
 import { routingEffort } from '../../../core/driver.mjs';
 import { CODEX_BACKEND, codexBackend } from '../app-server/state.mjs';
 import { readCodexBackendModels, readCodexBackendSpeedOptions } from '../ui/model-settings.mjs';
@@ -101,7 +101,7 @@ export function codexTaskEnvironment() {
       if (row.app === 'codex' && args.check_dispatch_occupancy) {
         const backend = codexBackend;
         await backend.client.connect();
-        const generation = backend.client.generation, signal = cdpRead.getStore() || AbortSignal.timeout(timing('codex_progress_read'));
+        const generation = backend.client.generation, signal = readScope.getStore() || AbortSignal.timeout(timing('codex_progress_read'));
         const thread = await backend.readNativeThread(row.threadId, signal);
         const dispatchOccupancy = await readCodexBackendOccupancy(backend, row, thread, generation, signal);
         return { available:true, dispatchOccupancy };

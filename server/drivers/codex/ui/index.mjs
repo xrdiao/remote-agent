@@ -4,7 +4,7 @@ import { agentDefinitions } from '../../../agents/definitions.mjs';
 import { ConversationRef } from '../../../session/binding.mjs';
 import { bindConnectionDelivery } from '../../../session/connection-view.mjs';
 import { parseAgentRef } from '../../../../lib/shared-rules.mjs';
-import { cdpRead, awaitCdpRead } from '../../../cdp.mjs';
+import { readScope, awaitScopedRead } from '../../../read-scope.mjs';
 import { IS_WIN, samePath, localFilePath } from '../../../../lib/platform.mjs';
 import { publishSessionChange, readLibrary, rememberSessionMessage, rememberSessionStatuses } from '../../../../lib/session-library.mjs';
 import { bindOperation, currentOperation } from '../../../core/pwa.mjs';
@@ -130,9 +130,9 @@ async function bindBackend(s, req) {
     return !saved?.archived && !saved?.deleted && !row.phoneControl && samePath(path.resolve(localFilePath(row.cwd)), directory);
   })
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0]?.id);
-  if (id && codexBackend.hasWriter(id) && !codexBackend.owns(id)) await awaitCdpRead(codexBackend.discoverThread(id));
-  const thread = await awaitCdpRead(id ? codexBackend.read(id) : codexBackend.create(directory));
-  if (id && !codexBackend.owns(id)) await awaitCdpRead(codexBackend.discoverThread(id)).catch(() => null);
+  if (id && codexBackend.hasWriter(id) && !codexBackend.owns(id)) await awaitScopedRead(codexBackend.discoverThread(id));
+  const thread = await awaitScopedRead(id ? codexBackend.read(id) : codexBackend.create(directory));
+  if (id && !codexBackend.owns(id)) await awaitScopedRead(codexBackend.discoverThread(id)).catch(() => null);
   const account = codexBackend.cachedAccount();
   directory = safeHomePath(directory || thread.cwd).real;
   if (!samePath(path.resolve(localFilePath(thread.cwd)), directory)) throw new Error('Codex 会话不属于所选项目');
@@ -149,7 +149,7 @@ async function bindBackend(s, req) {
   await s.setMode(s.mode, true);
   if (req.project) s.projectReady({ root: directory, newSession: !id, threadId: id });
   const binding = ConversationRef.capture(s);
-  setImmediate(bindConnectionDelivery(() => cdpRead.run(null, async () => {
+  setImmediate(bindConnectionDelivery(() => readScope.run(null, async () => {
     if (!binding.isCurrent(s) || !s.connectionView.matchesDelivery()) return;
     const updated = await codexBackend.account().catch(() => null);
     if (updated && binding.isCurrent(s) && s.connectionView.matchesDelivery()) publishCodexAccount(s, codexAccountMetadata(updated));
@@ -169,7 +169,7 @@ const backendRoutes = {
         codexBackend.assertPhoneToolAccess(this.threadId, this.deviceId);
         await codexBackend.retry(this.threadId, m.item);
       } else {
-        const thread = await awaitCdpRead(codexBackend.fork(this.threadId, m.item, defaultCodexModelEffort));
+        const thread = await awaitScopedRead(codexBackend.fork(this.threadId, m.item, defaultCodexModelEffort));
         await bindBackend(this, { threadId: thread.id });
       }
       clicked = true;
@@ -395,7 +395,7 @@ const backendRoutes = {
     return publishSelectedQuota(this, m, {
       context: transcript ? codexBackend.chat(this.threadId, undefined, transcript).context : null,
       read: binding => backendCodexUsage(metadata => {
-        if (binding.isCurrent(this) && !cdpRead.getStore()?.aborted) publishCodexAccount(this, metadata);
+        if (binding.isCurrent(this) && !readScope.getStore()?.aborted) publishCodexAccount(this, metadata);
       }, { automatic: m.automatic }),
     });
   },
@@ -484,7 +484,7 @@ export const adapter = {
       && this.mode === 'chat' && this.connectionView.matchesDelivery();
     const current = () => matches() && this.connectionView.acceptsDelivery();
     if (!codexBackend.threads.has(binding.threadId) || !codexBackend.owns(binding.threadId))
-      await awaitCdpRead(codexBackend.read(binding.threadId));
+      await awaitScopedRead(codexBackend.read(binding.threadId));
     if (!matches()) return;
     if (!this.visible || !current()) { backendPublish(this); return; }
     const stop = watchChatUpdates(this, refresh => {
@@ -528,7 +528,7 @@ export const adapter = {
       if (mention.section === 'Skills') input.push({ type: 'skill', name: mention.label, path: mention.path || mention.key });
       else if (mention.section === 'files' || mention.path) input.push({ type: 'text', text: `引用文件：${mention.path || mention.key}` });
     }
-    cdpRead.getStore()?.throwIfAborted();
+    readScope.getStore()?.throwIfAborted();
     if (!binding.isCurrent(this)) throw new Error('会话已切换，消息未发送');
     const operation = currentOperation();
     const accept = result => {

@@ -363,7 +363,7 @@ export class GrokAcpRuntime extends AcpRuntime {
       return;
     }
     acceptAcpTurn(turn);
-    turn.pending.set(id, { id, wireId, toolId: tool.toolCallId, title: String(tool.title || 'Grok'),
+    turn.pending.set(id, { id, wireId, toolId: tool.toolCallId, title: String(tool.title || 'Grok Build'),
       command: tool.kind === 'execute' && typeof tool.rawInput?.command === 'string' ? tool.rawInput.command : undefined, options });
     turn.observedAt = Date.now();
     this.changed(turn);

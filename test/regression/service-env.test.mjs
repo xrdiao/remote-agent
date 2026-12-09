@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { findBin as posixBin } from '../../lib/platform/posix.mjs';
 import { findBin as windowsBin } from '../../lib/platform/windows.mjs';
@@ -41,7 +39,7 @@ test('service environment forwards supported desktop and native tool executable 
     /disallowed service environment name or value: UNKNOWN_BIN/);
 });
 
-test('desktop launchers refuse an invalid CODE_BIN before contacting a window', t => {
+test('executable discovery refuses an invalid CODE_BIN', t => {
   const home = os.homedir();
   assert(path.basename(home).startsWith('.test-'));
   const plain = path.join(home, 'non-executable');
@@ -56,15 +54,11 @@ test('desktop launchers refuse an invalid CODE_BIN before contacting a window', 
   assert.throws(() => windowsBin('codex'), { code: 'EINVAL', message: /CODE_BIN/ });
   process.env.CODE_BIN = plain;
   assert.throws(() => posixBin('codex'), { code: 'EACCES', message: /CODE_BIN/ });
-  const script = fileURLToPath(new URL('../../scripts/start-codex.sh', import.meta.url));
-  const result = spawnSync('bash', [script], { env: { ...process.env, CODE_BIN: plain }, encoding: 'utf8' });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /CODE_BIN/);
   process.env.CODE_BIN = process.execPath;
   assert.equal(posixBin('codex'), process.execPath);
 });
 
-test('POSIX desktop discovery honors its own explicit Cursor and Devin executables', t => {
+test('POSIX desktop discovery honors its own explicit Grok Build and Devin executables', t => {
   for (const [app, name] of [['cursor', 'CURSOR_BIN'], ['devin', 'DEVIN_BIN']]) {
     const previous = process.env[name];
     t.after(() => {

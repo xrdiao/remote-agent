@@ -1,5 +1,5 @@
 import { timing } from '../../task-timing.mjs';
-import { failDesktopTask as fail } from './desktop-task-errors.mjs';
+import { failDesktopTask as fail } from './native-task-errors.mjs';
 import { agentDefinitions, taskCatalogAgentIds as NAMES } from '../../agents/definitions.mjs';
 import { fusionProject } from '../../fusion/state.mjs';
 import fs from 'node:fs';

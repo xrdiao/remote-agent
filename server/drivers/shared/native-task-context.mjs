@@ -1,8 +1,8 @@
 import fs from 'node:fs';
-import { failDesktopTask as fail } from './desktop-task-errors.mjs';
+import { failDesktopTask as fail } from './native-task-errors.mjs';
 import { IS_WIN } from '../../../lib/platform.mjs';
 import { sameWindowsRealProject } from '../../../lib/platform/windows.mjs';
-export { failDesktopTask as fail } from './desktop-task-errors.mjs';
+export { failDesktopTask as fail } from './native-task-errors.mjs';
 
 const str = value => value == null ? '' : String(value);
 export const samePath = (a, b) => {

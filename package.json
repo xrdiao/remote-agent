@@ -1,7 +1,7 @@
 {
   "name": "remote-agent",
   "version": "1.0.0",
-  "description": "Remote Agent: use Cursor and Devin on this computer from your phone. Free and self-hosted.",
+  "description": "Remote Agent: Self-hosted access to native agents through phones and MCP clients.",
   "type": "module",
   "main": "server/daemon.mjs",
   "scripts": {
@@ -26,10 +26,10 @@
     "node": ">=22"
   },
   "keywords": [
-    "cursor",
+    "grok-build",
     "remote",
     "mobile",
-    "cdp",
+    "mcp",
     "agent",
     "pwa"
   ],

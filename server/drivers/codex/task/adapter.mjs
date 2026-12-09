@@ -1,6 +1,6 @@
 import { localFilePath, samePath } from '../../../../lib/platform.mjs';
 import { codexTaskLedger } from './task-ledger.mjs';
-import { readDesktopSession } from '../../shared/read-desktop-session.mjs';
+import { readDesktopSession } from '../../shared/read-native-session.mjs';
 import { codexSignals } from './task-signals.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../../agent/task-adapter.mjs';
 

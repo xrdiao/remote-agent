@@ -163,7 +163,7 @@ async function bindDesktop(view, req) {
   origin.assertCurrent(view);
   view.replaceBinding({ app: AGY, targetId: AGY, windowId: DESKTOP_WINDOW, threadId: binding.threadId,
     selectedThread: binding.threadId, nativeTransport: DESKTOP, nativeProject: directory,
-    cdp: null, editorCdp: null, bindingReady: true, selectionHome: false, winTitle: name });
+    bindingReady: true, selectionHome: false, winTitle: name });
   view.agyView = { count: 80, rows, native };
   rememberSelection(view.deviceId, selection(view));
   attached(view, req.initial === true);

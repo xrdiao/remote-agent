@@ -1,14 +1,13 @@
 import { defineTaskAdapter } from '../agent/task-adapter.mjs';
 import { defineFusionProvider } from '../fusion/provider-contract.mjs';
 import { agentDefinitions, enabledDriverIds } from './definitions.mjs';
-import { CONFIG, EDITORS } from '../config.mjs';
+import { CONFIG } from '../config.mjs';
 import { defineAgentAdapter } from '../apps/adapter.mjs';
 import * as fusion from '../apps/fusion.mjs';
 import { AGENT_REGISTRY, installAgentRegistry } from './registry-access.mjs';
 export { AGENT_REGISTRY, UI_AGENT_REGISTRY, ADAPTERS, fusionProviders, getFusionProvider,
   getAgent, getUiAdapter, getTaskAdapter } from './registry-access.mjs';
 
-const editor = app => EDITORS.find(item => item.app === app);
 const enabled = new Set(enabledDriverIds(process.env.RA_DRIVERS ?? CONFIG.enabled_drivers));
 const activeDefinitions = Object.freeze(Object.fromEntries(Object.entries(agentDefinitions)
   .filter(([id, definition]) => definition.role === 'orchestrator' || enabled.has(id))));
@@ -29,7 +28,6 @@ export function createAgentRegistry(definitions, bindings = {}) {
     const { adapter, methods, nativeCapabilities, navigation } = binding?.implementation || {};
     const uiAdapter = binding?.implementation ? defineAgentAdapter({
       adapter, methods, nativeCapabilities, navigation, app: id, name, kind: ui.kind, capabilities: ui.capabilities,
-      ...(ui.cdp ? { url: editor(id)?.url } : {}),
       ...(binding.discover ? { discover: binding.discover } : {}),
     }) : null;
     if (binding?.task && !task) throw new Error(`Unexpected task adapter: ${id}`);

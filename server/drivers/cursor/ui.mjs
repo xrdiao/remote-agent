@@ -6,8 +6,8 @@ export const adapter = {
   attach(request) {
     const address = request.windowId || (request.id?.startsWith('cursor:') ? request.id : '');
     if (address && address !== GROK_WINDOW && address !== 'cursor:' + GROK_WINDOW)
-      throw Error('所选 Cursor 窗口已退役，请选择 Grok ACP');
-    if (request.threadId && !isGrokThread(request.threadId)) throw Error('找不到此 Grok ACP 会话');
+      throw Error('所选会话地址不可用，请选择 Grok Build');
+    if (request.threadId && !isGrokThread(request.threadId)) throw Error('找不到此 Grok Build 会话');
     return grokUi.attach.call(this, request);
   },
   setMode: grokUi.setMode,
@@ -21,7 +21,7 @@ export const adapter = {
       return [];
     }
     report?.push({ app: 'cursor', windows: 1, transport: 'cursor:acp' });
-    return [{ id: 'cursor:' + GROK_WINDOW, app: 'cursor', title: 'Grok', kind: 'local',
+    return [{ id: 'cursor:' + GROK_WINDOW, app: 'cursor', title: 'Grok Build', kind: 'local',
       windowId: GROK_WINDOW, transportLabel: 'Grok ACP' }];
   },
   async sessionMissing(selection) {

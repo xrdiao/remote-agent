@@ -39,7 +39,7 @@ export function acpHistoryPage(rows, cursor, view, render) {
 }
 
 export function createAcpWindowUi({ app, name, windowId, makeBinding, project, runtime, driver, queue,
-  unsupported, labels, renderImages = false, effort = false, startView, capabilities, onClaimed, mainContext,
+  unsupported, labels, renderImages = false, effort = false, startView, capabilities, mainContext,
   nativeTransport = 'backend', projectFromWindow, readHistory = driver?.session.readHistory, currentHistory, preparePrompt,
   mentionFiles, accountUsage, readContext, modelMenu, presentation = {}, retainDrafts = false }) {
   const explained = method => async function (...args) {
@@ -140,18 +140,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     if (request.newSession && !request.threadId) {
       ({ binding } = await driver.session.createSession(binding, { beforeCreate: () => origin.assertCurrent(this) }));
     }
-    let history;
-    try { history = binding.threadId ? await readHistory(binding) : { rows: [], config: {} }; }
-    catch (error) {
-      if (error.code === 'native_session_claimed' && onClaimed) {
-        const desktop = await onClaimed.call(this, request, binding);
-        origin.assertCurrent(this);
-        if (desktop) return this.openBound(desktop, desktop.editorWs || desktop.ws, {
-          windowId: desktop.id, threadId: binding.threadId, initial: request.initial === true,
-        });
-      }
-      throw error;
-    }
+    const history = binding.threadId ? await readHistory(binding) : { rows: [], config: {} };
     origin.assertCurrent(this);
     this.replaceBinding({ app, targetId: app, nativeTransport, nativeProject: projectFromWindow ? '' : workspace,
       windowId: projectFromWindow ? workspace : windowId, threadId: binding.threadId,

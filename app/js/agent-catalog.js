@@ -2,7 +2,7 @@
 const knownAgentCatalog = [
   {
     "app": "cursor",
-    "name": "Cursor",
+    "name": "Grok Build",
     "role": "executor",
     "connection": true,
     "composer": {
@@ -34,28 +34,14 @@ const knownAgentCatalog = [
       "unprefixedNativeThreadId": true
     },
     "icons": {
-      "dark": "logo-cursor-dark.svg",
-      "light": "logo-cursor-light.svg"
+      "dark": "logo-grok-build-dark.svg",
+      "light": "logo-grok-build-light.svg"
     },
     "assets": [
-      "logo-cursor-dark.svg",
-      "logo-cursor-light.svg"
+      "logo-grok-build-dark.svg",
+      "logo-grok-build-light.svg"
     ],
     "versionedIcons": false,
-    "translations": {
-      "en": {
-        "Cursor 当前只有一个原生会话，清空不能代替删除或归档": "Cursor has only one native conversation here. Clearing it is not deletion or archiving.",
-        "没有找到 Agent 列表。请在电脑上打开 Cursor 的 Agents 窗口。": "No agent list found. Open Cursor's Agents window on the computer.",
-        "直接看电脑上的 Cursor": "Look at Cursor on the computer",
-        "Cursor 设置": "Cursor settings",
-        "切换 Cursor 窗口": "Switch Cursor window",
-        "「Agents」是 Cursor 专门跑 Agent 的窗口；其他是普通编辑器窗口（IDE 模式），SSH 远程窗口也在这里。": "\"Agents\" is Cursor's dedicated Agent window; the others are regular editor windows (IDE mode), including SSH remotes.",
-        "这个 Cursor 版本没有 MAX Mode 开关": "This Cursor version has no MAX Mode toggle",
-        "没有找到 Cursor 窗口，确认 Cursor 是以 --remote-debugging-port=9222 启动的": "No Cursor window found; make sure Cursor was started with --remote-debugging-port=9222",
-        "连不上 Cursor：Cursor 没有用 start-cursor.sh 启动（调试端口未开启）": "Cannot reach Cursor: it was not started with start-cursor.sh (debug port is off)"
-      },
-      "patterns": []
-    },
     "capabilities": {
       "model": true,
       "effort": true,
@@ -258,12 +244,9 @@ const knownAgentCatalog = [
     "translations": {
       "en": {
         "Codex 扩展版本": "Codex extension version",
-        "Codex 需要 VS Code 和 Codex 扩展；调试端口未开启不代表没有安装。": "Codex requires VS Code and its Codex extension. A closed debug port does not mean it is uninstalled.",
-        "请在电脑端安装对应应用；Codex 需先安装 VS Code，再安装 Codex 扩展并登录。": "Install the app on your computer. For Codex, install VS Code and the Codex extension, then sign in.",
         "已找到 VS Code，Codex 扩展待确认": "VS Code found; Codex extension unconfirmed",
         "没找到 Codex 的额度查询": "Codex usage query was not found",
-        "发给 Codex…": "Message Codex…",
-        "Cursor、Devin 和 Codex 都在这里。点一个就切到那个程序。": "Cursor, Devin, and Codex are all listed. Tap one to switch to that app."
+        "发给 Codex…": "Message Codex…"
       },
       "patterns": []
     },

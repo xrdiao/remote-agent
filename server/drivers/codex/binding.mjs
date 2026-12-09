@@ -6,9 +6,8 @@ import { codexTaskEnvironment, codexRouteReadback, evaluateCodexBackend } from '
 
 const watch = {
   listWindows: () => codexBackend.threads.size ? [
-    { id: 'codex:backend', pageId: 'backend', title: 'Codex', app: 'codex', ws: 'codex-backend', kind: 'api' },
+    { id: 'codex:backend', pageId: 'backend', title: 'Codex', app: 'codex', kind: 'api' },
   ] : [],
-  matches: address => address === 'codex-backend',
   readStates: () => codexBackend.states().filter(row => !codexBackend.phoneControl(row.thread)),
 };
 

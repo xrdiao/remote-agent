@@ -14,7 +14,7 @@
 - 现有 `ra_read` / `ra_control` 两个 compact MCP 工具、OAuth+PKCE、设备配对、原生 Agent 操作、手机 `PhoneCapabilityService`、单写者 Lease、到期停止和 UNKNOWN 幂等均可复用。
 - 手机 Armed 只有 30 分钟/2 小时，系统需要 MediaProjection 时仍遵守系统确认和前台服务要求；正常 App 可读可控，已识别的高危秘密字段和 `FLAG_SECURE` 受保护。
 - 当前旧 `server/peer/` 具有 Peer Workspace/Ed25519 指纹基础，但部分 Linux-only、预设任务及工作区创建语义不适合当通用 Hub。保留旧接口，**不要**把旧 Peer 全量迁移作为可选 Hub 的前提。
-- `gateway/cloudflare/` 是 loopback、read-only、single-device 原型；**不得直接公网部署**。自建 Hub 选择最小 Node.js 服务，不要求 Cloudflare Workers/Durable Objects，不要求用户提供 RA 公共托管账号。
+- 早期 Cloudflare Gateway 原型 是 loopback、read-only、single-device 原型；**不得直接公网部署**。自建 Hub 选择最小 Node.js 服务，不要求 Cloudflare Workers/Durable Objects，不要求用户提供 RA 公共托管账号。
 - 单电脑 MCP 不因为用户启用/停用 Hub 而改变地址、OAuth 凭据、配对、能力或运行状态。
 
 ## 2. Phase 2：只新增操控日志，不再强化手机限制
@@ -78,7 +78,7 @@ RA 设置增加“可选连接自建 Hub”，支持退出或撤销后回到原�
 
 - 每完成 2、3A、3B、3C、3D 只跑变更覆盖的 **静态检查 + 隔离协议/电脑端真实连接定向**；不在每个阶段重复全部外部 ChatGPT/Gemini 配对，**不进行手机验收**。
 - **本轮最终验收**覆盖：单机模式（现有 RA-MCP 地址及认证无变化）、Hub 模式 Windows / Ubuntu 两台电脑、一个 OAuth MCP 入口、Device Registry、Agent 会话复用、文件/终端权限、操作日志无敏感明文、撤销、断线/UNKNOWN 以及原有电脑端 OAuth/配对。**所有手机真机、模拟器、跨 Hub 手机控制和旧版手机 PWA 验收明确排除本轮范围；不因其未测而阻塞本轮 Phase 2/3 结项，也不得声称这些手机功能已通过。**
-- rong 的实际开发仓库是 `/home/rong/atest/remote-agent`，保持 `benchmarks/local-qwen/*` 和所有 `.omo/`、`.opencode/` 本地已有数据；Windows `D:\jupyter\remote-agent` 只作为兼容检查/回归对照。**严禁未经明确授权启动/重启两边生产 3939，修改已有 OAuth/配对、部署公网、更改 Android 真机 APK、git commit/push/reset/checkout**。
+- rong 的实际开发仓库是 `/home/rong/atest/remote-agent`，保持 本地 Qwen 基准数据 和所有 `.omo/`、`.opencode/` 本地已有数据；Windows `D:\jupyter\remote-agent` 只作为兼容检查/回归对照。**严禁未经明确授权启动/重启两边生产 3939，修改已有 OAuth/配对、部署公网、更改 Android 真机 APK、git commit/push/reset/checkout**。
 - Git + `HANDOFF.md` 为跨会话真实进度来源。新阶段需先记录基线、变更范围、原始测试及残余问题。若某项限制过于复杂导致普通控制不工作，优先缩小该项能力并标明边界，不扩大整套系统架构。
 
 ## 5. 当前实施状态

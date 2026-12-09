@@ -1,6 +1,6 @@
 import { computerId } from '../../lib/auth.mjs';
 import { taskAddressCapability, hasTaskAddress } from '../agents/definitions.mjs';
-import { awaitCdpRead } from '../cdp.mjs';
+import { awaitScopedRead } from '../read-scope.mjs';
 import { confirmMcpControl } from '../control-log.mjs';
 import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
 import { transferOperationSnapshot } from './host-tools.mjs';
@@ -25,7 +25,7 @@ export async function reconcileLateSend(device, row, late = row.late_send, messa
   if (!late || row.device !== device.id || sent?.request_id !== id || operationLocks.has(id)) return row;
   operationLocks.add(id);
   try {
-    const proof = await awaitCdpRead(readNativeSendAcknowledgement(device, {
+    const proof = await awaitScopedRead(readNativeSendAcknowledgement(device, {
       app: sent.app, window_id: sent.window_id, thread_id: sent.thread_id, project_path: late.projectPath, operation_id: id,
       lateSend: late.proof, nativeQueueId: sent.native_queue_id, nativeMessageId: sent.native_message_id, message,
     }, { scope: 'ra:read', allowSession: workspaceAllowsSession, assertDevice: () => getValidDevice(device.id) }));

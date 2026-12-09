@@ -7,7 +7,6 @@ import { buildFilePreview } from '../file-preview.mjs';
 import { themeFor } from '../../lib/theme.mjs';
 import { gitMarks, agentMarks, parseGitDiff, lastCommitMarks } from '../../lib/marks.mjs';
 import { IS_WIN, mod, pathKey, localFilePath } from '../../lib/platform.mjs';
-import { defaultEditorUrl, EDITORS } from '../config.mjs';
 import { ConversationRef, isBackendBinding } from '../session/binding.mjs';
 import { SourceRef } from '../session/source-ref.mjs';
 
@@ -80,14 +79,6 @@ export const methods = {
         if (hit) return hit;
       }
     }
-    if (this.winTitle === 'Cursor Agents') {
-      // The Agents window mixes projects, so try recently opened folders.
-      for (const w of workspaces().filter(w => !w.host).slice(0, 8)) {
-        const hit = await tryPath(isAbs ? p : join(w, p));
-        if (hit) return hit;
-      }
-      throw new Error(`找不到文件（可能已被删除或移动）：${p}`);
-    }
     throw new Error(`找不到文件（可能已被删除或移动）：${p}`);
   },
 
@@ -96,8 +87,7 @@ export const methods = {
   // themeFor); falls back to a shiki builtin matching the phone's light/dark
   // choice (sent via {t:'appTheme'}).
   async fileTheme() {
-    const port = Number(new URL(EDITORS.find(e => e.app === this.app)?.url || defaultEditorUrl()).port);
-    const theme = await themeFor(this.app, { port });
+    const theme = await themeFor(this.app);
     return theme || (this.dark === false ? 'light-plus' : 'dark-plus');
   },
   async fileMarks(f, text, reviewDiff = '', fromChanges = false) {

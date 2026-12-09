@@ -9,7 +9,7 @@ import { localFilePath, samePath } from '../../../lib/platform.mjs';
 import os from 'node:os';
 import { openCode } from './state.mjs';
 import { openCodeBinding, openCodeDriver } from './driver.mjs';
-import { cdpRead, awaitCdpRead } from '../../cdp.mjs';
+import { readScope, awaitScopedRead } from '../../read-scope.mjs';
 import { safeHomePath, projectList } from '../../agent/project-paths.mjs';
 import { rememberSelection } from '../../../lib/auth.mjs';
 import { resolveLocal } from '../../../lib/files.mjs';
@@ -141,7 +141,7 @@ function watch(s) {
 
 async function bind(s, req) {
   const origin = ConversationRef.capture(s);
-  await awaitCdpRead(openCode.connect());
+  await awaitScopedRead(openCode.connect());
   const native = req.threadId ? openCode.sessions.get(req.threadId) : null;
   if (req.threadId && !native) throw new Error('OpenCode 会话已不存在');
   const directory = safeHomePath(req.project?.root || native?.directory || req.windowId ||
@@ -149,7 +149,7 @@ async function bind(s, req) {
   if (native && !samePath(native.directory, directory)) throw new Error('OpenCode 会话不属于所选项目');
   const thread = native || (req.newSession ? await createSession(directory) : openCodeDriver.session.listSessions()
     .filter(row => samePath(row.directory, directory)).sort((a, b) => b.time.updated - a.time.updated)[0]);
-  if (thread) await awaitCdpRead(Promise.all([openCode.loadMessages(thread.id), openCode.loadTasks(thread.id)]));
+  if (thread) await awaitScopedRead(Promise.all([openCode.loadMessages(thread.id), openCode.loadTasks(thread.id)]));
   origin.assertCurrent(s);
   const knownDirectory = thread && openCode.sessions.get(thread.id)?.directory;
   // Refuse only a confirmed different project; an unloaded catalog is not a change (v538).
@@ -166,7 +166,7 @@ async function bind(s, req) {
 }
 
 async function list(s, m = {}) {
-  await awaitCdpRead(openCode.connect());
+  await awaitScopedRead(openCode.connect());
   const rows = openCodeDriver.session.listSessions().sort((a, b) => b.time.updated - a.time.updated).map(row => ({
     id: row.id, title: row.title, workspace: row.directory, window: path.basename(row.directory), group: '',
     current: s.threadId === row.id, running: openCode.statuses.get(row.id)?.type === 'busy', lastUsed: row.time.updated,
@@ -177,7 +177,7 @@ async function list(s, m = {}) {
 }
 
 async function createSession(directory) {
-  const { nativeResult } = await openCodeDriver.session.createSession(openCodeBinding('', directory), { signal: cdpRead.getStore() });
+  const { nativeResult } = await openCodeDriver.session.createSession(openCodeBinding('', directory), { signal: readScope.getStore() });
   return nativeResult;
 }
 
@@ -204,7 +204,7 @@ async function ensureSession(s) {
 
 export async function manageOpenCodeSession(id, action, name) {
   const binding = openCodeBinding(id, openCodeDriver.session.cachedSession(id)?.directory);
-  return (await openCodeDriver.session.manageSession(binding, { action, name }, { signal: cdpRead.getStore() })).nativeResult;
+  return (await openCodeDriver.session.manageSession(binding, { action, name }, { signal: readScope.getStore() })).nativeResult;
 }
 
 const routes = {
@@ -220,12 +220,12 @@ const routes = {
   },
   async send(m) {
     if (m.submit === false) return routes.draft.call(this, m);
-    cdpRead.getStore()?.throwIfAborted();
+    readScope.getStore()?.throwIfAborted();
     const origin = ConversationRef.capture(this), directory = origin.nativeProject;
     const model = openCode.selection(origin.threadId || directory), native = openCode.models.get(model.key);
     if (!native) throw new Error('请先选择可用的 OpenCode 模型');
     const files = pendingUploads(origin.key, this.deviceId);
-    const signal = cdpRead.getStore(), match = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(m.text || '');
+    const signal = readScope.getStore(), match = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(m.text || '');
     const command = match && (await commands(directory, signal)).find(row => row.name === match[1]);
     if (command === COMPACT && (files.length || match[2]?.trim())) throw new Error('压缩命令不接受参数或附件');
     const parts = await Promise.all(files.map(([, file]) => openCodeDriver.files.uploadAttachment(file, native)));
@@ -315,14 +315,14 @@ const routes = {
     const session = openCode.sessions.get(binding.threadId);
     if (!session || !samePath(session.directory, binding.nativeProject)) throw new Error('OpenCode 停止目标不属于当前会话');
     const { nativeResult: accepted } = await openCodeDriver.control.cancel(
-      openCodeBinding(binding.threadId, binding.nativeProject, this.deviceId), {}, { signal: cdpRead.getStore() });
+      openCodeBinding(binding.threadId, binding.nativeProject, this.deviceId), {}, { signal: readScope.getStore() });
     if (binding.isCurrent(this)) this.emit({ t: 'status', ok: accepted, msg: accepted
       ? '已请求停止，正在核对原生状态' : '停止结果未确认，请核对原生运行状态' });
     return accepted;
   },
   async refresh() {
     const binding = ConversationRef.capture(this), id = binding.threadId;
-    await awaitCdpRead(openCode.connect());
+    await awaitScopedRead(openCode.connect());
     if (id) await Promise.all([openCode.loadMessages(id), openCode.loadTasks(id)]);
     if (binding.isCurrent(this)) publish(this);
   },
@@ -354,7 +354,7 @@ const routes = {
       const childId = part?.state?.metadata?.sessionId;
       if (childId) {
         const child = await openCodeDriver.session.readSession(openCodeBinding(childId, binding.nativeProject),
-          { signal: cdpRead.getStore() });
+          { signal: readScope.getStore() });
         if (child.parentID !== id) throw new Error('子 Agent 不属于当前会话');
         openCode.childSessions.set(childId, { ...child, directory: localFilePath(child.directory) });
         await Promise.all([openCode.loadMessages(childId), openCode.loadTasks(childId)]);
@@ -433,7 +433,7 @@ const routes = {
       try {
         ({ nativeResult: result } = await openCodeDriver.control.approve(
           openCodeBinding(binding.threadId, binding.nativeProject, this.deviceId), { id, decision: m.actionId },
-          { signal: cdpRead.getStore(), consume: true }));
+          { signal: readScope.getStore(), consume: true }));
       } catch (error) {
         if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
         unknown = true;
@@ -455,7 +455,7 @@ const routes = {
     try {
       ({ nativeResult: result } = await openCodeDriver.control.answerQuestion(
         openCodeBinding(this.threadId, this.nativeProject, this.deviceId),
-        { id: m.id, decision: reject ? 'reject' : 'once', answers }, { signal: cdpRead.getStore(), consume: true }));
+        { id: m.id, decision: reject ? 'reject' : 'once', answers }, { signal: readScope.getStore(), consume: true }));
     } catch (error) {
       if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
       throw Object.assign(new Error('OpenCode 回答结果未确认，请核对原生请求'), { outcomeUnknown: true });
@@ -485,7 +485,7 @@ const routes = {
   },
   async changes() {
     const files = await openCodeDriver.session.readChanges(openCodeBinding(this.threadId, this.nativeProject),
-      { signal: cdpRead.getStore() });
+      { signal: readScope.getStore() });
     this.emit({ t: 'changes', historical: true, actions: [], files: files.map(row => ({ name: row.file, add: row.additions, del: row.deletions })) });
   },
 };
@@ -517,7 +517,7 @@ export const adapter = {
   routes,
   async mentionQuery(q, _cat, seq, trigger) {
     const sel = this.selectionKey();
-    const rows = trigger === '/' ? (await commands(this.nativeProject, cdpRead.getStore()))
+    const rows = trigger === '/' ? (await commands(this.nativeProject, readScope.getStore()))
       .filter(row => row.name.toLowerCase().includes(q.toLowerCase()))
       .map(row => ({ label: '/' + row.name, sub: row.description || '', section: 'commands' })) : [];
     this.emit({ t: 'mentions', sel, seq, q, rows });
@@ -527,7 +527,7 @@ export const adapter = {
   async setMode() {
     if (this.mode !== 'chat') return;
     const binding = ConversationRef.capture(this), generation = this.chatWatchGeneration;
-    await awaitCdpRead(openCode.connect());
+    await awaitScopedRead(openCode.connect());
     if (!binding.isCurrent(this) || generation !== this.chatWatchGeneration || this.mode !== 'chat'
         || !this.connectionView.matchesDelivery()) return;
     if (this.connectionView.acceptsDelivery()) this.chatUpdatesStop = watch(this);

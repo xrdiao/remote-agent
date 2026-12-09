@@ -8,7 +8,7 @@
 
 | 需要什么 | 为什么 | 检查命令 |
 |---|---|---|
-| 一台保持开机的电脑，装有 Cursor、Devin 或 Codex | 中继控制它上面的应用 | |
+| 一台保持开机的电脑，装有 Grok Build、Devin 或 Codex | 中继控制它上面的应用 | |
 | Node.js 22 或更高版本 | 运行中继 | `node -v` |
 | Git、Cargo 和本机 C 工具链 | 从源码构建匹配的 Rust Core | `git --version`、`cargo --version` |
 | `cloudflared` | 公网隧道。手机与电脑同一 Wi-Fi 时可选 | `cloudflared --version` |
@@ -56,45 +56,23 @@ npm install
 
 ## Ubuntu 快捷启动
 
-安装依赖后，在仓库目录依次运行：
+安装依赖后，在仓库目录运行：
 
 ```bash
-./ubuntu_start/start-agents.sh
 ./ubuntu_start/pair.sh
 ```
 
-第一个脚本并行启动已安装的 Cursor、Devin 和 VS Code（Codex），复用已开启的调试端口；已经运行但没有调试端口的应用需要先自行退出。可用 `CURSOR_BIN`、`DEVIN_BIN`、`CODE_BIN` 指定安装路径。
+配对脚本先检查本机配置，再查找当前 GitHub 用户已有的 Remote Agent Pages 入口；找到就复用，没有才询问是否创建个人入口。需要 `gh`（`sudo apt install gh`）和 `cloudflared`，首次使用可能需要登录自己的 GitHub。随后在后台启动或复用中继、隧道，发布当前电脑地址，并打印配对二维码、链接和手动配对码。关闭脚本终端不会关闭服务。
 
-第二个脚本先检查本机配置，再查找当前 GitHub 用户已有的 Remote Agent Pages 入口；找到就复用，没有才询问是否创建个人入口。需要 `gh`（`sudo apt install gh`）和 `cloudflared`，首次使用可能需要登录自己的 GitHub。随后在后台启动或复用中继、隧道，发布当前电脑地址，并打印配对二维码、链接和手动配对码。关闭脚本终端不会关闭服务。
-
-每个人使用自己账号下的固定入口。电脑重启后重新运行这两个脚本，手机从原入口连接，无需重新配对；请保留 `~/.agent-remote/`。换新电脑可以复用同一个入口，但需要为新电脑配对一次。如果为正在运行的中继首次设置了固定入口，请重启中继，使入口配置生效。GitHub Pages 首次发布可能需要几分钟。
+每个人使用自己账号下的固定入口。电脑重启后重新运行配对脚本，手机从原入口连接，无需重新配对；请保留 `~/.agent-remote/`。换新电脑可以复用同一个入口，但需要为新电脑配对一次。如果为正在运行的中继首次设置了固定入口，请重启中继，使入口配置生效。GitHub Pages 首次发布可能需要几分钟。
 
 配对脚本会先显示本机已有入口，再让你选择本次使用固定入口或临时隧道入口。选择临时入口无需 GitHub 登录，不创建仓库，也不修改已有固定入口配置；隧道地址变化后临时入口随之变化。
 
 Windows：双击 `window_start/pair.exe` 或运行 `window_start/pair.cmd`，同样会先检查并复用个人固定入口，没有才询问创建；随后启动中继、隧道并显示配对二维码，链接自动复制到剪贴板。需要安装 GitHub CLI 并登录自己的账号。
 
-## 第 3 步：以调试端口启动 Cursor、Devin 或 Codex
+## 第 3 步：准备原生 Agent
 
-中继只能看到以调试端口启动的应用。如果应用已经开着，先退出再启动。只需启动你要使用的 Agent，无需全部启动。
-
-**Cursor（端口 9222）**
-
-- macOS：`./scripts/start-cursor.sh`（会先退出 Cursor，再带端口重新打开）
-- Windows（PowerShell）：`& "$env:LOCALAPPDATA\Programs\cursor\Cursor.exe" --remote-debugging-port=9222`
-- Linux：`cursor --remote-debugging-port=9222`
-
-**Devin（端口 9223）**
-
-- Linux：`./scripts/start-devin.sh`
-- macOS / Windows：用 `--remote-debugging-port=9223` 启动 Devin Desktop 可执行文件。macOS 上也可以把 `DEVIN_BIN` 设为可执行文件路径，再运行 `./scripts/start-devin.sh`。
-
-**Codex（VS Code 插件，端口 9224）**
-
-- Linux / macOS：`./scripts/start-codex.sh`。
-- Windows（PowerShell）：`code --remote-debugging-port=9224`；需要 VS Code 的 `code` 命令已加入 PATH。
-- 在 VS Code 中安装并登录 Codex 插件，打开项目和 Codex 侧边栏。若窗口停在登录或项目受限页面，请在电脑端完成登录或确认信任。
-
-在电脑浏览器打开 `http://127.0.0.1:9222/json/version`（Cursor）或 `http://127.0.0.1:9223/json/version`（Devin）、`http://127.0.0.1:9224/json/version`（Codex）验证是否成功，看到一页 JSON 即表示端口已开。安装路径在你机器上可能不同，找不到应用时请相应调整。
+安装并登录需要使用的原生 Agent，按需将 Grok Build 的 `grok`、`devin` 和 `codex` 加入中继的 PATH。使用 OpenCode 时，可运行 `./scripts/start-opencode.sh` 启动本机 API。安装或登录后，在手机端 Agent 管理中重新检测。
 
 ## 第 4 步：（可选）运行设置向导
 
@@ -139,7 +117,7 @@ npm run pair
 
 每次要用时：
 
-1. 以调试端口启动所需 Agent（第 3 步）。
+1. 准备所需原生 Agent（第 3 步）。
 2. 运行 `npm run public`（第 5 步）。
 3. 在已配对的手机上打开应用，无需重新配对。
 
@@ -159,16 +137,12 @@ npm run pair
 | `npm run devices -- remove <id>` | 移除设备（立即断开） |
 | `npm run 2fa` | 可选的 Authenticator 二次验证 |
 | `npm run reset` | 清除所有配对并关闭两步验证 |
-| `./scripts/start-cursor.sh` | macOS：以端口 9222 重启 Cursor |
-| `./scripts/start-codex.sh` | Linux/macOS：以端口 9224 启动 VS Code（Codex） |
-| `./scripts/start-devin.sh` | Linux：以端口 9223 启动 Devin |
 | `./scripts/service.sh install` | macOS：登录时运行中继，崩溃自动重启 |
 
 配对数据保存在 `~/.agent-remote/`。
 
 ## 故障排查
 
-- **中继显示没有窗口 /「无法连接」**：目标 Agent 没有以调试端口启动，或 Codex 侧边栏尚未就绪。退出后重做第 3 步。
 - **提示 `npm` 不是命令**：安装 Node.js 22 或更高版本（见第 1 步），然后关闭并重开终端让 PATH 生效。
 - **找不到 `cloudflared`**：完成第 2 步，并重开一个终端让它进入 PATH。
 - **配对链接过期**：重新运行 `npm run pair`，新链接会使旧链接失效。
@@ -176,4 +150,3 @@ npm run pair
 - **手机打不开地址**：公网地址可能需要稍等片刻才可访问。用 `npm run start` 时，手机必须与电脑在同一 Wi-Fi，且防火墙要放行 3939 端口。
 - **手机丢失或被盗**：`npm run devices`，然后 `npm run devices -- remove <id>`。要全部清空，用 `npm run reset`。
 - **3939 端口被占用**：换端口运行，例如 `PORT=4000 npm run public`（PowerShell：`$env:PORT=4000; npm run public`）。
-- **调试端口不是默认端口号**：启动中继时设置 `CDP_URL`（Cursor）、`DEVIN_CDP_URL`（Devin）或 `CODEX_CDP_URL`（Codex）。

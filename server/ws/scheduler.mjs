@@ -1,6 +1,6 @@
 import { settingsCommand, runSettingsCommand, sendSettingsResult } from './settings-command.mjs';
 import { timing } from '../task-timing.mjs';
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 import { agentErrorMessage } from '../agent/context.mjs';
 import { beginOperation, pwaDiagnostic, withOperation } from '../core/pwa.mjs';
 import { diagnosticEvent, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
@@ -170,7 +170,7 @@ export class CommandScheduler {
     if (route.switchRead && !sameWindow(session, msg)) return;
     const signal = route.switchRead ? this.#reads.signal : null;
     try {
-      const result = await cdpRead.run(signal, () => route.fastRun(session, msg));
+      const result = await readScope.run(signal, () => route.fastRun(session, msg));
       if (msg.t === 'stop') diagnosticEvent('cancel', {
         reason: result === false ? 'native_cancel_not_dispatched' : 'native_cancel_action_returned',
         expected_turn_id: msg.expectedCodexTurnId ?? msg.devinTurnId,
@@ -259,7 +259,7 @@ export class CommandScheduler {
       if (task.diagnostic?.action === 'send') diagnosticEvent('selection', {
         reason: 'explicit_thread', thread_id: session.threadId, window_id: session.windowId,
       });
-      const invoke = () => cdpRead.run(signal, () => session.handle(msg));
+      const invoke = () => readScope.run(signal, () => session.handle(msg));
       const scopedSettings = settingsCommand(msg);
       const result = image?.cancelled ? undefined : await (send ? this.#sends.dispatch(send)
         : scopedSettings ? runSettingsCommand(session, msg, invoke) : invoke());
@@ -279,7 +279,7 @@ export class CommandScheduler {
       if (switching && session.app !== 'fusion' && msg.id !== 'fusion') {
         controller.abort(error);
         this.#resetReads(error);
-        await cdpRead.run(null, () => session.navigationFailed(msg, error));
+        await readScope.run(null, () => session.navigationFailed(msg, error));
         return;
       }
       if (settingsCommand(msg)) return sendSettingsResult(session, msg, { ok: false, error: agentErrorMessage(session.app, error) });

@@ -38,7 +38,7 @@ function interruptSessionBatch() {
   status('批量操作已中断，请刷新列表确认已完成结果', false);
 }
 function showProjectWindows(m) {
-  openSheet('project-windows', `<h3>项目窗口</h3>${m.reason ? `<p class="hint">${esc(m.reason)}</p>` : ''}<button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-enabled="${m.enabled ? '0' : '1'}"><span class="lbl">自动关闭空闲窗口</span><span class="switch${m.enabled ? ' on' : ''}"></span></button><label class="pSec">空闲分钟数<input ${m.supported === false ? 'disabled' : ''} data-window-idle type="number" min="1" value="${m.idleMinutes}"></label>${m.windows.map(w => `<div class="pSec">${esc(({cursor:'Cursor',devin:'Devin',codex:'Codex'})[w.app] + ' · ' + w.title)}</div><div class="hint">${esc(w.root)}<br>${esc(w.reason || (w.owned ? '已纳入自动管理' : '未纳入自动管理'))}</div><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-owned="${w.owned ? '0' : '1'}">${w.owned ? '退出自动管理' : '纳入自动管理'}</button><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-keep="${w.keep ? '0' : '1'}">${w.keep ? '取消保留' : '始终保留此窗口'}</button>`).join('')}`);
+  openSheet('project-windows', `<h3>项目窗口</h3>${m.reason ? `<p class="hint">${esc(m.reason)}</p>` : ''}<button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-enabled="${m.enabled ? '0' : '1'}"><span class="lbl">自动关闭空闲窗口</span><span class="switch${m.enabled ? ' on' : ''}"></span></button><label class="pSec">空闲分钟数<input ${m.supported === false ? 'disabled' : ''} data-window-idle type="number" min="1" value="${m.idleMinutes}"></label>${m.windows.map(w => `<div class="pSec">${esc((agentNames[w.app] || w.app) + ' · ' + w.title)}</div><div class="hint">${esc(w.root)}<br>${esc(w.reason || (w.owned ? '已纳入自动管理' : '未纳入自动管理'))}</div><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-owned="${w.owned ? '0' : '1'}">${w.owned ? '退出自动管理' : '纳入自动管理'}</button><button class="opt" ${m.supported === false ? 'disabled' : ''} data-window-key="${esc(w.key)}" data-window-keep="${w.keep ? '0' : '1'}">${w.keep ? '取消保留' : '始终保留此窗口'}</button>`).join('')}`);
   $('sheet').querySelector('[data-window-idle]').onchange = e => send({ t: 'projectWindowSet', change: { idleMinutes: Number(e.target.value) } });
 }
 const agyOrderingKey = (id, windowId = currentComputer()?.windowId) =>
@@ -185,7 +185,7 @@ function rememberAgentOpen(m) {
 }
 const KIND_TAG = { agents: 'Agents', ssh: 'SSH', local: '本地' };
 
-// Cursor titles look like "file.py — Folder [SSH: host]"; the window is identified by folder (+ host), not the open file.
+// Editor titles can look like "file.py — Folder [SSH: host]"; the window is identified by folder (+ host), not the open file.
 function cleanWindowTitle(title) {
   return RemoteAgentRules.cleanWindowTitle(title);
 }
@@ -318,7 +318,7 @@ $('rail')?.addEventListener('click', e => {
   }
 });
 
-// Devin: which of its two surfaces the desktop shows (chat.surface). Cursor never sets it.
+// Devin: which of its two surfaces the desktop shows (chat.surface).
 let currentSurface = null;
 function paintSurface() {
   const bodyClasses = knownAgentCatalog.map(entry => entry.window?.bodyClass).filter(Boolean);
@@ -383,7 +383,7 @@ function agentButton(a, showProject = false) {
   if (a.loadWindow) return `<button class="opt" data-project-load="${esc(a.loadWindow)}">${esc(a.title)}</button>`;
   const tags = a.running ? '<span class="tag">运行中</span>' : '';
   const main = `<button class="opt ${a.current ? 'cur' : ''}" data-agent="${esc(a.id)}" data-agent-title="${esc(a.title)}">${label}${tags}</button>`;
-  if (a.ui || (!String(a.id || '').startsWith('thread:') && !['Cursor', 'Devin'].includes(currentAppName))) return main;
+  if (a.ui || (!String(a.id || '').startsWith('thread:') && !['Grok Build', 'Devin'].includes(currentAppName))) return main;
   const favorite = !!a.favorite;
   return `<div class="optRow">${main}<button type="button" class="agentFavBtn${favorite ? ' on' : ''}" data-agent-favorite="${esc(a.id)}" data-agent-favorite-value="${favorite ? '0' : '1'}" title="${favorite ? '取消常用' : '设置为常用'}" aria-label="${favorite ? '取消常用' : '设置为常用'}">${favorite ? '★' : '☆'}</button><button type="button" class="agentMoreBtn" data-agent-menu="${esc(a.id)}" data-agent-menu-title="${esc(a.title)}" title="更多操作" aria-label="更多操作">…</button></div>`;
 }
@@ -630,7 +630,7 @@ function showAgentManager(refresh = false) {
     <button class="opt" data-act="agentStart" ${selectedLaunchAgents().length ? '' : 'disabled'}>启动所选 Agent</button></section>
     ${unknown.length ? `<section class="agentManageSection"><div class="pSec">待确认</div>${unknown.map(row).join('')}</section>` : ''}
     <section class="agentManageSection"><div class="pSec">未安装</div>${missing.map(a => `<button class="opt" data-act="agentInstall" data-agent="${a.app}"><span class="lbl">${a.name}<span class="sub">查看安装与启动指引</span></span><span class="tag">›</span></button>`).join('') || '<p class="hint">没有未安装的 Agent</p>'}</section>` : ''}
-    <p class="hint">${I18N.tr('Codex 需要 VS Code 和 Codex 扩展；调试端口未开启不代表没有安装。')}</p>`);
+    <p class="hint">${I18N.tr('Codex 需要已登录的 Codex CLI。')}</p>`);
 }
 
 function bindAgentManagementSheetEvents() {

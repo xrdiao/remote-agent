@@ -4,7 +4,7 @@ import { answerCodexNative, cancelCodexNative } from '../operations.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { cdpRead } from '../../../cdp.mjs';
+import { readScope } from '../../../read-scope.mjs';
 import { codexApprovalSignal, codexQuestionSignal } from './task-signals.mjs';
 import { fail, nativeQuestionAnswers, samePath }
   from '../../shared/native-task-context.mjs';
@@ -280,7 +280,7 @@ export async function readCodexBackendTaskProgress(backend, row, args) {
     return { available:true, ...cached };
   await backend.client.connect?.();
   const generation = backend.client.generation;
-  const signal = cdpRead.getStore() || AbortSignal.timeout(timing('codex_progress_read'));
+  const signal = readScope.getStore() || AbortSignal.timeout(timing('codex_progress_read'));
   const thread = await backend.readNativeThread(row.threadId, signal);
   const current = () => backend.client.generation === generation && backend.client.ready;
   signal.throwIfAborted();

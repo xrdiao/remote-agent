@@ -53,18 +53,12 @@
       "inlineFastChoice": true
     },
     "routes": {
-      "earlyCatalog": true,
       "backgroundUsage": true,
       "backgroundHistory": true
     },
     "kind": "headless",
     "connection": true,
     "sessionLibrary": true,
-    "cdp": {
-      "url": "CODEX_CDP_URL",
-      "port": "CODEX_CDP_PORT",
-      "defaultPort": 9224
-    },
     "overviewOrder": 2,
     "capabilities": {
       "model": true,
@@ -113,12 +107,9 @@
     "translations": {
       "en": {
         "Codex 扩展版本": "Codex extension version",
-        "Codex 需要 VS Code 和 Codex 扩展；调试端口未开启不代表没有安装。": "Codex requires VS Code and its Codex extension. A closed debug port does not mean it is uninstalled.",
-        "请在电脑端安装对应应用；Codex 需先安装 VS Code，再安装 Codex 扩展并登录。": "Install the app on your computer. For Codex, install VS Code and the Codex extension, then sign in.",
         "已找到 VS Code，Codex 扩展待确认": "VS Code found; Codex extension unconfirmed",
         "没找到 Codex 的额度查询": "Codex usage query was not found",
-        "发给 Codex…": "Message Codex…",
-        "Cursor、Devin 和 Codex 都在这里。点一个就切到那个程序。": "Cursor, Devin, and Codex are all listed. Tap one to switch to that app."
+        "发给 Codex…": "Message Codex…"
       },
       "patterns": []
     },

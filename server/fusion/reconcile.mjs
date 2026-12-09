@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises';
-import { awaitCdpRead, cdpRead } from '../cdp.mjs';
+import { awaitScopedRead, readScope } from '../read-scope.mjs';
 import { timing } from '../task-timing.mjs';
 import { fusionAttention } from './attention.mjs';
 import { NATIVE_UNSETTLED } from './state.mjs';
@@ -40,12 +40,12 @@ export async function staleRunReason(run, agent) {
   if (attempted.some(row => !row.bindingId)) return '';
   const ids = new Set([run.main.bindingId, ...attempted.map(row => row.bindingId)].filter(Boolean));
   const signal = AbortSignal.timeout(timing('task_progress_read'));
-  return cdpRead.run(signal, async () => {
+  return readScope.run(signal, async () => {
     let missing = false;
     for (const id of ids) {
       const binding = run.bindings.find(row => row.id === id);
       if (binding && !binding.remote && !binding.host && await workspaceMissing(binding.project)) { missing = true; continue; }
-      if (!await awaitCdpRead(bindingIdle(agent, binding))) return '';
+      if (!await awaitScopedRead(bindingIdle(agent, binding))) return '';
     }
     return missing ? 'reconciled_workspace_missing' : 'reconciled_native_idle';
   }).catch(() => '');

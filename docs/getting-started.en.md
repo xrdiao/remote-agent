@@ -8,7 +8,7 @@ You need:
 
 | What | Why | Check |
 |---|---|---|
-| A computer that stays on, with Cursor, Devin or Codex installed | The relay controls the apps on it | |
+| A computer that stays on, with Grok Build, Devin or Codex installed | The relay controls the apps on it | |
 | Node.js 22 or newer | Runs the relay | `node -v` |
 | Git, Cargo and the host C toolchain | Build the matching Rust Core from source | `git --version`, `cargo --version` |
 | `cloudflared` | Public tunnel. Optional if the phone is on the same Wi-Fi | `cloudflared --version` |
@@ -59,42 +59,20 @@ Other systems: [Cloudflare downloads](https://developers.cloudflare.com/cloudfla
 After installing dependencies, run these from the repository:
 
 ```bash
-./ubuntu_start/start-agents.sh
 ./ubuntu_start/pair.sh
 ```
 
-The first script launches installed Cursor, Devin and VS Code (Codex) concurrently, reusing active debug ports. Quit an existing app first if it was started without a debug port. Set `CURSOR_BIN`, `DEVIN_BIN` or `CODE_BIN` for custom executable paths.
+The pairing script checks local configuration and then the signed-in GitHub user's existing Remote Agent Pages sites. It reuses an existing entry and asks about creating a personal one only when none is found. It requires `gh` (`sudo apt install gh`) and `cloudflared`; GitHub login may be needed initially. It starts or reuses background relay/tunnel processes, publishes this computer's address, and prints a pairing QR code, link and manual code. Closing the launcher terminal leaves the services running.
 
-The second script checks local configuration and then the signed-in GitHub user's existing Remote Agent Pages sites. It reuses an existing entry and asks about creating a personal one only when none is found. It requires `gh` (`sudo apt install gh`) and `cloudflared`; GitHub login may be needed initially. It starts or reuses background relay/tunnel processes, publishes this computer's address, and prints a pairing QR code, link and manual code. Closing the launcher terminal leaves the services running.
-
-Each person uses their own account's fixed entry. After a computer reboot, rerun both scripts and open the same phone entry without pairing again. Keep `~/.agent-remote/`. A new computer can reuse the entry but needs its own initial pairing. Restart an already-running relay after configuring its fixed entry for the first time. Initial GitHub Pages publication may take a few minutes.
+Each person uses their own account's fixed entry. After a computer reboot, rerun the pairing script and open the same phone entry without pairing again. Keep `~/.agent-remote/`. A new computer can reuse the entry but needs its own initial pairing. Restart an already-running relay after configuring its fixed entry for the first time. Initial GitHub Pages publication may take a few minutes.
 
 The pairing launcher first shows the locally configured entry, then lets you choose a fixed entry or a temporary tunnel entry. Temporary mode needs no GitHub login, creates no repository and leaves the saved fixed-entry configuration unchanged. Its URL changes when the tunnel address changes.
 
 Windows: double-click `window_start/pair.exe` or run `window_start/pair.cmd`. It checks and reuses your personal fixed entry before asking to create one, then starts the relay/tunnel, displays a pairing QR code and copies the link to the clipboard. Install GitHub CLI and sign in to your own account first.
 
-## Step 3. Start Cursor, Devin or Codex with a debug port
+## Step 3. Prepare the native agents
 
-The relay can only see an app that was started with a debug port. Quit the app first if it is already open. Start only the Agent(s) you want to use.
-
-**Cursor (port 9222)**
-
-- macOS: `./scripts/start-cursor.sh` (quits Cursor, then reopens it with the port)
-- Windows (PowerShell): `& "$env:LOCALAPPDATA\Programs\cursor\Cursor.exe" --remote-debugging-port=9222`
-- Linux: `cursor --remote-debugging-port=9222`
-
-**Devin (port 9223)**
-
-- Linux: `./scripts/start-devin.sh`
-- macOS / Windows: start the Devin Desktop executable with `--remote-debugging-port=9223`. On macOS you can also set `DEVIN_BIN` to the executable path and run `./scripts/start-devin.sh`.
-
-**Codex (VS Code extension, port 9224)**
-
-- Linux / macOS: `./scripts/start-codex.sh`.
-- Windows (PowerShell): `code --remote-debugging-port=9224`; the VS Code `code` command must be on PATH.
-- Install and sign in to the Codex extension, open your project and its Codex sidebar. Complete any sign-in or workspace trust prompt on the computer.
-
-Check that it worked by opening `http://127.0.0.1:9222/json/version` (Cursor) or `http://127.0.0.1:9223/json/version` (Devin), or `http://127.0.0.1:9224/json/version` (Codex) in the computer's browser. A page of JSON means the port is open. The install path may differ on your machine, so adjust it if the app is not found.
+Install and sign in to each native agent you intend to use. Make `grok` (Grok Build), `devin` and `codex` available on the relay's PATH as needed. Start the local OpenCode API with `./scripts/start-opencode.sh` when using OpenCode. Use Detect again in the phone's agent manager after installation or sign-in.
 
 ## Step 4. (Optional) Run the setup wizard
 
@@ -137,7 +115,7 @@ Keep using the same fixed entry after pairing. When the tunnel address changes, 
 
 Each time you want to use it:
 
-1. Start the required Agent(s) with their debug ports (Step 3).
+1. Prepare the required native agent (step 3).
 2. Run `npm run public` (Step 5).
 3. Open the app on the already-paired phone. No re-pairing is needed.
 
@@ -157,16 +135,12 @@ To fully turn off public access, run `kill <tunnel pid>`. The relay prints the P
 | `npm run devices -- remove <id>` | Remove a device (it disconnects immediately) |
 | `npm run 2fa` | Optional Authenticator two-step verification |
 | `npm run reset` | Forget all pairings and turn 2FA off |
-| `./scripts/start-cursor.sh` | macOS: restart Cursor with port 9222 |
-| `./scripts/start-codex.sh` | Linux/macOS: start VS Code with port 9224 (Codex) |
-| `./scripts/start-devin.sh` | Linux: start Devin with port 9223 |
 | `./scripts/service.sh install` | macOS: run the relay at login and restart if it crashes |
 
 Pairing data is stored in `~/.agent-remote/`.
 
 ## Troubleshooting
 
-- **Relay shows no windows / "cannot connect"**: The target Agent was not started with the debug port, or the Codex sidebar is not ready. Check the application and redo Step 3 as needed.
 - **`npm` is not recognized**: install Node.js 22 or newer (see Step 1), then close and reopen the terminal so PATH refreshes.
 - **`cloudflared` not found**: finish Step 2 and open a new terminal so it is on PATH.
 - **Pairing link expired**: run `npm run pair` again. A new link cancels the old one.
@@ -174,4 +148,3 @@ Pairing data is stored in `~/.agent-remote/`.
 - **Phone cannot open the address**: the public address can take a short while to become reachable. With `npm run start`, the phone must be on the same Wi-Fi as the computer, and the firewall must allow port 3939.
 - **Lost or stolen phone**: `npm run devices`, then `npm run devices -- remove <id>`. To drop everything, `npm run reset`.
 - **Port 3939 already in use**: run with a different port, for example `PORT=4000 npm run public` (PowerShell: `$env:PORT=4000; npm run public`).
-- **Debug ports on other numbers**: set `CDP_URL` (Cursor), `DEVIN_CDP_URL` (Devin) or `CODEX_CDP_URL` (Codex) when starting the relay.

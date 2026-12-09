@@ -68,8 +68,8 @@ export function launch(t, port, { nativePort = 1, credentials = true, root = hom
     cwd: process.env.CANDIDATE, env: { ...process.env,
       ...(enabledDrivers !== undefined && { RA_DRIVERS: enabledDrivers }),
       HOME: root, USERPROFILE: root, RA_MCP_TEST_ROOT: root, HOST: '127.0.0.1',
-      PORT: String(port), RA_MCP_PUBLIC_URL: origin, CDP_URL: 'http://127.0.0.1:1', CURSOR_CDP_URL: 'http://127.0.0.1:1',
-      CODEX_CDP_URL: 'http://127.0.0.1:1', DEVIN_CDP_URL: 'http://127.0.0.1:1', OPENCODE_URL: 'http://127.0.0.1:' + nativePort },
+      PORT: String(port), RA_MCP_PUBLIC_URL: origin,
+      OPENCODE_URL: 'http://127.0.0.1:' + nativePort },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');

@@ -1,5 +1,5 @@
 import { commitPwaNativeFence } from './pwa-operations.mjs';
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 import { withOperation } from './pwa-registry.mjs';
 import { diagnosticEvent, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
 import { ConversationRef } from '../session/binding.mjs';
@@ -38,7 +38,7 @@ class SendRequest {
 
 // The native caller waits for the durable fence after cancellable preparation.
 export function markSendSubmitted(proof) {
-  const signal = cdpRead.getStore();
+  const signal = readScope.getStore();
   signal?.throwIfAborted();
   const request = requestsBySignal.get(signal);
   if (!request) return;
@@ -101,7 +101,7 @@ export class SendLifecycle {
   dispatch(request) {
     if (request.selection !== this.#session.selectionKey() || request.binding && !request.binding.isCurrent(this.#session))
       throw new Error('会话已切换，操作未执行');
-    return cdpRead.run(request.signal, () => this.#session.handle(request.message));
+    return readScope.run(request.signal, () => this.#session.handle(request.message));
   }
 
   #cancel(matches, message) {
@@ -113,7 +113,7 @@ export class SendLifecycle {
         diagnosticEvent('cancel', { reason: 'pwa_send_cancelled_before_submit', to: 'CANCELLED' }, request.diagnostic);
         return this.#fail(this.#session, request.message, error);
       });
-      cdpRead.run(null, () => withTaskDiagnostic(request.diagnostic, fail));
+      readScope.run(null, () => withTaskDiagnostic(request.diagnostic, fail));
     }
   }
 }

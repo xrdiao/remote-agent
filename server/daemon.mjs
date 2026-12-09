@@ -192,13 +192,9 @@ server.listen(PORT, HOST, async () => {
   if (dispatchReady) await dispatchReady;
   const watchers = AGENT_LIFECYCLES.flatMap(({ watch }) => watch ? [watch] : []);
   startWatcher({
-    listWindows: () => watchers.flatMap(watch => watch.listWindows()),
-    openCdp: async address => {
-      const watch = watchers.find(entry => entry.matches(address));
-      if (!watch) throw Error('native_watch_target_unavailable');
-      return { watch, close() {} };
-    },
-    readStates: target => target.watch.readStates(),
+    listWindows: () => watchers.flatMap(watch => watch.listWindows().map(window => ({
+      ...window, readStates: () => watch.readStates(),
+    }))),
   });
   try {
     const wins = await listWindows();

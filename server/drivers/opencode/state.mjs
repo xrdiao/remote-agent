@@ -3,7 +3,7 @@ import path from 'node:path';
 import { localFilePath, pathKey } from '../../../lib/platform.mjs';
 import { OpenCodeClient, readEvents } from './client.mjs';
 import { replyOpenCodeRequest } from './native-operations.mjs';
-import { cdpRead } from '../../cdp.mjs';
+import { readScope } from '../../read-scope.mjs';
 import { withOperation } from '../../core/pwa.mjs';
 import { invalidateSelection, readState, saveState } from '../../../lib/auth.mjs';
 import { rememberSessionMessage } from '../../../lib/session-library.mjs';
@@ -43,7 +43,7 @@ export class OpenCodeState {
   async connect() {
     if (this.connected) return;
     if (this.connecting) return this.connecting;
-    this.connecting = cdpRead.run(null, () => withOperation(null, () => this.initialize()))
+    this.connecting = readScope.run(null, () => withOperation(null, () => this.initialize()))
       .finally(() => { this.connecting = null; });
     return this.connecting;
   }
@@ -336,7 +336,7 @@ export class OpenCodeState {
       if ((message.parts.get(part.id)?.revision || 0) <= revision) this.outputPart(message, { ...part, revision }, undefined, false);
   }
 
-  async loadMessages(id, before, signal = cdpRead.getStore()) {
+  async loadMessages(id, before, signal = readScope.getStore()) {
     const revision = this.revision;
     const directory = (this.sessions.get(id) || this.childSessions.get(id)).directory;
     const page = await this.client.messages(id, directory, before, signal);
@@ -355,7 +355,7 @@ export class OpenCodeState {
     return page;
   }
 
-  async loadTasks(id, signal = cdpRead.getStore()) {
+  async loadTasks(id, signal = readScope.getStore()) {
     const revision = this.revision, directory = (this.sessions.get(id) || this.childSessions.get(id)).directory;
     let items;
     try { items = await this.client.request(`/session/${id}/todo`, { directory, signal }); }

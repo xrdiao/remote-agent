@@ -83,8 +83,7 @@ v402 在“…”→通用→应用设置与帮助中恢复临时“页面布局
 
 1. 安装／配置入口发现依赖，按用户同意安装或下载，不悄悄修改系统驱动或全部配置。
 2. Windows／Ubuntu／手动脚本按可执行路径或 PATH 发现目标；`.cmd`、`.exe`、平台进程和路径差异保留。
-3. 启动 Agent 明确报告复用、启动、未安装、已有进程但端口不可用、超时或失败；可用调试端口不能冒充项目／会话完整就绪。
-   Windows 启动器与中继的端口优先级一致：对应 `CDP_URL`／`DEVIN_CDP_URL`／`CODEX_CDP_URL`，再对应 `CDP_PORT`／`DEVIN_CDP_PORT`／`CODEX_CDP_PORT`，最后默认 9222／9223／9224；Ubuntu 启动入口保持原有配置规则。
+3. 原生驱动按实际协议报告安装、连接和可用状态，进程就绪后再读取项目与会话。
 4. 只启动所选软件，保留其他 Agent、原窗口和真实任务；普通脚本维护不擅自改变用户启动偏好。
 5. 中继、后台服务、隧道进程和地址发布有清楚生命周期；健康隧道按既有语义复用，网络恢复后更新可用地址，不因重复入口创建无关多份服务。
 6. 重启中继不等于退出电脑 Agent；不能为恢复一个入口关闭用户已有健康隧道或原生任务。
@@ -96,7 +95,7 @@ v402 在“…”→通用→应用设置与帮助中恢复临时“页面布局
 - [sw.js](../../app/sw.js)、[静态资源](../../server/http/static.mjs)、[pages.mjs](../../server/publish/pages.mjs)：缓存、资源提供和网页发布。
 - [MainActivity.java](../../android/app/src/main/java/com/agentremote/MainActivity.java)、[Android 构建配置](../../android/app/build.gradle)、[ContentView.swift](../../ios/AgentRemote/ContentView.swift)、[iOS 工程](../../ios/AgentRemote.xcodeproj/project.pbxproj)、[共享 setup](../../android/app/src/main/assets/setup.html)：原生壳与交付。
 - [setup.mjs](../../cli/setup.mjs)、[fixed-entry.mjs](../../cli/fixed-entry.mjs)、[launch.mjs](../../server/launch.mjs)、[tunnel.mjs](../../server/publish/tunnel.mjs)、[index.mjs](../../server/index.mjs)：安装、启动及隧道。
-- [Windows 启动](../../window_start/start-agents.ps1)、[Ubuntu 启动](../../ubuntu_start/start-agents.sh)、[Cursor 脚本](../../scripts/start-cursor.sh)、[Devin 脚本](../../scripts/start-devin.sh)、[Codex 脚本](../../scripts/start-codex.sh)、[服务脚本](../../scripts/service.sh)、[iOS 发布](../../scripts/ios-testflight.sh)：平台入口。
+- [Windows 配对](../../window_start/pair.cmd)、[Ubuntu 配对](../../ubuntu_start/pair.sh)、[OpenCode API](../../scripts/start-opencode.sh)、[服务脚本](../../scripts/service.sh)、[iOS 发布](../../scripts/ios-testflight.sh)：平台入口。
 
 ## 回归场景
 

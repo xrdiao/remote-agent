@@ -1,50 +1,11 @@
-import { timing } from './task-timing.mjs';
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { timing } from '../server/task-timing.mjs';
+import { readScope } from '../server/read-scope.mjs';
 
-// A window switch cancels only reads running in the previous binding's scope.
-export const cdpRead = new AsyncLocalStorage();
-export function awaitCdpRead(pending) {
-  const signal = cdpRead.getStore();
-  if (!signal) return pending;
-  return new Promise((resolve, reject) => {
-    const cancel = () => reject(signal.reason);
-    // The caller has already started this read. Observe its settlement even
-    // when the navigation has been cancelled before reaching this wait.
-    Promise.resolve(pending).then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
-    if (signal.aborted) cancel();
-    else signal.addEventListener('abort', cancel, { once: true });
-  });
+export function browserDebugFlags(port) {
+  return Object.entries({ address: '127.0.0.1', port }).map(([key, value]) => `--remote-debugging-${key}=${value}`);
 }
 
-export async function pollUntil(check, { timeout, delays = timing('read_poll'), signal = cdpRead.getStore() }) {
-  signal?.throwIfAborted();
-  if (timeout <= 0) return null;
-  const deadline = performance.now() + timeout;
-  const limit = new AbortController(), expired = new Error('Readiness deadline reached');
-  const poll = signal ? AbortSignal.any([limit.signal, signal]) : limit.signal;
-  const timer = setTimeout(() => limit.abort(expired), timeout);
-  try {
-    return await cdpRead.run(poll, async () => {
-      for (let attempt = 0; performance.now() < deadline; attempt++) {
-        poll.throwIfAborted();
-        const value = await awaitCdpRead(check(attempt));
-        poll.throwIfAborted();
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) break;
-        if (value) return value;
-        await sleep(Math.min(remaining, delays[Math.min(attempt, delays.length - 1)]), undefined, { signal: poll });
-      }
-      return null;
-    });
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (error === expired || error?.cause === expired) return null;
-    throw error;
-  } finally { clearTimeout(timer); }
-}
-
-export class Cdp {
+export class BrowserDevTools {
   constructor(wsUrl) {
     this.wsUrl = wsUrl;
     this.nextId = 0;
@@ -58,7 +19,7 @@ export class Cdp {
   // would wait forever and stall the session's whole command queue.
   connect(timeoutMs = timing('cdp_connect')) {
     return new Promise((resolve, reject) => {
-      const signal = cdpRead.getStore();
+      const signal = readScope.getStore();
       signal?.throwIfAborted();
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
@@ -90,7 +51,7 @@ export class Cdp {
           this.pending.delete(msg.id);
           msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
         } else if (msg.method) {
-          cdpRead.run(null, () => this.handlers.get(msg.method)?.(msg.params));
+          readScope.run(null, () => this.handlers.get(msg.method)?.(msg.params));
         }
       };
     });
@@ -98,7 +59,7 @@ export class Cdp {
 
   send(method, params = {}, timeoutMs = timing('cdp_rpc')) {
     return new Promise((resolve, reject) => {
-      const signal = cdpRead.getStore();
+      const signal = readScope.getStore();
       signal?.throwIfAborted();
       if (this.ws?.readyState !== WebSocket.OPEN) return reject(this.closeReason || new Error('CDP 连接未打开'));
       const id = ++this.nextId;
@@ -133,17 +94,3 @@ export class Cdp {
   }
 
 }
-
-export const MOD = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
-export const NAMED_KEYS = {
-  Enter: { code: 'Enter', vk: 13, text: '\r' },
-  Escape: { code: 'Escape', vk: 27 },
-  Backspace: { code: 'Backspace', vk: 8 },
-  Tab: { code: 'Tab', vk: 9 },
-  Delete: { code: 'Delete', vk: 46 },
-  ArrowUp: { code: 'ArrowUp', vk: 38 },
-  ArrowDown: { code: 'ArrowDown', vk: 40 },
-  ArrowLeft: { code: 'ArrowLeft', vk: 37 },
-  ArrowRight: { code: 'ArrowRight', vk: 39 },
-  '`': { code: 'Backquote', vk: 192, text: '`' },
-};

@@ -1,6 +1,6 @@
 {
   "id": "cursor",
-  "name": "Cursor",
+  "name": "Grok Build",
   "role": "executor",
   "ui": {
     "routes": {
@@ -10,7 +10,7 @@
     "composer": {
       "queueOnBusy": true
     },
-    "editorBin": "cursor",
+    "editorBin": "grok-build",
     "project": {
       "grouped": true
     },
@@ -61,28 +61,14 @@
       "steerOnSend": true
     },
     "icons": {
-      "dark": "logo-cursor-dark.svg",
-      "light": "logo-cursor-light.svg"
+      "dark": "logo-grok-build-dark.svg",
+      "light": "logo-grok-build-light.svg"
     },
     "assets": [
-      "logo-cursor-dark.svg",
-      "logo-cursor-light.svg"
+      "logo-grok-build-dark.svg",
+      "logo-grok-build-light.svg"
     ],
-    "translations": {
-      "en": {
-        "Cursor 当前只有一个原生会话，清空不能代替删除或归档": "Cursor has only one native conversation here. Clearing it is not deletion or archiving.",
-        "没有找到 Agent 列表。请在电脑上打开 Cursor 的 Agents 窗口。": "No agent list found. Open Cursor's Agents window on the computer.",
-        "直接看电脑上的 Cursor": "Look at Cursor on the computer",
-        "Cursor 设置": "Cursor settings",
-        "切换 Cursor 窗口": "Switch Cursor window",
-        "「Agents」是 Cursor 专门跑 Agent 的窗口；其他是普通编辑器窗口（IDE 模式），SSH 远程窗口也在这里。": "\"Agents\" is Cursor's dedicated Agent window; the others are regular editor windows (IDE mode), including SSH remotes.",
-        "这个 Cursor 版本没有 MAX Mode 开关": "This Cursor version has no MAX Mode toggle",
-        "没有找到 Cursor 窗口，确认 Cursor 是以 --remote-debugging-port=9222 启动的": "No Cursor window found; make sure Cursor was started with --remote-debugging-port=9222",
-        "连不上 Cursor：Cursor 没有用 start-cursor.sh 启动（调试端口未开启）": "Cannot reach Cursor: it was not started with start-cursor.sh (debug port is off)"
-      },
-      "patterns": []
-    },
-    "quotaLabel": "Cursor"
+    "quotaLabel": "Grok Build"
   },
   "task": {
     "order": 2,
@@ -142,7 +128,7 @@
         "Auto",
         "auto-smart"
       ],
-      "adaptiveDescription": "Cursor 原生 Auto；内部型号未知，按当前软件计费口径比较。"
+      "adaptiveDescription": "Grok Build 原生 Auto，型号由软件选择。"
     },
     "routes": {
       "acp": {
@@ -152,15 +138,7 @@
         "controller": true,
         "worker": true
       }
-    },
-    "referenceSources": [
-      {
-        "id": "cursor-billing",
-        "url": "https://prod.cursor.com/help/models-and-usage/usage-limits",
-        "kind": "official-software-document",
-        "order": 1
-      }
-    ]
+    }
   },
   "registryOrder": 0,
   "platform": {
@@ -169,26 +147,21 @@
     "workspaceOrder": 1,
     "titleStyle": "branded-editor",
     "binaryEnv": "CURSOR_BIN",
-    "linuxName": "cursor",
+    "linuxName": "grok-build",
     "linuxBinaries": [
-      "/usr/share/cursor/bin/cursor"
+      "/usr/bin/grok-build"
     ],
-    "windowsExe": "Cursor",
+    "windowsExe": "grok-build",
     "notificationWindow": "native",
-    "pathName": "cursor",
+    "pathName": "grok-build",
     "installDirs": {
       "linux": [
-        "/usr/share/cursor",
-        "/opt/Cursor",
-        "/usr/lib/cursor"
+        "/usr/share/grok-build"
       ],
       "win32": [
-        "<LOCALAPPDATA>/Programs/cursor",
-        "C:\\Program Files\\Cursor"
+        "<LOCALAPPDATA>/Programs/Grok Build"
       ],
-      "darwin": [
-        "/Applications/Cursor.app/Contents/Resources/app"
-      ]
+      "darwin": []
     }
   },
   "diagnostics": {

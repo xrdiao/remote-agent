@@ -8,7 +8,7 @@ const session = ['XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 
 const common = ['PATH', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', ...session,
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'];
 const allowed = {
-  kernel: new Set([...common, 'HOST', 'PORT', 'CDP_URL', 'CURSOR_CDP_URL', 'CODEX_CDP_URL', 'DEVIN_CDP_URL',
+  kernel: new Set([...common, 'HOST', 'PORT',
     'OPENCODE_URL', 'CR_PUBLISH_REPO', 'CR_PAGES_BRANCH', 'CR_ALLOWED_ORIGINS', 'CR_TUNNEL_ADDRESS_ONLY',
     'RA_MCP_PUBLIC_URL', 'RA_MCP_TASKS_DIR', 'RA_HUB_ADAPTER_URL',
     'CODE_BIN', 'CODEX_BIN', 'CURSOR_BIN', 'DEVIN_BIN', 'CODEX_HOME', 'CODEX_APP_SERVER_PROXY', 'VSCODE_EXTENSIONS',

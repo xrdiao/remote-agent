@@ -1,5 +1,5 @@
 import { timing } from '../task-timing.mjs';
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 import { withOperation } from './pwa-registry.mjs';
 
 // Only the live caller enrolls an uncertain write. Neither startup nor the
@@ -14,7 +14,7 @@ export function checkLateReceipt(check) {
     setTimeout(async () => {
       const remaining = Math.floor(deadline - performance.now());
       if (remaining <= 0) return;
-      const finished = await cdpRead.run(AbortSignal.timeout(Math.min(timing('late_receipt_read'), remaining)), () =>
+      const finished = await readScope.run(AbortSignal.timeout(Math.min(timing('late_receipt_read'), remaining)), () =>
         withOperation(null, async () => check())).catch(() => false);
       if (!finished) schedule();
     }, delay).unref();

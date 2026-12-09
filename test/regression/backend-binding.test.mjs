@@ -45,7 +45,7 @@ test('all backend bindings select native routes and dispatch without a window or
     const binding = ConversationRef.capture(session);
     assert.equal(isBackendBinding(binding), true, app);
     assert.equal(resolveRoute(session, 'agents').native, true, app);
-    assert.equal(session.cdp, null);
+    assert.equal('cdp' in session, false);
     session.withFocus = () => assert.fail(app + ' requested focus');
     session.dispatch = (message) => dispatchAgentControl(session, message, { run: () => message.sel });
     for (const t of ['usage', 'changeAction'])
@@ -144,17 +144,20 @@ test('selecting a remote Codex Fusion project is rejected before a workbench is 
 });
 
 test('Remote SSH editor history is ignored without hiding local projects', async () => {
-  const { workspaces, editorRoots, windowRoots } = await import('../../lib/files.mjs');
+  const { workspaces, windowRoots } = await import('../../lib/files.mjs');
   const { pathToFileURL } = await import('node:url');
   const root = path.join(scope, 'local-stage4');
   const storage = path.join(appUserDir('code'), 'workspaceStorage');
   mkdirSync(root, { recursive: true });
   mkdirSync(path.join(storage, 'stage4-local'), { recursive: true });
   writeFileSync(path.join(storage, 'stage4-local', 'workspace.json'), JSON.stringify({ folder: pathToFileURL(root).href }));
+  mkdirSync(path.join(storage, 'stage4-remote'), { recursive: true });
+  writeFileSync(path.join(storage, 'stage4-remote', 'workspace.json'), JSON.stringify({
+    folder: 'vscode-remote://ssh-remote+fixture/remote/project',
+  }));
   assert(workspaces().some(row => row.root === root));
   assert(workspaces().every(row => !row.host && row.root !== '/remote/project'));
   assert.deepEqual(windowRoots('local-stage4 [SSH: fixture-ssh] - Visual Studio Code', 'code', root), []);
-  assert.deepEqual(await editorRoots({ evaluate: async () => ({ folders: [{ scheme: 'vscode-remote', authority: 'ssh-remote+fixture', path: root }] }) }, 'code'), []);
 });
 
 test('PWA Codex selects the backend queue without consulting a desktop renderer', async () => {

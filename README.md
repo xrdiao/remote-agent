@@ -6,12 +6,12 @@
 
 Remote Agent（RA）在自己的电脑上运行中继（relay），通过 App Server、SDK、ACP 或本地 API 连接原生 Agent。部分桌面会话可用独立的窗口传输。手机可查看流式回复、继续会话、回答提问、处理审批、编辑文件、操作独立终端和传输文件。Fusion 提供持续主工作台，由主 Agent 管理工作项并调用原生子 Agent。
 
-手机端支持浏览器、渐进式网页应用（PWA）和 Android / iOS 原生壳。电脑需保持开机，所用 Agent 需完成原生登录。调试端口只用于支持桌面传输或侧边栏同步的应用。Agent 的账号、订阅和使用费用仍由你自行承担。
+手机端支持浏览器、渐进式网页应用（PWA）和 Android / iOS 原生壳。电脑需保持开机，所用 Agent 需完成原生登录。Agent 的账号、订阅和使用费用仍由你自行承担。
 
 [安装与配对](#安装与配对) · [功能](#功能) · [Fusion](#fusion) · [MCP](#mcp) · [使用指南](docs/usage.md) · [安全说明](docs/security.md) · [English](README.en.md)
 
 <p align="center">
-  <img src="docs/screenshots/redacted/projects.png" alt="会话概览：电脑工具入口、Cursor 会话卡片及空闲和不常用分组，私有名称已遮挡" width="280">
+  <img src="docs/screenshots/redacted/projects.png" alt="会话概览：电脑工具入口、会话卡片及空闲和不常用分组，私有名称已遮挡" width="280">
   <img src="docs/screenshots/redacted/terminal.png" alt="RA 独立终端：真实初始提示符、终端列表、密码输入和命令输入区，身份及目录已遮挡" width="280">
 </p>
 
@@ -43,46 +43,11 @@ install -D -m 755 crates/ra-core/target/release/ra-core bin/ra-core
 
 Rust `ra-core` 持久化任务、原请求回执、席位调度和事件。Node 宿主提供 HTTP、WebSocket、OAuth、MCP v3、同源 PWA 和原生 Driver Host。Linux 使用私有 Unix socket，Windows 使用继承 stdio。`RA_DRIVERS` 可指定逗号分隔的已安装驱动，空字符串提供无执行驱动的宿主。见[驱动接入](docs/refactor/adding-an-app.md)与[文档索引](docs/README.md)。
 
-### Ubuntu 快捷启动
+### 原生 Agent 与快捷配对
 
-在仓库目录运行：
+安装并登录要使用的原生 Agent，按需将 `grok`、`devin`、`codex` CLI 加入中继的 PATH。OpenCode 本机 API 服务可用 `./scripts/start-opencode.sh` 启动。
 
-```bash
-./ubuntu_start/start-agents.sh
-./ubuntu_start/pair.sh
-```
-
-第一条命令并行启动已安装的 Cursor、Devin、VS Code，跳过未安装的应用，并复用已经就绪的调试端口。也可以只启动指定应用：
-
-```bash
-./ubuntu_start/start-agents.sh cursor codex
-```
-
-需要桌面窗口传输时，已运行的应用需启用调试端口。Codex 对话可直接走 App Server，VS Code 侧边栏仅用于桌面同步。
-
-第二条命令进入统一配对启动器：选择「固定入口」或「临时隧道入口」，检查或配置个人入口，后台启动或复用中继与隧道，再生成配对信息。固定入口使用自己账号下的 GitHub Pages 页面，创建新入口前会询问；隧道地址变化后，固定页面通过加密地址记录寻找电脑。关闭快捷配对终端不关闭已启动的后台中继和隧道。
-
-### Windows 快捷启动
-
-在安装依赖后，双击 `window_start/start-agents.exe` 或运行 `window_start/start-agents.cmd`；再双击 `window_start/pair.exe` 或运行 `window_start/pair.cmd`。这些入口使用仓库内的 PowerShell / Node.js 启动流程，同样支持固定入口和临时隧道。
-
-只启动部分应用时，可在 PowerShell 中运行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\window_start\start-agents.ps1 -Apps cursor,codex
-```
-
-### macOS 与手动启动
-
-只有使用桌面窗口功能时才需要以下调试端口。
-
-| Agent | 默认端口 | 启动方式 |
-|---|---|---|
-| Cursor | 9222 | Linux：`cursor --remote-debugging-port=9222`；macOS：`./scripts/start-cursor.sh`；Windows 使用上述启动器 |
-| Devin Desktop | 9223 | Linux：`./scripts/start-devin.sh`；其他平台为实际桌面可执行文件添加 `--remote-debugging-port=9223` |
-| Codex（VS Code 插件） | 9224 | Linux / macOS：`./scripts/start-codex.sh`；Windows：`code --remote-debugging-port=9224`；启动后打开 Codex 侧边栏 |
-
-已运行但没开启端口的应用，需要先保存工作并退出。**macOS 的 `start-cursor.sh` 会退出并重启 Cursor**。端口、可执行文件路径等配置见[安装教程](docs/getting-started.md)。
+Ubuntu 运行 `./ubuntu_start/pair.sh`。Windows 双击 `window_start/pair.exe` 或运行 `window_start/pair.cmd`。配对启动器可启动或复用中继与隧道，为固定入口或临时入口生成配对信息。
 
 macOS 也可直接使用统一配对启动器，让它在后台准备中继和隧道：
 
@@ -121,10 +86,10 @@ npm run pair -- --temporary
 | --- | --- | --- |
 | Codex | 本机 App Server | VS Code 可同步会话目录 |
 | Claude Code | Claude Agent SDK | 无需编辑器窗口 |
-| Cursor / Grok | Grok CLI ACP（`app=cursor`） | 兼容旧 Cursor CDP，新版 Grok Build 编辑器会话不受管 |
-| Devin | Devin Local CLI ACP | Devin Desktop CDP，按窗口与原生会话所有者附着 |
+| Grok Build | Grok CLI ACP（`app=cursor`） | CLI 会话 |
+| Devin | Devin Local CLI ACP | 可读取同账户桌面额度快照 |
 | OpenCode | 本机 HTTP API 与 SSE | 无需编辑器窗口 |
-| Antigravity | Antigravity CLI ACP（`app=agy`） | 独立 Desktop CDP，CLI 与桌面分库 |
+| Antigravity | Antigravity CLI ACP（`app=agy`） | 独立桌面入口，CLI 与桌面分库 |
 
 各传输的原生审批、问答、设置与会话管理以运行时发现的能力为准。接入边界和版本证据见[驱动契约](docs/refactor/external-contracts.md)。
 
@@ -179,7 +144,7 @@ npm run pair -- --temporary
 | Linux Wayland 绘图／仿真画面 | 桌面共享授权、PyGObject、GStreamer / PipeWire |
 | 通知 | 网页使用 Web Push；Android 壳使用通知事件流；iOS 壳使用 APNs 转发服务，具体可用性取决于权限、后台运行和服务配置 |
 
-语音安装器会询问并创建独立 Python 虚拟环境，下载模型与依赖。本机引擎在电脑处理音频；Qwen 首次加载与就绪可能需要等待。详见[语音说明](docs/voice-input.md)。原生壳需要单独构建或更新，发布网页不会升级已安装的壳；iOS 推送部署见 [push-service/README.md](push-service/README.md)。
+语音安装器会询问并创建独立 Python 虚拟环境，下载模型与依赖。本机引擎在电脑处理音频；Qwen 首次加载与就绪可能需要等待。详见[语音说明](docs/voice-input.md)。原生壳需要单独构建或更新，发布网页不会升级已安装的壳。
 
 ## OpenCode 本地 Agent
 
@@ -209,7 +174,7 @@ PNG、JPEG、GIF、WebP 保留图片输入，需要 OpenCode 所选模型和推�
 
 ## Fusion
 
-Fusion 是 RA 的持续主工作台。Codex、Claude、Devin、Grok CLI（RA 标识为 `cursor`）和 Antigravity CLI 可作为主 Agent 或子 Agent，OpenCode 可作为子 Agent。Fusion 全部使用后台传输，实际候选以执行电脑的原生能力和模型菜单为准。项目需由执行电脑直接访问。跨电脑派工使用已授权的 RA Peer 工作区。详见[当前交接](HANDOFF.md)。
+Fusion 是 RA 的持续主工作台。Codex、Claude、Devin、Grok Build（RA 标识为 `cursor`）和 Antigravity CLI 可作为主 Agent 或子 Agent，OpenCode 可作为子 Agent。Fusion 全部使用后台传输，实际候选以执行电脑的原生能力和模型菜单为准。项目需由执行电脑直接访问。跨电脑派工使用已授权的 RA Peer 工作区。详见[当前交接](HANDOFF.md)。
 
 ### 开始使用
 
@@ -237,7 +202,7 @@ Fusion 是 RA 的持续主工作台。Codex、Claude、Devin、Grok CLI（RA 标
           ▼
     本机中继（默认 3939）
           ├── 后台：App Server / SDK / ACP / 本地 API
-          └── 桌面：旧 Cursor CDP / Devin Desktop / Antigravity Desktop
+          └── 桌面：Antigravity Desktop
               VS Code Codex 侧边栏刷新为可选同步
 ```
 
@@ -251,7 +216,7 @@ npm run devices
 npm run devices -- remove <设备ID>
 ```
 
-RA 能操作当前电脑用户的真实文件与终端。只配对可信入口，保护 `~/.agent-remote/`、配对链接、手动配对码、令牌和调试端口；设备分组用于管理入口，各入口仍需认证。详见[安全说明](docs/security.md)。
+RA 能操作当前电脑用户的真实文件与终端。只配对可信入口，保护 `~/.agent-remote/`、配对链接、手动配对码和令牌；设备分组用于管理入口，各入口仍需认证。详见[安全说明](docs/security.md)。
 
 ## 文档与开发
 
@@ -270,7 +235,7 @@ RA 能操作当前电脑用户的真实文件与终端。只配对可信入口�
 
 详细文档与设计记录可能包含旧流程，当前入口和功能边界以本 README、源码及实际界面为准。
 
-源码目录：`server/` 中继、应用适配与 Fusion；`app/` 手机网页；`lib/` 认证、文件、通知等公共能力；`cli/` 设置与配对工具；`ubuntu_start/`、`window_start/` 平台快捷入口；`android/`、`ios/` 原生壳；`push-service/` iOS 推送转发服务。
+源码目录：`server/` 中继、应用适配与 Fusion；`app/` 手机网页；`lib/` 认证、文件、通知等公共能力；`cli/` 设置与配对工具；`ubuntu_start/`、`window_start/` 平台快捷入口；`android/`、`ios/` 原生壳。
 
 日常静态检查和配对浏览器验收使用各自入口。
 

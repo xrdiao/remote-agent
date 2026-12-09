@@ -1,4 +1,4 @@
-import { awaitCdpRead, cdpRead } from '../../cdp.mjs';
+import { awaitScopedRead, readScope } from '../../read-scope.mjs';
 import { getAgent } from '../../agents/registry.mjs';
 
 const NATIVE_LIMIT = 120;
@@ -25,8 +25,8 @@ export async function readNativeTranscript(row, summaryMetadata) {
   const overview = getAgent(row.app)?.overview;
   if (!overview?.readTranscript || row.host) return;
   try {
-    return await cdpRead.run(AbortSignal.timeout(20000), async () => {
-      const chat = await awaitCdpRead(overview.readTranscript(row, NATIVE_LIMIT));
+    return await readScope.run(AbortSignal.timeout(20000), async () => {
+      const chat = await awaitScopedRead(overview.readTranscript(row, NATIVE_LIMIT));
       return projectHistory(chat, row.threadId, summaryMetadata);
     });
   } catch (error) {

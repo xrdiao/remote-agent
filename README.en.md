@@ -4,12 +4,12 @@
 
 Remote Agent (RA) runs a relay on your computer and connects to native agents through App Server, SDK, ACP or a local API. Some desktop conversations have a separate window transport. From your phone, you can read streaming responses, continue conversations, handle questions and approvals, edit files, use an independent terminal and transfer files. Fusion provides a persistent workspace for a main agent and its subagents.
 
-Connect from a browser, a Progressive Web App (PWA), or the Android and iOS native shells. Keep the computer on and sign in to the agents you use. Debug ports are only needed for supported window integrations and sidebar sync. You remain responsible for agent accounts, subscriptions and usage charges.
+Connect from a browser, a Progressive Web App (PWA), or the Android and iOS native shells. Keep the computer on and sign in to the agents you use. You remain responsible for agent accounts, subscriptions and usage charges.
 
 [Installation and pairing](#installation-and-pairing) · [Features](#features) · [Fusion](#fusion) · [User guide](docs/usage.en.md) · [Security](docs/security.en.md) · [中文](README.md)
 
 <p align="center">
-  <img src="docs/screenshots/redacted/projects.png" alt="Session overview: computer tools, Cursor session cards, and idle and infrequent groups, with private names redacted" width="280">
+  <img src="docs/screenshots/redacted/projects.png" alt="Session overview: computer tools, session cards, and idle and infrequent groups, with private names redacted" width="280">
   <img src="docs/screenshots/redacted/terminal.png" alt="Independent RA terminal: real initial prompt, terminal list, password entry and command input, with identity and directory redacted" width="280">
 </p>
 
@@ -41,46 +41,11 @@ For a Git-free Linux release, run `scripts/deploy/build-rust-release.sh /absolut
 
 Rust `ra-core` owns task state, operation receipts, scheduling and durable events. The Node host provides HTTP, WebSocket, OAuth, MCP v3, the same-origin PWA and native Driver Host. Linux uses private Unix sockets and Windows uses inherited stdio. Set `RA_DRIVERS` to a comma-separated list to enable selected installed drivers, or to an empty string for a host with no execution drivers. See the [driver guide](docs/refactor/adding-an-app.md) and [documentation index](docs/README.md).
 
-### Ubuntu launchers
+### Native agents and pairing
 
-From the repository directory, run:
+Install and sign in to the native agents you intend to use. Add the `grok`, `devin` and `codex` CLIs to the relay's PATH as applicable. For OpenCode, `./scripts/start-opencode.sh` can start the local API server.
 
-```bash
-./ubuntu_start/start-agents.sh
-./ubuntu_start/pair.sh
-```
-
-The first command starts installed copies of Cursor, Devin and VS Code in parallel, skips missing applications and reuses debug ports that are already ready. You can also select applications explicitly:
-
-```bash
-./ubuntu_start/start-agents.sh cursor codex
-```
-
-Desktop window integrations need a debug port. Codex conversations run through App Server, and the VS Code sidebar is optional for desktop sync.
-
-The second command opens the unified pairing launcher. Choose a fixed entry page or a temporary tunnel entry; the launcher checks or configures your personal entry, starts or reuses the relay and tunnel in the background, then generates pairing information. A fixed entry uses a GitHub Pages site under your own account, and the launcher asks before creating one. The fixed page uses an encrypted address record to find the computer when the tunnel address changes. Closing the pairing launcher terminal leaves the background relay and tunnel running.
-
-### Windows launchers
-
-After installing dependencies, double-click `window_start/start-agents.exe` or run `window_start/start-agents.cmd`, then double-click `window_start/pair.exe` or run `window_start/pair.cmd`. These launchers use the repository's PowerShell / Node.js startup flow and support both fixed entry pages and temporary tunnels.
-
-To start only selected applications, run this in PowerShell:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\window_start\start-agents.ps1 -Apps cursor,codex
-```
-
-### macOS and manual startup
-
-Enable the debug port for each application you need:
-
-| Agent | Default port | Startup |
-|---|---|---|
-| Cursor | 9222 | Linux: `cursor --remote-debugging-port=9222`; macOS: `./scripts/start-cursor.sh`; Windows: use the launchers above |
-| Devin Desktop | 9223 | Linux: `./scripts/start-devin.sh`; other platforms: add `--remote-debugging-port=9223` to the actual desktop executable |
-| Codex (VS Code extension) | 9224 | Linux / macOS: `./scripts/start-codex.sh`; Windows: `code --remote-debugging-port=9224`; open the Codex sidebar after startup |
-
-If an application is running without its port enabled, save your work and quit it first. **On macOS, `start-cursor.sh` quits and restarts Cursor.** See the [installation guide](docs/getting-started.en.md) for port and executable-path configuration.
+On Ubuntu run `./ubuntu_start/pair.sh`. On Windows open `window_start/pair.exe` or run `window_start/pair.cmd`. The pairing launcher can start or reuse the relay and tunnel, then generate pairing information for a fixed or temporary entry.
 
 On macOS, you can also run the unified pairing launcher directly to prepare the relay and tunnel in the background:
 
@@ -160,11 +125,11 @@ The file image shows the selection UI; no transfer was performed. The voice imag
 | Linux Wayland plot/simulation viewing | Desktop-sharing authorization, PyGObject and GStreamer / PipeWire |
 | Notifications | Web Push for browsers, a notification event stream for the Android shell, and an APNs forwarding service for the iOS shell; availability depends on permissions, background execution and service configuration |
 
-The voice installer asks for confirmation, creates an isolated Python virtual environment, and downloads models and dependencies. Local engines process audio on the computer; Qwen's initial loading and readiness may take time. See the [voice guide](docs/voice-input.en.md). Native shells require separate builds or updates; publishing the web UI does not upgrade installed shells. For iOS push deployment, see [push-service/README.md](push-service/README.md).
+The voice installer asks for confirmation, creates an isolated Python virtual environment, and downloads models and dependencies. Local engines process audio on the computer; Qwen's initial loading and readiness may take time. See the [voice guide](docs/voice-input.en.md). Native shells require separate builds or updates; publishing the web UI does not upgrade installed shells.
 
 ## Fusion
 
-Codex, Claude, Devin, Grok CLI (RA ID `cursor`) and Antigravity CLI can serve as main agents or subagents. OpenCode can serve as a subagent. Fusion uses backend transports on the selected execution computer. Select a project that this computer can access directly. Use an explicitly authorized RA Peer workspace for cross-computer delegation. See the [development handoff](HANDOFF.md) for acceptance evidence.
+Codex, Claude, Devin, Grok Build (RA ID `cursor`) and Antigravity CLI can serve as main agents or subagents. OpenCode can serve as a subagent. Fusion uses backend transports on the selected execution computer. Select a project that this computer can access directly. Use an explicitly authorized RA Peer workspace for cross-computer delegation. See the [development handoff](HANDOFF.md) for acceptance evidence.
 
 ### Getting started
 
@@ -192,7 +157,7 @@ Phone browser / PWA / native shell
           v
     Local relay (default 3939)
           +-- Backends: App Server, SDK, ACP and local API
-          +-- Desktop: compatible Cursor, Devin Desktop and Antigravity Desktop
+          +-- Desktop: Antigravity Desktop
               Optional VS Code Codex sidebar sync
 ```
 
@@ -206,7 +171,7 @@ npm run devices
 npm run devices -- remove <device-id>
 ```
 
-RA can operate real files and terminals accessible to the computer's current user. Pair only trusted entries and protect `~/.agent-remote/`, pairing links, manual pairing codes, tokens and debug ports. Device groups organize entries; each entry still requires authentication. See the [security guide](docs/security.en.md).
+RA can operate real files and terminals accessible to the computer's current user. Pair only trusted entries and protect `~/.agent-remote/`, pairing links, manual pairing codes, and tokens. Device groups organize entries; each entry still requires authentication. See the [security guide](docs/security.en.md).
 
 ## Documentation and development
 
@@ -225,7 +190,7 @@ RA can operate real files and terminals accessible to the computer's current use
 
 Detailed guides and design records may contain older workflows. Use this README, the source and the actual UI for current entry points and feature boundaries.
 
-Source directories: `server/` for the relay, application adapters and Fusion; `app/` for the phone web UI; `lib/` for shared authentication, file and notification capabilities; `cli/` for setup and pairing tools; `ubuntu_start/` and `window_start/` for platform launchers; `android/` and `ios/` for native shells; `push-service/` for iOS push forwarding.
+Source directories: `server/` for the relay, application adapters and Fusion; `app/` for the phone web UI; `lib/` for shared authentication, file and notification capabilities; `cli/` for setup and pairing tools; `ubuntu_start/` and `window_start/` for platform launchers; `android/` and `ios/` for native shells.
 
 Static checks and paired-browser acceptance have separate commands.
 

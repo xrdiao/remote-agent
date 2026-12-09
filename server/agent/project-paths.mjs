@@ -5,7 +5,6 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { workspaces } from '../../lib/files.mjs';
 import { IS_WIN, findBin, localFilePath, pathKey, validLocalName, projectPathAllowed, projectDrives, projectParent, nativeLauncher, launchCommand } from '../../lib/platform.mjs';
-import { defaultEditorUrl, EDITORS } from '../config.mjs';
 
 export function safeHomePath(input) {
   const home = localFilePath(fs.realpathSync(os.homedir()));
@@ -63,15 +62,14 @@ export function createProjectFolder(parent, name) {
 }
 
 
-export async function openFolder(folder, app, newWindow = false, withDebugPort = false) {
+export async function openFolder(folder, app, newWindow = false) {
   const { real } = safeHomePath(folder);
-  const port = new URL(EDITORS.find(editor => editor.app === app)?.url || defaultEditorUrl()).port;
-  const bin = findBin(app, port);
+  const bin = findBin(app);
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.VSCODE_IPC_HOOK_CLI;
   const mode = newWindow ? '-n' : '-r';
-  const flags = withDebugPort ? ['--remote-debugging-port=' + port] : [];
+  const flags = [];
   if (agentDefinitions[app]?.ui?.terminalLaunchWithoutProxy) {
     for (const key of Object.keys(env)) {
       if (/^(?:(?:https?|all|socks|ftp|no)_proxy|NODE_USE_ENV_PROXY|GLOBAL_AGENT_HTTP_PROXY)$/i.test(key)) delete env[key];

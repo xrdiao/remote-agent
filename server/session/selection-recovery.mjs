@@ -1,7 +1,7 @@
 import { agentDefinitions } from '../agents/definitions.mjs';
 import { getUiAdapter } from '../agents/registry.mjs';
 import { invalidateSelection, recoveryScope, recoverySnapshot } from '../../lib/auth.mjs';
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 
 export function catalogProvesAbsence(app, threadId, catalog) {
   return catalog?.ready === true && Array.isArray(catalog.rows) && !catalog.rows.some(row => row.id === threadId)
@@ -31,9 +31,9 @@ export async function recoverEntrySelection(deviceId, app, request, assertCurren
       && item.id === request.id && recoveryScope(item) === recoveryScope({ ...request, app }));
   const selected = request.restore && source ? { ...request, ...source } : request;
   if (!verify || !recoveryScope(source) || !(getUiAdapter(app)?.adapter.sessionMissing || agentDefinitions[app]?.ui?.project?.recoveryCatalog)) return selected;
-  const parent = cdpRead.getStore(), timeout = AbortSignal.timeout(7000);
+  const parent = readScope.getStore(), timeout = AbortSignal.timeout(7000);
   const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
-  const missing = await cdpRead.run(signal, () => provesAbsence(source, signal)).catch(() => false);
+  const missing = await readScope.run(signal, () => provesAbsence(source, signal)).catch(() => false);
   parent?.throwIfAborted();
   assertCurrent();
   if (missing && !signal.aborted) {

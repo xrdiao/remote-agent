@@ -13,7 +13,7 @@ export function dispatchAgentControl(session, message, route = resolveRoute(sess
   const fusionFree = session.app === 'fusion' && flag(route?.fusionFree, session, message);
   if (fusionFree) {
     if (route.fusion) return route.fusion(session, message);
-  } else if (!session.cdp && !isBackendBinding(session))
+  } else if (!isBackendBinding(session))
     throw new Error(session.appMessage('尚未连接到 {app} 窗口'));
   if (!route) throw new Error(`未知指令: ${message.t}`);
   if (message.t !== 'pickMenu' || !['model', 'effort'].includes(message.kind) || !session.threadId)
@@ -28,7 +28,7 @@ export function dispatchAgentControl(session, message, route = resolveRoute(sess
 }
 
 async function recordManualRoutingSettings(session, binding) {
-  const { app, cdp, threadId } = binding;
+  const { app, threadId } = binding;
   const workspace = binding.nativeProject || binding.sessionProject?.root || binding.sessionCwd;
   if (!workspace) return;
   const read = AGENT_REGISTRY[app]?.adapter.promptRoutingSettings;

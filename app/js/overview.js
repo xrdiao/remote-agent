@@ -113,7 +113,7 @@ const ovCompName = id => ovList.find(e => e.id === id)?.name || '';
 const ovSessionIdentity = r => r.key;
 const ovCanManage = r => !!r && !r.fusion && !r.off && !!r.threadId;
 const ovTransportStatus = id => /:(?:acp|app-server|agent-sdk|server|http)$/.test(id || '') ? ovT('后台')
-  : /:(?:cdp|desktop)$/.test(id || '') ? ovT('桌面同步') : '';
+  : /:desktop$/.test(id || '') ? ovT('桌面同步') : '';
 const ovContext = r => [r.projName, ovAgName(r), ovTransportStatus(r.transport) || r.transportLabel].filter(Boolean).join(' · ');
 const ovOn = e => ovComputerStatus(e) === 'online';
 

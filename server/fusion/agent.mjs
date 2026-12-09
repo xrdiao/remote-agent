@@ -6,7 +6,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { editorRoots } from '../../lib/files.mjs';
 import { findBin, localFilePath } from '../../lib/platform.mjs';
 import { fusionProject, commitFusion, flushFusion, fusionEvent, fusionEffect, stateOfFusionRun, NATIVE_UNSETTLED, observeFusionDispatch } from './state.mjs';
 import { automaticSessionReason, rememberRoutingSettings, routingEffort, routingKey, routingSettingsIndex } from '../core/driver.mjs';

@@ -13,7 +13,7 @@ import { codexDirectoryRow, codexPages, listCodexDirectory, readCodexHistory } f
 import { assertTaskApprovalOwner } from '../../../core/driver.mjs';
 import { DATA_DIR } from '../../../../lib/auth.mjs';
 import { observeSessionTitle, rememberSessionMessage, syncLibrarySessions } from '../../../../lib/session-library.mjs';
-import { cdpRead, pollUntil } from '../../../cdp.mjs';
+import { readScope, pollUntil } from '../../../read-scope.mjs';
 import { withOperation } from '../../../core/pwa.mjs';
 import { diagnosticEvent } from '../../../agent/task-diagnostics.mjs';
 import { elicitationFields, elicitationForm } from '../../../../lib/shared-rules.mjs';
@@ -471,11 +471,11 @@ export class CodexState extends EventEmitter {
       const changed = text !== this.drafts.get(id);
       this.drafts.set(id, text);
       this.draftTimes.set(id, at);
-      if (changed) cdpRead.run(null, () => withOperation(null, () => this.emit('draftChanged', id)));
+      if (changed) readScope.run(null, () => withOperation(null, () => this.emit('draftChanged', id)));
     }
     return this.drafts.get(id) || '';
   }
-  changed(id, error) { cdpRead.run(null, () => withOperation(null, () => this.emit('changed', id, error))); }
+  changed(id, error) { readScope.run(null, () => withOperation(null, () => this.emit('changed', id, error))); }
   subscribe(id, fn) {
     const listener = (thread, error) => { if (!thread || !id || thread === id) fn(error); };
     this.on('changed', listener);
@@ -566,7 +566,7 @@ export class CodexState extends EventEmitter {
       this.records.set(thread.id, this.directoryRecord(record));
     this.save();
     if (previous?.title !== annotation.title)
-      cdpRead.run(null, () => withOperation(null, () => this.emit('catalogChanged', thread.id)));
+      readScope.run(null, () => withOperation(null, () => this.emit('catalogChanged', thread.id)));
   }
 
   async create(cwd, { title = '新会话', model, effort, phone, beforeCreate, onCreated, onLateCreated } = {}) {
@@ -957,7 +957,7 @@ export class CodexState extends EventEmitter {
         if (p.turn.status !== 'failed') delete thread.error;
         thread.updatedAt = Math.floor(Date.now() / 1000);
         this.remember(thread);
-        cdpRead.run(null, () => withOperation(null, () => this.emit('catalogChanged', id)));
+        readScope.run(null, () => withOperation(null, () => this.emit('catalogChanged', id)));
       }
     } else if (method === 'item/started' || method === 'item/completed') {
       const turn = thread.turns.find(turn => turn.id === p.turnId);

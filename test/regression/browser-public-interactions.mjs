@@ -1,3 +1,4 @@
+import { browserDebugFlags } from '../../scripts/browser-protocol.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -84,7 +85,7 @@ try {
   const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port), RA_MCP_PUBLIC_URL: origin,
     RA_SETTINGS_BROWSER_FIXTURE: '1', CODEX_BIN: path.join(home, 'absent-codex'),
     RA_CURSOR_BIN: path.join(home, 'absent-grok'), RA_CLAUDE_BIN: path.join(home, 'absent-claude'),
-    RA_AGY_BIN: path.join(home, 'absent-agy'), RA_MCP_TEST_ROOT: home, RA_DEVIN_BIN: fakeDevin, OPENCODE_URL: dead, CDP_URL: dead, CODEX_CDP_URL: dead, DEVIN_CDP_URL: dead };
+    RA_AGY_BIN: path.join(home, 'absent-agy'), RA_MCP_TEST_ROOT: home, RA_DEVIN_BIN: fakeDevin, OPENCODE_URL: dead };
   launch('relay', node, ['--import', './test/regression/fixtures/settings-menu.mjs', 'server/daemon.mjs'], { env });
   await waitFor(async () => (await fetch(origin + '/url.json')).ok && /本地入口/.test(logs.relay));
   const mcp = async (side, action, params) => {
@@ -134,7 +135,7 @@ try {
   const profile = path.join(home, 'browser');
   launch('chrome','/opt/google/chrome/chrome',['--headless','--disable-gpu','--no-sandbox','--disable-background-networking',
     '--disable-component-update','--disable-sync','--no-first-run','--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
-    '--remote-debugging-port=0','--user-data-dir='+profile,'--window-size=1240,900',pairLink]);
+    ...browserDebugFlags(0),'--user-data-dir='+profile,'--window-size=1240,900',pairLink]);
   const debugPort = await waitFor(async () => Number((await fs.readFile(path.join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]));
   const target = await waitFor(async () => (await (await fetch('http://127.0.0.1:'+debugPort+'/json/list')).json()).find(t => t.type==='page' && t.url.startsWith(origin)));
   const { Browser } = await load('scripts/browser-tests/browser.mjs');

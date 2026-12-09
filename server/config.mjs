@@ -1,4 +1,3 @@
-import { agentDefinitions, enabledDriverIds } from './agents/definitions.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DATA_DIR, readConfig, resolveAppEntry } from '../lib/auth.mjs';
@@ -9,13 +8,6 @@ export const TUNNEL = process.argv.includes('--tunnel');
 export const HOST = process.env.HOST || (TUNNEL ? '127.0.0.1' : '0.0.0.0');
 export const loadConfig = readConfig;
 export const CONFIG = loadConfig();
-export const activeDrivers = new Set(enabledDriverIds(process.env.RA_DRIVERS ?? CONFIG.enabled_drivers));
-export const EDITORS = Object.values(agentDefinitions).filter(entry => activeDrivers.has(entry.id) && entry.ui?.cdp).map(({ id, name, ui: { cdp } }) => ({
-  app: id, name,
-  url: (process.env[cdp.url] || `http://127.0.0.1:${process.platform === 'win32' && process.env[cdp.port] || cdp.defaultPort}`).replace(/\/$/, ''),
-}));
-export const editorUrl = app => EDITORS.find(editor => editor.app === app)?.url;
-export const defaultEditorUrl = () => EDITORS[0]?.url || process.env.CDP_URL || 'http://127.0.0.1:9222';
 export const APP_DIR = path.join(__dirname, '..', 'app');
 
 export const PUBLISH_REPO = process.argv.find(a => a.startsWith('--publish='))?.slice('--publish='.length) || process.env.CR_PUBLISH_REPO || CONFIG.publishRepo || '';

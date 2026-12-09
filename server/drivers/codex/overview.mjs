@@ -4,7 +4,7 @@ import { samePath, localFilePath } from '../../../lib/platform.mjs';
 import { readLibrary, publishSessionChange } from '../../../lib/session-library.mjs';
 import { codexBackend, CODEX_BACKEND } from './app-server/index.mjs';
 import { adapter as codexAdapter } from './ui/index.mjs';
-import { cdpRead } from '../../cdp.mjs';
+import { readScope } from '../../read-scope.mjs';
 import { agentDefinitions } from '../../agents/definitions.mjs';
 import { assertNativeProject } from '../shared/native-task-context.mjs';
 const backendTransport = { transport: agentDefinitions.codex.task.transports.backend, transportLabel: 'App Server' };
@@ -92,7 +92,7 @@ async function manage(_deviceId, { threadId, windowId, workspace }, action, name
 async function readTranscript(row, limit) {
   const id = row.threadId;
   await codexBackend.client.connect();
-  const thread = codexBackend.hasWriter(id) ? codexBackend.threads.get(id) : await codexBackend.readNativeThread(id, cdpRead.getStore());
+  const thread = codexBackend.hasWriter(id) ? codexBackend.threads.get(id) : await codexBackend.readNativeThread(id, readScope.getStore());
   assertNativeProject(thread && { threadId: thread.id, cwd: localFilePath(thread.cwd) }, row.workspace, id);
   return codexBackend.chat(id, limit, thread, new Set());
 }

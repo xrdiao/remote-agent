@@ -74,7 +74,7 @@ RA 终端就绪独立于原生 Agent：电脑连接认证后可读取列表和�
 
 - [net.js](../../app/js/net.js)、[gate.js](../../app/js/gate.js)、[auth.js](../../app/js/auth.js)、[scanner.js](../../app/js/scanner.js)、[approval.js](../../app/js/approval.js)：发现、连接、加载、密钥、扫码与审批。
 - [sheet-devices.js](../../app/js/sheet-devices.js)、[notify.js](../../app/js/notify.js)：电脑／入口管理与邀请。
-- [ws.mjs](../../server/ws.mjs)、[session.mjs](../../server/session.mjs)、[windows.mjs](../../server/windows.mjs)、[launch.mjs](../../server/launch.mjs)、[cdp.mjs](../../server/cdp.mjs)：调度、绑定、发现和启动。
+- [ws.mjs](../../server/ws.mjs)、[session.mjs](../../server/session.mjs)、[windows.mjs](../../server/windows.mjs)、[launch.mjs](../../server/launch.mjs)、[read-scope.mjs](../../server/read-scope.mjs)：调度、绑定、发现和启动。
 - [auth.mjs](../../lib/auth.mjs)、[device-proof.mjs](../../lib/device-proof.mjs)、[pairing-window.mjs](../../lib/pairing-window.mjs)、[entries.mjs](../../server/http/entries.mjs)、[api.mjs](../../server/http/api.mjs)：授权、签名及入口生命周期。
 - [devices.mjs](../../cli/devices.mjs)、[desktop-pair.mjs](../../cli/desktop-pair.mjs)、[twofa.mjs](../../cli/twofa.mjs)：终端入口与配置。
 

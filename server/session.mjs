@@ -1,12 +1,12 @@
 import { captureSettingsFrame } from './ws/settings-command.mjs';
 import { parseAgentRef } from '../lib/shared-rules.mjs';
-import { cdpRead } from './cdp.mjs';
+import { readScope } from './read-scope.mjs';
 import { AgentContext } from './agent/context.mjs';
 import { savedFusion, allFusionRuns } from './fusion/state.mjs';
 import { FUSION_OWNER } from './fusion/owner.mjs';
 import { fusionViewers, safeFusionControllerView } from './fusion/presenter.mjs';
 import { fusionRunner } from './fusion/runner.mjs';
-import { resolveRoute, SKIP, flag } from './routes.mjs';
+import { resolveRoute, SKIP } from './routes.mjs';
 import { dispatchAgentControl } from './agent/control.mjs';
 import { chatForWire } from './chat-images.mjs';
 import { AGENT_REGISTRY } from './apps/index.mjs';
@@ -47,7 +47,6 @@ export class Session extends AgentContext {
     this.fusionBinding = fusionBinding;
     if (!fusionBinding) fusionViewers.add(this);
     this.fusionRun = fusionBinding ? null : allFusionRuns().find(run => run.id === savedFusion(deviceId).current);
-    this.viewport = { w: 1000, h: 800 };
     this.mode = 'chat';
     this.connectionMessages = new Map();
   }
@@ -65,7 +64,7 @@ export class Session extends AgentContext {
   emit(obj, sent, committedNavigation = false) {
     if (captureSettingsFrame(this, obj)) return;
     if (captureOperation(this, obj)) return;
-    if (!this.connectionView.matchesDelivery() || cdpRead.getStore()?.aborted) return;
+    if (!this.connectionView.matchesDelivery() || readScope.getStore()?.aborted) return;
     const deliver = this.connectionView.acceptsDelivery();
     if (!deliver && !committedNavigation) {
       this.stageNavigationEvent(obj, sent);
@@ -82,7 +81,7 @@ export class Session extends AgentContext {
     }
     if (this.stageNavigationEvent(obj, sent)) return;
     if (['attached', 'thread', 'chat', 'projectReady', 'attachFailed', 'status'].includes(obj?.t)) {
-      const navigationId = cdpRead.getStore()?.navigationId ?? this.navigationId;
+      const navigationId = readScope.getStore()?.navigationId ?? this.navigationId;
       if (navigationId != null) obj = { ...obj, navigationId };
     }
     if (obj?.t === 'agents' && !obj.error) {
@@ -113,27 +112,8 @@ export class Session extends AgentContext {
     if (deliver && this.client.readyState === 1) this.client.send(JSON.stringify(obj), obj?.t === 'frame' ? { compress: false } : undefined, sent);
   }
 
-  liveRead(cdp, sel) {
-    return this.connectionView.matchesDelivery() && !cdpRead.getStore()?.aborted && super.liveRead(cdp, sel);
-  }
-
-
   async snapshot() {
     return visualCapture.publish(this);
-  }
-
-  toCss(nx, ny) {
-    return { x: Math.round(nx * this.viewport.w), y: Math.round(ny * this.viewport.h) };
-  }
-
-  async tap(nx, ny, button = 'left') {
-    const { x, y } = this.toCss(nx, ny);
-    await this.tapCss(x, y, button, this.editorCdp);
-  }
-
-  async wheel(nx, ny, dx, dy) {
-    const { x, y } = this.toCss(nx, ny);
-    await this.editorCdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: dx, deltaY: dy });
   }
 
   fusionWorker() {
@@ -147,7 +127,7 @@ export class Session extends AgentContext {
     if (!command || this.agentControlCommand === this.threadId) return this.handleSelected(msg);
     const binding = ConversationRef.capture(this);
     return this.adapter.runSelectedCommand(binding.threadId || this, () => {
-      cdpRead.getStore()?.throwIfAborted();
+      readScope.getStore()?.throwIfAborted();
       return this.handleSelected(msg, binding);
     });
   }
@@ -168,7 +148,7 @@ export class Session extends AgentContext {
     if (msg.t === 'send' && msg.submit !== false && this.mode === 'chat' && !this.fusionRun?.removedAt
         && this.fusionRun?.bindings.some(row => row.id === this.fusionRun.main.bindingId
           && row.app === binding.app && row.threadId === binding.threadId))
-      await cdpRead.run(null, () => this.fusionWorker().ensureMain());
+      await readScope.run(null, () => this.fusionWorker().ensureMain());
     binding.assertCurrent(this);
     const route = resolveRoute(this, msg.t);
     const dispatchCurrent = async () => {
@@ -185,9 +165,7 @@ export class Session extends AgentContext {
         if (r !== SKIP) return r;
         binding.assertCurrent(this);
       }
-      const readOnly = flag(route?.readOnly, this, msg);
-      return await (readOnly || isBackendBinding(binding) ? this.dispatch(msg)
-        : this.withFocus(() => { binding.assertCurrent(this); return this.dispatch(msg); }));
+      return this.dispatch(msg);
     };
     const execute = isSessionMutationMessage(msg) && !(this.controlAuthorization && isCurrentMcpMutation(binding))
       ? () => withSessionMutation(binding, 'pwa', dispatchCurrent) : dispatchCurrent;
@@ -217,10 +195,6 @@ export class Session extends AgentContext {
     this.stopChatTimer();
     this.stopTerminalUpdates();
     this.stopVisual();
-    clearTimeout(this.focusTimer);
-    this.focusTimer = null;
-    for (const connection of new Set([this.cdp, this.editorCdp]))
-      connection?.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
   }
 
   dispose() {

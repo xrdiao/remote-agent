@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { Cdp } from '../../../server/cdp.mjs';
+import { BrowserDevTools } from '../../browser-protocol.mjs';
 import { Browser, Unavailable, Unsupported } from '../browser.mjs';
 import { attr, by } from '../context.mjs';
 
@@ -45,7 +45,7 @@ export default [
       const initial = digest(JSON.stringify(await list()));
       const port = options.registryConfig.browser.port, origin = new URL(options.appUrl).origin;
       const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) })).json();
-      const chrome = new Cdp(browser.webSocketDebuggerUrl);
+      const chrome = new BrowserDevTools(browser.webSocketDebuggerUrl);
       await chrome.connect();
       let batch, owner, guest, qr, expiredTab;
       const contexts = [];

@@ -84,4 +84,4 @@ RA Fusion orchestration is separate from Devin's native Fusion model mode. Cutov
 
 ## Notifications, appearance and mobile apps
 
-Choose dark, light or system appearance and Chinese or English. Install the PWA on your home screen, or use the Android / iOS shells in this repository. Notifications require supported browsers, OS permission and the relevant push-service setup. iOS Live Activities also require a native build containing the extension; web publication does not install native capabilities.
+Choose dark, light or system appearance and Chinese or English. Install the PWA on your home screen, or use the Android / iOS shells in this repository. Notifications require supported browsers, OS permission and the configured push endpoint. iOS Live Activities also require a native build containing the extension; web publication does not install native capabilities.

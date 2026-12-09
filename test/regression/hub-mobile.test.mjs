@@ -78,7 +78,6 @@ async function fixture(t) {
     store.decide(request.id, true);
     const child = fork(new URL('./fixtures/hub-mobile-relay.mjs', import.meta.url), {
       env: { PATH: '/usr/bin:/bin', HOME: home, USERPROFILE: home, TMPDIR: home, RA_MCP_TEST_ROOT: home,
-        CDP_URL: 'http://127.0.0.1:1', DEVIN_CDP_URL: 'http://127.0.0.1:1', CODEX_CDP_URL: 'http://127.0.0.1:1',
         OPENCODE_URL: 'http://127.0.0.1:1', RA_AGY_BIN: path.join(home, 'missing-agy'),
         RA_CLAUDE_BIN: path.join(home, 'missing-claude'), RA_DEVIN_BIN: path.join(home, 'missing-devin'),
         RA_CURSOR_BIN: path.join(home, 'missing-cursor'), CODEX_BIN: path.join(home, 'missing-codex') },

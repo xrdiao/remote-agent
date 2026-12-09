@@ -1,4 +1,4 @@
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 import { runAdapterMethod } from '../apps/index.mjs';
 // 菜单：模型/参数/设置/额度
 import { appPlans } from './primitives.mjs';
@@ -21,11 +21,9 @@ export const methods = {
   },
   async fetchUsage(request) {
     const automatic = !request.manual;
-    const binding = ConversationRef.capture(this), { cdp, sel, key: selection, app } = binding;
-    const native = isBackendBinding(binding);
-    const current = () => binding.isCurrent(this) && (native
-      ? this.connectionView.matchesDelivery() && !cdpRead.getStore()?.aborted && !this.switchingThread
-      : this.liveRead(cdp, sel));
+    const binding = ConversationRef.capture(this), { key: selection, app } = binding;
+    const current = () => isBackendBinding(binding) && binding.isCurrent(this) &&
+      this.connectionView.matchesDelivery() && !readScope.getStore()?.aborted && !this.switchingThread;
     if (!current()) return;
     let context;
     try { context = await runAdapterMethod(this, 'usageContext'); }
@@ -39,8 +37,7 @@ export const methods = {
       this.emit({ t: 'usage', sel: selection, automatic: !request.manual, ...quotaPayload(account) });
     } catch {
       if (!current()) return;
-      const detail = !native && !this.cdp ? '电脑连接已断开' : '读取原生额度失败';
-      const account = normalizeQuota(quotaUnavailable(!native && !this.cdp ? 'offline' : 'failed', 'quota_query_failed', detail),
+      const account = normalizeQuota(quotaUnavailable('failed', 'quota_query_failed', '读取原生额度失败'),
         { source: app });
       this.emit({ t: 'usage', sel: selection, automatic: !request.manual, ...quotaPayload(account) });
     }

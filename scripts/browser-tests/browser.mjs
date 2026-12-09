@@ -1,21 +1,22 @@
+import { BrowserDevTools } from '../browser-protocol.mjs';
 import fs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { awaitCdpRead, Cdp, cdpRead, pollUntil } from '../../server/cdp.mjs';
+import { awaitScopedRead, readScope, pollUntil } from '../../server/read-scope.mjs';
 
 export class Unavailable extends Error {}
 export class Unsupported extends Error {}
 export const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function browserDeadline(timeout, label, action) {
-  const controller = new AbortController(), parent = cdpRead.getStore();
+  const controller = new AbortController(), parent = readScope.getStore();
   const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
   const timer = setTimeout(() => controller.abort(Object.assign(new Error(`${label}超时（${timeout}ms）`), {
     code: 'QA_DEADLINE', kind: 'timeout',
   })), timeout);
   try {
-    return await cdpRead.run(signal, () => {
+    return await readScope.run(signal, () => {
       signal.throwIfAborted();
-      return awaitCdpRead(Promise.resolve().then(() => { signal.throwIfAborted(); return action(signal); }));
+      return awaitScopedRead(Promise.resolve().then(() => { signal.throwIfAborted(); return action(signal); }));
     });
   } finally { clearTimeout(timer); }
 }
@@ -31,7 +32,7 @@ export class Browser {
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const target = targets.find(row => row.id === targetId);
     if (!target) throw new Error('既有配对浏览器标签已关闭');
-    const cdp = new Cdp(target.webSocketDebuggerUrl); await cdp.connect();
+    const cdp = new BrowserDevTools(target.webSocketDebuggerUrl); await cdp.connect();
     const browser = new Browser(cdp, directory, timeout);
     cdp.on('Runtime.exceptionThrown', event => browser.events.push({ type: 'exception', at: Date.now(),
       message: event.exceptionDetails.exception?.description || event.exceptionDetails.text }));

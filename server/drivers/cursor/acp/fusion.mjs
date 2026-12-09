@@ -24,7 +24,7 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
     return turn;
   };
   const observeTool = createAcpFusionToolObserver(runtime, {
-    label: 'Grok',
+    label: 'Grok Build',
     tools: turn => turn.rows.flatMap(row => row.tool ? [row.tool] : []),
     matches: (row, name) => {
       const meta = row._meta;
@@ -47,8 +47,8 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
   }
 
   return {
-    app: 'cursor', name: 'Cursor', kind: 'acp', transport: GROK_TRANSPORT, windowId: GROK_WINDOW,
-    ...createAcpFusionBridge({ label: 'Grok', driver, runtime, mcp, observeTool, renderChat: grokUi.chat, active,
+    app: 'cursor', name: 'Grok Build', kind: 'acp', transport: GROK_TRANSPORT, windowId: GROK_WINDOW,
+    ...createAcpFusionBridge({ label: 'Grok Build', driver, runtime, mcp, observeTool, renderChat: grokUi.chat, active,
       transportConfig: channel => channel.config, hideHistoricalTurn: true,
       async initializeController(agent, context, run, binding) {
         const wanted = run.main;

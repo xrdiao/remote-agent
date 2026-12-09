@@ -1,4 +1,4 @@
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 import { ConversationRef } from '../session/binding.mjs';
 import { normalizeQuota, quotaPayload, quotaUnavailable } from './quota.mjs';
 
@@ -7,7 +7,7 @@ const inFlight = new WeakMap();
 export async function publishSelectedQuota(view, message, { context, read }) {
   const binding = ConversationRef.capture(view);
   if (message.sel && message.sel !== binding.key) return;
-  const live = () => binding.isCurrent(view) && !cdpRead.getStore()?.aborted;
+  const live = () => binding.isCurrent(view) && !readScope.getStore()?.aborted;
   if (!live()) return;
   const prior = inFlight.get(view);
   if (message.automatic && prior?.binding.isCurrent(view)) return prior.pending;

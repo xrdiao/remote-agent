@@ -127,21 +127,21 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
 
   return {
     async discoverNativeApps(device, allowSession, deps, only, options = {}) {
-      const { awaitCdpRead, cdpRead } = await import('../cdp.mjs');
+      const { awaitScopedRead, readScope } = await import('../read-scope.mjs');
       const { capabilityRow, unavailableCapabilityRow } = await import('../integrations/ra-mcp/capability-query.mjs');
       const { view = 'detail', includeSessions = true, timeoutMs = 3500, signal } = options;
       const catalogIds = executionAgentIds(definitions(), 'catalogOrder').filter(app => !only || only.includes(app));
       const deadline = AbortSignal.timeout(timeoutMs);
       const probeSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
       const projection = { view, includeSessions };
-      const reports = await cdpRead.run(probeSignal, () => Promise.all(catalogIds.map(async app => {
+      const reports = await readScope.run(probeSignal, () => Promise.all(catalogIds.map(async app => {
         const entry = resolveRegistry()[app];
         let snapshot;
         const legacyCatalog = () => snapshot ??= readNativeTaskCatalog(device, allowSession, deps, { ...options, app });
         try {
           probeSignal.throwIfAborted();
           const { task } = adapterFor(app, 'probeRuntime');
-          const report = await awaitCdpRead(task.probeRuntime({
+          const report = await awaitScopedRead(task.probeRuntime({
             ...taskContext(device, undefined, deps), allowSession, legacyCatalog, signal: probeSignal,
           }));
           const row = capabilityRow(entry, report, projection, ref => creationResult({ binding: ref }), compatibilityReport);

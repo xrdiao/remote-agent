@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Cdp } from '../../server/cdp.mjs';
+import { BrowserDevTools } from '../browser-protocol.mjs';
 import { Browser, Unavailable } from './browser.mjs';
 
 const deviceState = `(async () => {
@@ -306,7 +306,7 @@ export async function runPairingDevice(c, flow = 'pairingDevice') {
     && beforeView.devices.every(row => beforeIds.has(row.id)), '签名设备清单与本机落盘身份一致');
   const browserPort = registry.browser.port;
   const response = await fetch(`http://127.0.0.1:${browserPort}/json/version`, { signal: AbortSignal.timeout(2000) });
-  const chrome = new Cdp((await response.json()).webSocketDebuggerUrl);
+  const chrome = new BrowserDevTools((await response.json()).webSocketDebuggerUrl);
   await chrome.connect();
   let browserContextId, guest, device, revoked = false, browserContextDisposed = false, completed = false;
   try {

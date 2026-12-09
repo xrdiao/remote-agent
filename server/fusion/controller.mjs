@@ -42,7 +42,6 @@ export class FusionController {
       if (binding.windowId !== context.page.id || run.main.windowId !== context.page.id) this.runner.commit(next => {
         next.bindings.find(row => row.id === binding.id).windowId = next.main.windowId = context.page.id;
       });
-      if (context.cdp) context.cdp.onclose = error => this.failed(context, error);
       this.unsubscribe = this.provider(context).subscribe(context, error => {
         if (error) this.failed(context, error);
         else if (this.context === context) this.check();

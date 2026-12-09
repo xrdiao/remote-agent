@@ -102,7 +102,7 @@ test('Codex history honors authorization and rejects a changed project before re
 });
 test('v563 quota mapping retains its native app scope and ordinary messages', async () => {
   const { agentErrorMessage } = await load('server/agent/primitives.mjs');
-  for (const [id, name] of Object.entries({ codex: 'Codex', cursor: 'Cursor', devin: 'Devin', fusion: 'Fusion', opencode: 'opencode' })) {
+  for (const [id, name] of Object.entries({ codex: 'Codex', cursor: 'Grok Build', devin: 'Devin', fusion: 'Fusion', opencode: 'opencode' })) {
     for (const message of ['native rate_limit', 'Permission denied: Internal server error'])
       assert.equal(agentErrorMessage(id, new Error(message)), `${name} 账号额度或频率限制，当前请求未发送成功。请等待额度重置、升级套餐或切换账号后重试。`);
     assert.equal(agentErrorMessage(id, new Error('invalid request scope')), 'invalid request scope');

@@ -59,7 +59,7 @@ Codex 待确认观察使用聊天页同一份原生请求读取，不通过普�
 - [notify.js](../../app/js/notify.js)、[sw.js](../../app/sw.js)：开启、权限、网页通知和点击。
 - [HTTP API](../../server/http/api.mjs)、[认证](../../lib/auth.mjs)：登记、后台操作与入口生命周期。
 - [NotifyService.java](../../android/app/src/main/java/com/agentremote/NotifyService.java)、[ActionReceiver.java](../../android/app/src/main/java/com/agentremote/ActionReceiver.java)、[MainActivity.java](../../android/app/src/main/java/com/agentremote/MainActivity.java)：Android 后台及跳转。
-- [Push.swift](../../ios/AgentRemote/Push.swift)、[LiveActivities.swift](../../ios/AgentRemote/LiveActivities.swift)、[ContentView.swift](../../ios/AgentRemote/ContentView.swift)、[推送服务](../../push-service/index.mjs)：iOS 通道及原生定位。
+- [Push.swift](../../ios/AgentRemote/Push.swift)、[LiveActivities.swift](../../ios/AgentRemote/LiveActivities.swift)、[ContentView.swift](../../ios/AgentRemote/ContentView.swift)：iOS 通道及原生定位。
 
 ## 回归场景
 

@@ -12,7 +12,7 @@ import { projectPathAllowed, samePath } from '../../../lib/platform.mjs';
 import { resolveLocal } from '../../../lib/files.mjs';
 import { uploads, pendingUploads, uploadAttachments, removeUpload, updateUpload, consumePendingUploads } from '../../../lib/uploads.mjs';
 import { publishSessionChange, rememberSessionMessage, rememberSessionStatuses, removeLibrarySession } from '../../../lib/session-library.mjs';
-import { cdpRead, awaitCdpRead } from '../../cdp.mjs';
+import { readScope, awaitScopedRead } from '../../read-scope.mjs';
 import { currentOperation, withOperation } from '../../core/pwa.mjs';
 import { markSendSubmitted } from '../../core/pwa.mjs';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
@@ -121,7 +121,7 @@ async function reload(s) {
     do {
       view.reloadAgain = false;
       const turn = view.lastTurn;
-      const history = await cdpRead.run(null, () => claudeDriver.session.readHistory(native(s, binding.threadId, binding.windowId))).catch(() => null);
+      const history = await readScope.run(null, () => claudeDriver.session.readHistory(native(s, binding.threadId, binding.windowId))).catch(() => null);
       if (!history || s.claudeView !== view || !binding.isCurrent(s)) return false;
       setHistory(view, history);
       // A finished turn's frames are in the transcript now, or never will be.
@@ -138,7 +138,7 @@ async function foreignChange(s) {
   if (!view || !ref.threadId || claudeCode.viewing(ref) || view.reloading || view.checking) return false;
   view.checking = true;
   try {
-    const info = await cdpRead.run(null, () => claudeDriver.session.readSession(ref, { newSession: true })).catch(() => null);
+    const info = await readScope.run(null, () => claudeDriver.session.readSession(ref, { newSession: true })).catch(() => null);
     const stamp = info && info.lastModified + ':' + info.fileSize;
     const previous = view.stamp;
     if (stamp) view.stamp = stamp;
@@ -170,11 +170,11 @@ function watch(s) {
 async function bind(s, req) {
   const origin = ConversationRef.capture(s);
   if (req.project?.host || req.threadId && !UUID.test(req.threadId)) throw Error('Claude Code 会话或项目不匹配');
-  await awaitCdpRead(claudeCode.sdk());
+  await awaitScopedRead(claudeCode.sdk());
   const directory = await localDirectory(req.project?.root || (path.isAbsolute(req.windowId || '') ? req.windowId : undefined));
   let id = req.threadId || '';
   if (!id && !req.newSession) {
-    const sessions = await awaitCdpRead(claudeDriver.session.listSessions(directory));
+    const sessions = await awaitScopedRead(claudeDriver.session.listSessions(directory));
     for (const row of sessions) {
       if (await claudeDirectory(row.cwd).catch(() => null) === directory) { id = row.sessionId; break; }
     }
@@ -184,12 +184,12 @@ async function bind(s, req) {
   const reserved = id && allFusionRuns().some(run => run.bindings.some(binding =>
     binding.id === run.main.bindingId && binding.app === 'claude' && binding.threadId === id
     && !binding.project.host && binding.project.root === directory && binding.nativeProject?.reserved === true));
-  const info = id ? await awaitCdpRead(claudeDriver.session.readSession(ref, { newSession: !!currentTurn || !!reserved })) : null;
-  const history = info ? await awaitCdpRead(claudeDriver.session.readHistory(ref)) : [];
+  const info = id ? await awaitScopedRead(claudeDriver.session.readSession(ref, { newSession: !!currentTurn || !!reserved })) : null;
+  const history = info ? await awaitScopedRead(claudeDriver.session.readHistory(ref)) : [];
   origin.assertCurrent(s);
-  cdpRead.getStore()?.throwIfAborted();
+  readScope.getStore()?.throwIfAborted();
   s.replaceBinding({ app: 'claude', targetId: 'claude', windowId: directory, threadId: id, selectedThread: id,
-    cdp: null, editorCdp: null, bindingReady: true, selectionHome: false, winTitle: name });
+    bindingReady: true, selectionHome: false, winTitle: name });
   s.claudeView = { tools: new Set(), live: [], ...(currentTurn && { lastTurn: currentTurn }) };
   setHistory(s.claudeView, history);
   rememberSelection(s.deviceId, selected(s));
@@ -199,7 +199,7 @@ async function bind(s, req) {
 
 async function list(s, m) {
   const origin = ConversationRef.capture(s);
-  const rows = await awaitCdpRead(claudeDriver.session.listSessions());
+  const rows = await awaitScopedRead(claudeDriver.session.listSessions());
   origin.assertCurrent(s);
   const { home } = safeHomePath();
   s.emit({ t: 'agents', app: 'claude', sel: origin.key, silent: m.silent === true,
@@ -215,7 +215,7 @@ async function list(s, m) {
 async function sessionRef(s, id) {
   if (!UUID.test(String(id || ''))) throw Error(REASONS.native_session_missing);
   if (id === s.threadId) return fromView(s);
-  if (!catalogSession(id)) await awaitCdpRead(settleClaudeOverview(id));
+  if (!catalogSession(id)) await awaitScopedRead(settleClaudeOverview(id));
   const row = catalogSession(id);
   if (!row) throw Error(REASONS.native_session_missing);
   return native(s, id, row.directory);
@@ -272,7 +272,7 @@ const routes = {
   async projects(m) {
     const origin = ConversationRef.capture(this), data = projectList(m.path || '');
     if (!m.path) {
-      const rows = await awaitCdpRead(claudeCode.catalog()).catch(() => []);
+      const rows = await awaitScopedRead(claudeCode.catalog()).catch(() => []);
       origin.assertCurrent(this);
       data.recent = [...new Set(rows.sort((a, b) => b.lastModified - a.lastModified).map(row => row.cwd))]
         .map(root => ({ name: path.basename(root), path: root }));
@@ -291,10 +291,10 @@ const routes = {
   send: explained(async function (m) {
     if (m.submit === false) return routes.draft.call(this, m);
     assertView(this, m);
-    const origin = ConversationRef.capture(this), signal = cdpRead.getStore(), operation = currentOperation();
+    const origin = ConversationRef.capture(this), signal = readScope.getStore(), operation = currentOperation();
     const prompt = typeof m.text === 'string' ? m.text : '';
     const files = pendingUploads(origin.key, this.deviceId);
-    if (m.goal === true) await awaitCdpRead(claudeDriver.goal.verifyCommand(fromView(this), prompt, files.length,
+    if (m.goal === true) await awaitScopedRead(claudeDriver.goal.verifyCommand(fromView(this), prompt, files.length,
       () => origin.assertCurrent(this)));
     if (m.when === 'queue') {
       if (!origin.threadId || files.length) throw Error('RA 排队只接受已有 Claude 会话的文本消息');
@@ -427,7 +427,7 @@ const routes = {
       } else this.emit({ t: 'sendFailed', ...common, unknown: true, message: 'Claude Code 原生接收回执待确认' });
       if (binding.isCurrent(this)) publish(this);
     };
-    void cdpRead.run(null, () => withOperation(operation, receipt)).catch(() => {});
+    void readScope.run(null, () => withOperation(operation, receipt)).catch(() => {});
     if (binding.isCurrent(this)) publish(this);
   }),
   async stop(m) {
@@ -440,14 +440,14 @@ const routes = {
   async refresh() {
     const binding = ConversationRef.capture(this);
     if (this.mode !== 'chat') return;
-    await awaitCdpRead(reload(this));
+    await awaitScopedRead(reload(this));
     if (binding.isCurrent(this)) publish(this);
   },
   async scrollChat(m) {
     if (!m.history) return;
     assertView(this, m);
     const origin = ConversationRef.capture(this), view = this.claudeView, { threadId, key: sel } = origin;
-    if (threadId && !view.start) await awaitCdpRead(reload(this));
+    if (threadId && !view.start) await awaitScopedRead(reload(this));
     origin.assertCurrent(this);
     if (view.start > 0) {
       const all = viewRows(this), start = Math.max(0, view.start - OLDER);
@@ -522,8 +522,8 @@ const routes = {
   },
   openMenu: explained(async function (m) {
     const binding = ConversationRef.capture(this), ref = fromView(this);
-    const menu = await awaitCdpRead(claudeDriver.settings.readSettings(ref, m.kind));
-    const speed = m.kind === 'model' ? await awaitCdpRead(claudeDriver.settings.readSettings(ref, 'fast')) : null;
+    const menu = await awaitScopedRead(claudeDriver.settings.readSettings(ref, m.kind));
+    const speed = m.kind === 'model' ? await awaitScopedRead(claudeDriver.settings.readSettings(ref, 'fast')) : null;
     binding.assertCurrent(this);
     this.emit({ t: 'menu', kind: m.kind, requestId: m.requestId, sel: binding.key, items: menu.items,
       model: modelLabel(ref.projectPath, claudeSettings.get(settingsKey(ref)).model),
@@ -532,7 +532,7 @@ const routes = {
   pickMenu: explained(async function (m) {
     assertView(this, m);
     const binding = ConversationRef.capture(this), ref = fromView(this);
-    const { nativeResult: menu } = await awaitCdpRead(claudeDriver.settings.updateSettings(ref, m.kind, m.kind === 'fast' ? m.label : m.name || m.label,
+    const { nativeResult: menu } = await awaitScopedRead(claudeDriver.settings.updateSettings(ref, m.kind, m.kind === 'fast' ? m.label : m.name || m.label,
       () => binding.assertCurrent(this)));
     if (!binding.isCurrent(this)) return;
     if (m.kind === 'fast') this.emit({ t: 'fastState', sel: binding.key, fast: fastMenuState(menu) });
@@ -588,7 +588,7 @@ export const adapter = {
       if (binding.isCurrent(this)) this.emit({ t: 'mentions', sel: binding.key, seq, q, rows });
       return;
     }
-    const { commands } = trigger === '/' ? await awaitCdpRead(claudeDriver.runtime.metadata(binding.windowId)).catch(() => ({ commands: [] })) : { commands: [] };
+    const { commands } = trigger === '/' ? await awaitScopedRead(claudeDriver.runtime.metadata(binding.windowId)).catch(() => ({ commands: [] })) : { commands: [] };
     if (!binding.isCurrent(this)) return;
     this.emit({ t: 'mentions', sel: binding.key, seq, q, rows: commands
       .filter(row => [row.name, ...(row.aliases || [])].some(value => String(value).toLowerCase().includes(query)))

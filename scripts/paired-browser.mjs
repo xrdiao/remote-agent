@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Cdp } from '../server/cdp.mjs';
+import { browserDebugFlags, BrowserDevTools } from './browser-protocol.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const LOGS = path.join(ROOT, '_shots/paired-browser');
@@ -57,7 +57,7 @@ async function verifyPage(config, version, connectPage) {
   let target = pages.find(page => page.type === 'page' && page.url.startsWith(config.appUrl) && !page.url.includes('/approve.html'));
   let navigate = false;
   if (!target) {
-    const browser = new Cdp(version.webSocketDebuggerUrl);
+    const browser = new BrowserDevTools(version.webSocketDebuggerUrl);
     await browser.connect();
     try {
       const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
@@ -65,7 +65,7 @@ async function verifyPage(config, version, connectPage) {
       navigate = true;
     } finally { browser.close(); }
   }
-  const page = connectPage ? await connectPage(config.browser.port, target.id) : new Cdp(target.webSocketDebuggerUrl);
+  const page = connectPage ? await connectPage(config.browser.port, target.id) : new BrowserDevTools(target.webSocketDebuggerUrl);
   if (!connectPage) await page.connect();
   try {
     if (!connectPage) await page.send('Page.enable');
@@ -100,7 +100,7 @@ export async function ensurePairedBrowser(config, runtime = {}) {
   let version = await io.probe(browserUrl);
   if (!version) {
     pids.browser = await io.launch(config.browser.executable, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
-      '--no-first-run', '--no-default-browser-check', '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${config.browser.port}`,
+      '--no-first-run', '--no-default-browser-check', ...browserDebugFlags(config.browser.port),
       `--user-data-dir=${local(config.browser.profile)}`, 'about:blank'], {}, 'chrome');
     started.browser = true;
     version = await until(() => io.probe(browserUrl), '原配对浏览器');

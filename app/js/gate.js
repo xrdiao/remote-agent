@@ -190,7 +190,7 @@ function connLaunchResults(results) {
 }
 function agentAvailabilityNote(agent) {
   const reason = agent?.reason;
-  if (!reason || /^(?:[\w -]+ )?窗口(?:尚)?未打开$|^(?:window-unavailable|agy_desktop_window_not_open|CDP 不可用)$/.test(reason)) return '';
+  if (!reason || /^(?:[\w -]+ )?窗口(?:尚)?未打开$|^(?:window-unavailable|agy_desktop_window_not_open)$/.test(reason)) return '';
   const actions = {
     agy_cli_unavailable: '请在电脑上安装 Antigravity CLI',
     agy_desktop_executable_unavailable: '请在电脑上安装 Antigravity 桌面应用',
@@ -203,7 +203,7 @@ function agentAvailabilityNote(agent) {
 function connLaunchNote(a) {
   const st = connLaunchStatus.get(a.app);
   if (st === 'launching') return I18N.tr('正在启动…');
-  return { missing: ct('电脑上没有安装 {agent}', { agent: a.name }), running: ct('{agent} 已在运行但没有开启调试端口，请先退出后再启动', { agent: a.name }),
+  return { missing: ct('电脑上没有安装 {agent}', { agent: a.name }), running: I18N.tr('进程已启动，等待原生服务连接'),
     unsupported: I18N.tr('这台电脑暂不支持远程启动'), timeout: I18N.tr('启动失败，请在电脑上检查'), failed: I18N.tr('启动失败，请在电脑上检查') }[st] || '';
 }
 function connContentReady() {

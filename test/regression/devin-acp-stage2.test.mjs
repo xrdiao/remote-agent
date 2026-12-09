@@ -38,14 +38,14 @@ test('Devin default PWA and MCP creation use ACP with a canonical backend addres
   assert.equal(plan.binding.windowId, 'backend');
 });
 
-function viewFixture(app, { history, availability, onClaimed, submitted } = {}) {
+function viewFixture(app, { history, availability, readContext, submitted } = {}) {
   const trace = [], active = new Map();
   const accepted = { outcome: 'submitted', ids: { nativeMessageId: 'native-id' } };
   const ui = createAcpWindowUi({
     app, name: app, windowId: 'backend', makeBinding: (deviceId, projectPath, threadId) => ({ deviceId, projectPath, app, threadId }),
     project: fs.realpath, runtime: { active }, queue: { list: () => [] },
     startView: () => ({ available: true, capabilities: { promptCapabilities: { image: availability !== false } } }), renderImages: true,
-    unsupported: () => { throw Error('unsupported'); }, labels: {}, onClaimed,
+    unsupported: () => { throw Error('unsupported'); }, labels: {}, readContext,
     driver: {
       session: {
         listSessions: async () => [{ id: thread, cwd: root }],
@@ -62,7 +62,6 @@ function viewFixture(app, { history, availability, onClaimed, submitted } = {}) 
     replaceBinding(fields) { Object.assign(this, fields); this.sel++; },
     async setMode() {}, connectionView: { matchesDelivery: () => true },
     async openFile(_value, _diff, _changes, _request, options) { return options.resolve(_value); },
-    async openBound(window, ws, options) { trace.push({ window, ws, options }); },
   };
   return { ui, view, trace, send: (type, message = {}) => ui.routes[type].call(view, message) };
 }
@@ -112,6 +111,26 @@ test('Devin and Grok attach and create without an editor and report only their A
     for (const key of ['steer', 'queueNow', 'settings', 'usage', 'attachments']) assert.equal(capabilities[key], false);
     for (const key of ['model', 'queue', 'queueEdit', 'questions', 'fileReferences', 'terminal']) assert.equal(capabilities[key], true);
     assert.equal(view.cdp, undefined);
+  }
+});
+
+test('ACP reports a claimed native session without replacing the current binding', async () => {
+  const busy = Object.assign(new Error('claimed'), { code: 'native_session_claimed' });
+  const { ui, view, trace } = viewFixture('devin', { history: async () => { throw busy; } });
+  await assert.rejects(ui.attach.call(view, { project: { root }, threadId: thread }), { code: 'native_session_claimed' });
+  assert.equal(view.sel, 0);
+  assert.equal(trace.some(row => row.t === 'attached'), false);
+});
+
+test('ACP forwards the native context ratio to the phone usage view', async () => {
+  const context = { basis: 'used', used: 12000, limit: 240000, pct: 5, updated: 1796656507000 };
+  for (const app of ['devin', 'cursor']) {
+    const reads = [];
+    const { ui, view, send, trace } = viewFixture(app, { readContext: async sessionId => { reads.push(sessionId); return context; } });
+    await ui.attach.call(view, { project: { root }, threadId: thread });
+    await send('usage', { sel: view.selectionKey() });
+    assert.deepEqual(reads, [thread]);
+    assert.deepEqual(trace.findLast(row => row.t === 'usage' && row.context)?.context, context);
   }
 });
 

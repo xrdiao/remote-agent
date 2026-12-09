@@ -1,7 +1,7 @@
 import { openCode } from './state.mjs';
 import { createMessageID } from './client.mjs';
 import { openCodeBinding, openCodeDriver } from './driver.mjs';
-import { cdpRead } from '../../cdp.mjs';
+import { readScope } from '../../read-scope.mjs';
 import { localFilePath, samePath } from '../../../lib/platform.mjs';
 
 const windowId = 'opencode';
@@ -48,7 +48,7 @@ export const fusionOpenCode = {
     await openCode.connect();
     await spec.beforeCreate?.();
     const { nativeResult } = await openCodeDriver.session.createSession(openCodeBinding('', spec.root), {
-      body: { title: spec.title }, onCreated: session => spec.onCreated?.(session.id, session.directory), signal: cdpRead.getStore(),
+      body: { title: spec.title }, onCreated: session => spec.onCreated?.(session.id, session.directory), signal: readScope.getStore(),
     });
     return identity(nativeResult);
   },
@@ -162,7 +162,7 @@ export const fusionOpenCode = {
       && ['busy', 'retry'].includes(openCode.statuses.get(context.native.threadId)?.type) };
   },
   async cleanup(_agent, context) {
-    if (!context.archived) await openCodeDriver.session.manageSession(bindingOf(context), { action: 'archive' }, { signal: cdpRead.getStore() });
+    if (!context.archived) await openCodeDriver.session.manageSession(bindingOf(context), { action: 'archive' }, { signal: readScope.getStore() });
     return { confirmed: true, action: 'archive' };
   },
 };

@@ -44,7 +44,7 @@ export const grokOverview = {
       projects.set(key, window);
       const turn = grokAcp.active.get(row.id);
       const active = turn?.binding.projectPath === row.cwd && !turn.terminal;
-      api.sessions.push({ ...window, threadId: row.id, title: row.title || 'Grok',
+      api.sessions.push({ ...window, threadId: row.id, title: row.title || 'Grok Build',
         transport: GROK_TRANSPORT, transportLabel: 'Grok ACP',
         routeReason: active ? 'grok_acp_writer' : 'grok_acp_directory',
         busy: !!active, ...acpWaiting(active ? turn : null),

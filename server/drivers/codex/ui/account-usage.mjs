@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { awaitCdpRead, cdpRead } from '../../../cdp.mjs';
+import { awaitScopedRead, readScope } from '../../../read-scope.mjs';
 import { appPlans } from '../../../agent/primitives.mjs';
 import { normalizeQuota, queryAccountQuota, quotaUnavailable } from '../../../agent/quota.mjs';
 import { codexAccountKey, codexBackend } from '../app-server/state.mjs';
@@ -22,7 +22,7 @@ async function codexUsageData(account, readAccount, readLimits, publish, account
     return { ...metadata, ...quotaUnavailable(account.account ? 'ineligible' : 'not_logged_in',
       'codex_chatgpt_account_unavailable', '当前账号未提供 ChatGPT 额度') };
   }
-  cdpRead.getStore()?.throwIfAborted();
+  readScope.getStore()?.throwIfAborted();
   const result = await readLimits();
   if (!result) return quotaUnavailable('not_observed', 'codex_usage_empty', 'Codex 未返回额度');
   const workspace = account.workspaceRouting?.chatgptAccountId;
@@ -52,7 +52,7 @@ async function codexUsageData(account, readAccount, readLimits, publish, account
 export async function backendCodexUsage(publish = () => {}, { automatic, batch } = {}) {
   const source = 'codex-app-server/account-rate-limits', provider = 'openai-chatgpt';
   let account;
-  const readAccount = () => awaitCdpRead(codexBackend.account());
+  const readAccount = () => awaitScopedRead(codexBackend.account());
   try { account = await readAccount(); }
   catch { return normalizeQuota(quotaUnavailable('offline', 'codex_account_unavailable', 'Codex 账号尚未加载'), { source, provider }); }
   const metadata = codexAccountMetadata(account);
@@ -61,7 +61,7 @@ export async function backendCodexUsage(publish = () => {}, { automatic, batch }
   const generation = codexBackend.client.generation, revision = codexBackend.accountRevision;
   let changedAccount;
   const snapshot = await queryAccountQuota({ source, provider, account: account.userId || account.workspaceRouting?.chatgptAccountId ? metadata.account : null, entitlement: metadata.plan, accountScope: 'machine' },
-    () => cdpRead.run(null, () => codexUsageData(account, readAccount, () => codexBackend.client.request('account/rateLimits/read', {}),
+    () => readScope.run(null, () => codexUsageData(account, readAccount, () => codexBackend.client.request('account/rateLimits/read', {}),
       value => { if (value.account !== metadata.account) changedAccount = value; }, () => {
         if (!codexBackend.client.ready || codexBackend.client.generation !== generation)
           throw new Error('Codex 后台额度连接已变化');

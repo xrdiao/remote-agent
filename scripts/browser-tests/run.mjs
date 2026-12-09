@@ -25,17 +25,15 @@ async function assertIsolatedMobile(registry) {
   const rootDir = path.dirname(home);
   const browserPort = Number(registry.browser.port);
   if (!Number.isInteger(browserPort) || browserPort < 1024 || browserPort > 65535
-      || ['3939', '4096', '9222', '9223', '9224', url.port].includes(String(browserPort)))
+      || ['3939', '4096', url.port].includes(String(browserPort)))
     throw new Unavailable('需要独立浏览器调试端口');
   if (home === runningHome || data !== path.join(home, '.agent-remote') || path.dirname(profile) !== rootDir
       || profile === home || !path.basename(rootDir).startsWith('ra-mobile-qa-'))
     throw new Unavailable('隔离 HOME、数据目录与专用浏览器 profile 必须属于同一候选目录');
-  for (const name of ['CDP_URL', 'DEVIN_CDP_URL', 'CODEX_CDP_URL', 'OPENCODE_URL']) {
-    const upstream = env[name] && new URL(env[name]);
-    if (!upstream || upstream.hostname !== '127.0.0.1' || !upstream.port
-        || ['3939', '4096', '9222', '9223', '9224'].includes(upstream.port))
-      throw new Unavailable(`${name} 必须明确指向独立测试端口`);
-  }
+  const upstream = env.OPENCODE_URL && new URL(env.OPENCODE_URL);
+  if (!upstream || upstream.hostname !== '127.0.0.1' || !upstream.port
+      || ['3939', '4096'].includes(upstream.port))
+    throw new Unavailable('OPENCODE_URL 必须明确指向独立测试端口');
   if (env.RA_HUB_ADAPTER_URL !== '')
     throw new Unavailable('候选 relay 必须显式关闭 Hub 与本机 MCP bridge 配置');
 }

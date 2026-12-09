@@ -78,7 +78,7 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
 
   const ref = (context, row) => {
     const active = runtime.active.get(row.id);
-    return { ...grokBinding(idOf(context), row.cwd, row.id), session: { title: row.title || 'Grok',
+    return { ...grokBinding(idOf(context), row.cwd, row.id), session: { title: row.title || 'Grok Build',
       transport: GROK_TRANSPORT, routeReason: active ? 'grok_acp_writer' : 'grok_acp_directory',
       busy: !!active && !active.terminal, waiting: acpWaiting(active).waiting, statusKnown: !!active, updated: row.updatedAt,
     } };

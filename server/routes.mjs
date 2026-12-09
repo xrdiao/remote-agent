@@ -1,4 +1,4 @@
-import { cdpRead } from './cdp.mjs';
+import { readScope } from './read-scope.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from './agent/task-diagnostics.mjs';
 import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 import { ConversationRef, isBackendBinding } from './session/binding.mjs';
@@ -23,10 +23,10 @@ import { terminalService } from './terminal-service.mjs';
 import { SourceRef, conversationTerminalSource } from './session/source-ref.mjs';
 
 // One entry per message type the phone can send (auth/ack are handled inside ws.mjs itself).
-//   pre      — runs in handle() before the read-only/focus split, without a cdp
+//   pre      — runs in handle() before dispatch
 //   preWhen  — limits pre to matching sessions (e.g. codex agents)
-//   readOnly — skips the focus lock; boolean or (session, msg) => bool
-//   fusionFree — allowed on a fusion session without a cdp; boolean or (session, msg) => bool
+//   readOnly — permits a read during a pending navigation; boolean or (session, msg) => bool
+//   fusionFree — allowed on a Fusion session; boolean or (session, msg) => bool
 //   fusion   — alternate runner used instead of run when fusionFree applies (refresh only)
 //   fast     — the WS scheduler bypasses the per-client queue entirely; fastRun is the direct call
 //   nativeFast — this fast message can use a backend route without entering Session.handle
@@ -101,7 +101,7 @@ async function inspectCompatibility(app, windowId) {
 const questionDone = (s, m, result) => s.emit({ t: 'questionDone', requestId: m.requestId, sel: s.selectionKey(), ok: true,
   ...(result === 'advanced' ? { advanced: true } : result === 'selected' ? { selectionOnly: true } : {}) });
 const questionFailed = (s, m, error) => s.emit({ t: 'questionDone', requestId: m.requestId, sel: m.sel || s.selectionKey(), ok: false,
-  unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT', error: error?.message });
+  unknown: error?.outcomeUnknown === true, error: error?.message });
 
 const terminalRoute = run => ({ fast: true, connection: true, fastRun: run, errorStatus: false,
   fail: (s, m, error) => s.emit({ t: 'termError', requestId: m.requestId, id: m.id,
@@ -208,7 +208,7 @@ export const ROUTES = {
     fail: (s, m, error) => s.emit({ t: 'attachFailed', ready: s.bindingReady === true, message: error?.message }),
     pre: async (s, m) => {
       if (m.initial && !(m.resume && s.bindingReady) && !m.windowId && !String(m.id || '').includes(':'))
-        void cdpRead.run(null, () => ROUTES.connAgents.pre(s)).catch(() => {});
+        void readScope.run(null, () => ROUTES.connAgents.pre(s)).catch(() => {});
       return s.attach(m);
     },
   },
@@ -241,7 +241,7 @@ export const ROUTES = {
           ok = typeof text === 'string';
         }
         else ok = await s.setDraft(text);
-      } catch (error) { reason = error?.code === 'CDP_TRANSPORT' ? 'native-transport' : 'native-editor'; }
+      } catch { reason = 'native-editor'; }
       finally { s.draftWriting = false; }
       if (!binding.isCurrent(s)) { ok = false; reason = 'binding'; }
       else if (epoch !== (s.draftEpoch || '')) return s.emit({ t: 'draftAck', sel, ok: false, read,
@@ -252,7 +252,6 @@ export const ROUTES = {
 
   agents: { switchRead: true,
     background: (s, m) => m.automatic === true && m.silent === true,
-    pre: (s, m) => (agentDefinitions[s.app]?.ui.routes?.earlyCatalog && s.cdp ? listSelectedAgents(s, m) : SKIP),
     readOnly: (s, m) => m.silent === true,
     run: (s, m) => listSelectedAgents(s, m, String(m.projectWindow || '')),
     fail: (s, m, error) => s.emit({ t: 'agents', app: s.app, sel: s.selectionKey(), silent: m.silent === true, error: error?.message || '会话已切换，请重试列表' }),
@@ -383,7 +382,7 @@ export const ROUTES = {
       }
     },
     fail: (s, m, error) => s.emit({ t: 'queueDone', sel: m.sel || s.selectionKey(), requestId: m.requestId, id: m.id, action: m.action,
-      ok: false, ...((error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT') && { unknown: true }), error: error?.message }),
+      ok: false, ...((error?.outcomeUnknown === true) && { unknown: true }), error: error?.message }),
   },
   stop: {
     fast: true,
@@ -432,12 +431,7 @@ export const ROUTES = {
     },
   },
   appTheme: { fusionFree: true, run: (s, m) => { s.dark = m.dark !== false; s._theme = null; } },
-  tap: { run: (s, m) => s.tap(m.x, m.y, m.button) },
-  wheel: { run: (s, m) => s.wheel(m.x, m.y, m.dx || 0, m.dy || 0) },
-  key: { run: (s, m) => {
-    if (m.focus === 'terminal' || s.mode === 'terminal') throw new Error('终端输入已更新，请更新手机页面后使用 RA 终端');
-    return s.key(String(m.key || ''), { cdp: s.mode === 'chat' ? s.cdp : s.editorCdp });
-  } },
+  key: { run: () => { throw new Error('终端输入已更新，请更新手机页面后使用 RA 终端'); } },
   send: {
     fusionFree: true,
     run: (s, m) => s.sendMessage(String(m.text ?? ''), m.submit !== false, m.when, cleanMentions(m.mentions),
@@ -446,13 +440,13 @@ export const ROUTES = {
       if (m.submit !== false) {
         const trace = currentTaskDiagnostic();
         const reason = error?.cancelled ? 'pwa_send_cancelled_before_submit'
-          : error?.outcomeUnknown || error?.code === 'CDP_TRANSPORT' ? 'readback_unconfirmed'
+          : error?.outcomeUnknown ? 'readback_unconfirmed'
             : trace?.source === 'pwa' && trace.state === 'QUEUED' ? 'pwa_send_preflight_failed' : 'native_write_rejected';
         diagnosticEvent('receipt', { reason, native_reason: error, request_id: m.requestId, ...error?.nativeSubmitObservation });
       }
       s.emit({ t: 'sendFailed', requestId: m.requestId, message: agentErrorMessage(s.app, error),
         ...(error?.nativeSubmitObservation && { native_submit_observation: error.nativeSubmitObservation }),
-        cancelled: error?.cancelled === true, unknown: error?.outcomeUnknown === true || error?.code === 'CDP_TRANSPORT' });
+        cancelled: error?.cancelled === true, unknown: error?.outcomeUnknown === true });
     },
   },
   mentionQuery: { switchRead: true,  run: (s, m) => s.mentionQuery(String(m.q ?? '').slice(0, 80), m.cat ? String(m.cat).slice(0, 40) : '', Number(m.seq) || 0, m.trigger === '/' ? '/' : '@', { text: String(m.text ?? ''), start: m.start, caret: m.caret }) },

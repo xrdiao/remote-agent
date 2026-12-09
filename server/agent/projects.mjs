@@ -5,7 +5,7 @@ import { ConversationRef, SessionBinding } from '../session/binding.mjs';
 import path from 'node:path';
 import { workspaces, workspaceLabel } from '../../lib/files.mjs';
 import { normPath, samePath } from '../../lib/platform.mjs';
-import { cdpRead } from '../cdp.mjs';
+import { readScope } from '../read-scope.mjs';
 import { fusionProject } from '../fusion/state.mjs';
 import { safeHomePath, projectList, createProjectFolder } from './project-paths.mjs';
 
@@ -27,7 +27,7 @@ export const methods = {
     const captureImageProject = project => { imageProject = project; };
     const roots = knownRoots ?? await runAdapterMethod(this, 'currentRoots', captureImageProject);
     binding.assertCurrent(this);
-    cdpRead.getStore()?.throwIfAborted();
+    readScope.getStore()?.throwIfAborted();
     if (this.connectionView && !this.connectionView.matchesDelivery()) throw new Error('连接已移交');
     SessionBinding.commit(this, { sessionProject: Object.freeze({ selection: binding.key, generation: binding.sel,
       imageProject: imageProject ? Object.freeze({ ...imageProject }) : null,
@@ -48,7 +48,7 @@ export const methods = {
     return !!target && roots.some(project => !project.host && fusionProject(project.root)?.id === target);
   },
   async useProject(folder, newSession = false, threadId = '', _title = '', _window = '', { app = this.app } = {}) {
-    cdpRead.getStore()?.throwIfAborted();
+    readScope.getStore()?.throwIfAborted();
     const { real } = safeHomePath(folder);
     return this.attach({ id: app, project: { root: real }, newSession, threadId });
   },

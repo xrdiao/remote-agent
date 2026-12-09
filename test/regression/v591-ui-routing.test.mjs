@@ -11,7 +11,7 @@ const { resolveRoute } = await import('../../server/routes.mjs');
 const { dispatchAgentControl } = await import('../../server/agent/control.mjs');
 const { methods: menus } = await import('../../server/agent/menus.mjs');
 const { bindingMethods } = await import('../../server/session/navigation.mjs');
-const { cdpRead } = await import('../../server/cdp.mjs');
+const { readScope } = await import('../../server/read-scope.mjs');
 const { devinAcpChat } = await import('../../server/drivers/devin/acp/ui.mjs');
 const { grokUi } = await import('../../server/drivers/cursor/acp/ui.mjs');
 const { claudeAccountUsage } = await import('../../server/drivers/claude/transcript.mjs');
@@ -19,7 +19,7 @@ const { claudeAccountUsage } = await import('../../server/drivers/claude/transcr
 const source = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
 function view(app, nativeTransport = '') {
   const sent = [];
-  return { app, nativeTransport, cdp: null, editorCdp: null, sel: 1, threadId: 'fixture', windowId: 'backend',
+  return { app, nativeTransport, sel: 1, threadId: 'fixture', windowId: 'backend',
     connectionView: { matchesDelivery: () => true }, sent, emit: m => sent.push(m), liveRead: () => false,
     selectionKey() { return [this.app, this.windowId, this.threadId].join('|'); },
     withFocus() { assert.fail('backend route requested desktop focus'); },
@@ -65,7 +65,7 @@ test('windowless usage accepts live delivery and drops aborted or replaced selec
   await menus.fetchUsage.call(s, { manual: false });
   assert.equal(s.sent.length, 1);
   assert.equal(s.sent[0].t, 'usage');
-  await cdpRead.run(AbortSignal.abort(), () => menus.fetchUsage.call(s, { manual: false }));
+  await readScope.run(AbortSignal.abort(), () => menus.fetchUsage.call(s, { manual: false }));
   s.connectionView.matchesDelivery = () => false;
   await menus.fetchUsage.call(s, { manual: false });
   assert.equal(s.sent.length, 1);

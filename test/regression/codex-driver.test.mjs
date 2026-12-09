@@ -6,7 +6,7 @@ import test from 'node:test';
 import { createCodexDriver } from '../../server/drivers/codex/driver.mjs';
 import { assertDriverReceipt, DRIVER_CONTRACT_VERSION, TaskAdapterError } from '../../server/drivers/contract.mjs';
 import { submitCodexNative, cancelCodexNative, answerCodexNative, updateCodexNativeSettings } from '../../server/drivers/codex/operations.mjs';
-import { failDesktopTask } from '../../server/drivers/shared/desktop-task-errors.mjs';
+import { failDesktopTask } from '../../server/drivers/shared/native-task-errors.mjs';
 
 assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
 // Bootstrap the shared entry facade as the relay does before opening the registry.

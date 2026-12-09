@@ -1,15 +1,7 @@
-import { spawn } from 'node:child_process';
-import path from 'node:path';
-import os from 'node:os';
-import { access } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { IS_WIN, IS_MAC, installDirs } from '../lib/platform.mjs';
 import { listWindows } from './windows.mjs';
-import { EDITORS } from './config.mjs';
 import { agentDefinitions, connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const AGENTS = EDITORS.map(editor => editor.app).filter(app => !isHeadlessAgent(app));
+const AGENTS = connectionAgentIds.filter(app => agentDefinitions[app]?.ui?.nativeLauncher);
 // An app already being launched never spawns a second process, across sessions too.
 // Later callers join the in-flight launch and get its result instead of silence.
 const inFlight = new Map();
@@ -31,7 +23,7 @@ export function takeLaunched(app) {
 // then re-probes so the connection overlay updates. Never awaits the caller's
 // command queue — callers run this detached.
 export function launchAgents(s, apps, probe) {
-  const requested = (Array.isArray(apps) ? apps : []).map(a => String(a).toLowerCase()).filter(a => AGENTS.includes(a) || agentDefinitions[a]?.ui?.nativeLauncher);
+  const requested = (Array.isArray(apps) ? apps : []).map(a => String(a).toLowerCase()).filter(a => AGENTS.includes(a));
   const targets = Array.isArray(apps) && apps.length ? [...new Set(requested)] : AGENTS;
   const fresh = targets.filter(a => !inFlight.has(a));
   if (fresh.length) {
@@ -44,8 +36,7 @@ export function launchAgents(s, apps, probe) {
     .then(async results => {
       s.emit({ t: 'launchResult', results });
       probe?.();
-      // The debug port answers before the app registers its window targets; keep probing
-      // for a while so the overlay flips to connected instead of staying "未连接".
+      // The native service may take a moment to become discoverable.
       const starting = results.filter(r => r.status === 'started').map(r => r.app);
       for (const a of starting) launched.set(a, Date.now());
       for (let i = 0; starting.length && i < 10; i++) {
@@ -72,51 +63,18 @@ async function headlessAgents() {
 let detecting = null;
 // Installation checks reuse the launcher resolvers, without starting applications.
 export function detectAgents() {
-  if (!detecting) detecting = runLaunchers([...AGENTS, ...connectionAgentIds.filter(app => agentDefinitions[app]?.ui?.nativeLauncher)], true).then(async results => {
+  if (!detecting) detecting = runLaunchers(AGENTS, true).then(async results => {
     return results.map(r => {
-      const { nativeLauncher } = agentDefinitions[r.app].ui;
       return { ...r,
       installed: r.status === 'missing' ? false : ['installed', 'running', 'reused'].includes(r.status) ? true : null,
       running: ['running', 'reused'].includes(r.status),
-      launchSupported: r.launchSupported ?? (!!nativeLauncher || !IS_MAC),
+      launchSupported: r.launchSupported ?? true,
     }; }).concat(await headlessAgents());
   }).finally(() => { detecting = null; });
   return detecting;
 }
 
 async function runLaunchers(apps, probe = false) {
-  const native = apps.filter(app => agentDefinitions[app]?.ui?.nativeLauncher);
-  if (native.length) {
-    const { getUiAdapter } = await import('./agents/registry.mjs');
-    const editors = apps.filter(app => !native.includes(app));
-    const [direct, desktop] = await Promise.all([
-      Promise.all(native.map(app => getUiAdapter(app).adapter.launch(probe))),
-      editors.length ? runLaunchers(editors, probe) : [],
-    ]);
-    return apps.map(app => [...direct, ...desktop].find(row => row.app === app));
-  }
-  if (IS_MAC) {
-    if (!probe) return apps.map(app => ({ app, status: 'unsupported' }));
-    return Promise.all(apps.map(async app => {
-      const dirs = installDirs(app).flatMap(dir => [dir, dir.replace('/Applications/', path.join(os.homedir(), 'Applications') + '/')]);
-      const found = await Promise.all(dirs.map(dir => access(dir).then(() => true, () => false)));
-      return { app, status: found.some(Boolean) ? 'installed' : 'missing' };
-    }));
-  }
-  const cmd = IS_WIN ? 'powershell' : 'bash';
-  const args = IS_WIN
-    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'window_start', 'start-agents.ps1'), '-Apps', apps.join(','), ...(probe ? ['-ProbeOnly'] : [])]
-    : [path.join(ROOT, 'ubuntu_start', 'start-agents.sh'), ...(probe ? ['--probe'] : []), ...apps];
-  const out = await new Promise(resolve => {
-    let buf = '';
-    const done = () => { clearTimeout(timer); resolve(buf); };
-    const timer = setTimeout(() => { try { child.kill(); } catch {} done(); }, 45000);
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-    child.stdout.on('data', d => { buf += d; });
-    child.on('close', done);
-    child.on('error', done);
-  });
-  const seen = new Map();
-  for (const m of out.matchAll(/^RESULT (\S+) (\S+)\s*$/gm)) seen.set(m[1], m[2]);
-  return apps.map(app => ({ app, status: seen.get(app) || 'failed' }));
+  const { getUiAdapter } = await import('./agents/registry.mjs');
+  return Promise.all(apps.map(app => getUiAdapter(app).adapter.launch(probe)));
 }

@@ -11,10 +11,3 @@ export function agentErrorMessage(app, error) {
   const name = agentDefinitions[app]?.ui?.quotaLabel || (agentDefinitions[app]?.role === 'orchestrator' && agentDefinitions[app].name) || app || 'Agent';
   return `${name} 账号额度或频率限制，当前请求未发送成功。请等待额度重置、升级套餐或切换账号后重试。`;
 }
-
-export async function tapCss(cdp, x, y, button = 'left') {
-  const base = { x, y, button, clickCount: 1 };
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
-}
