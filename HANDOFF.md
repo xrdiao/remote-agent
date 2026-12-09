@@ -1,33 +1,26 @@
 # Remote Agent 当前交接
 
-## 开发候选
+## 唯一正式主线
 
-工作树 `/home/lihe/atest/ra-core-unify`，分支 `refactor/slim-architecture`，本轮基线 `18a9123c`，候选运行时指纹 `718863dd906bcb75de6a6732b11b43294a472848914c216ed2ab97b9bbed85ce`。Fusion 主 Agent 用一次 `dispatch` 并行派工，一次 `deliver` 持久化实际核对与交付。短只读派工和续做允许在当前轮次接收结果。外部 Agent 直接按 `next_call` 等结果或处理待办。PWA 展示同一工作流。使用说明见 [Fusion Agent](docs/integrations/fusion-agent.md) 和 [RA MCP](docs/integrations/ra-mcp.md)。
+`v611` 是唯一开发和发布主线，工作树为 `/home/lihe/atest/ra-core-unify`。运行版本为 `ae24bde0529723c348bf6a93c7573fbd7353ed11`，产品指纹为 `15202297033cbd8418cc4dc1c3862107c70096ee55fd68ddbbd311a29a3ad553`。历史分支按归档使用。后续版本从同一工作树、当前主线串行接续，正式目录只加载冻结制品。长期约定见 [AGENTS](AGENTS.md)。
 
-### lihe 隔离验收
+## 正式运行
 
-同题输入为两个文件，两个真实 Codex Worker 并行只读，主控核对独立文件回读，合计 124。下表计时为 MCP 入账至持久交付，调用数包含发现及最终详情证据读取。
+| 设备 | 版本 | Node / Rust PID | 2026-12-09（UTC+8） | 核对 |
+| --- | --- | --- | --- | --- |
+| lihe | v611 / `ae24bde0` | 471860 / 471879 | 14:11:51 | `NRestarts=0`，线上 Fusion 两个原生结果经主控核对后交付 124 |
+| NUC | v611 / `ae24bde0` | 2113955 / 2113978 | 14:15:44 | `NRestarts=0`，MCP 写入、读回和回执通过，保护摘要 4/4 |
+| sysu | v611 / `ae24bde0` | 93765 / 93788 | 14:16:56 | `NRestarts=0`，MCP 写入、读回和回执通过，OpenCode 独立用户单元 |
+| Windows DXR | v611 / `ae24bde0` | 25540 / 53596 | 14:18:48 就绪，14:19:44 确认 | Rust stdio，MCP 创建、哈希补丁、读回、回执通过 |
+| rong Linux Lite | v611 / `ae24bde0` | 隔离容器 | 本轮 | x86-64、1 核、512 MiB，OAuth 实际配对、文件、命令和回执测试通过 |
+| rong Android | 原生调试包 1.4.1 / v611 PWA | API 30 x86-64 模拟器 | 本轮 | APK 构建、安装和冷启动通过，Android 客体通过正式 HTTPS 读到 v611 应用壳 |
 
-| 样本 | 主控 / Worker | 耗时 | 外部 MCP | 主控 Fusion 读 / 写 | 派工工具结果 |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 基线 `18a9123c` | medium / low | 31.67 s | 5 | 0 / 2 | 2,246 B |
-| 候选两次 | medium / low | 29.88、32.67 s | 各 4 | 各 0 / 2 | 1,373、1,290 B |
-| 候选低成本样本 | low / low | 26.43 s | 4 | 0 / 2 | 1,314 B |
+rong 的发布范围是边缘和安卓测试环境。Android 验收覆盖模拟器，实体手机与手机原生控制权限待实机验证。lihe 正式同题的端到端耗时为 143.77 s。两项原生执行受两个历史 MCP 席位占用影响先后完成。隔离同题耗时 28.35 s，执行区间重叠 5.10 s。
 
-同一 alpha Worker 在原线程续做，仍交付合计 124。一次短续做由两个主控轮次减至一个，耗时从 32.27 s 到 28.41 s。基础同题的 medium 样本有波动，回执体积和调用轮次为直接可核实的改进。
+## 证据与维护
 
-复验覆盖真实原生审批、同键重放、过期选项、缺失文件、用户答复、`UNKNOWN` 沿原 Attempt 恢复，以及普通 RA MCP 和签名 PWA 在原生线程读回结果。签名工作流从规划读到交付。Headless Chrome 在隔离本机地址仍停在 `about:blank`，浏览器渲染留待可用环境复验。
+静态门禁通过，Node 回归 647 项通过，Unix socket 与继承 stdio 各 162 项契约通过，Rust 单元 2 项通过，差分为 0。融合、普通 MCP、签名 PWA、原生会话读回、审批、失败提问与原 Attempt 对账均有隔离证据。
 
-Peer 本轮仍限定 lihe 的两个隔离 Relay。OpenCode 1.18.34 原生读取目标文件后，源主控用独立签名回读核对并持久交付 86，耗时 98.02 s。另一次回执缺失保留为 `UNKNOWN`。成功样本的额外 OpenCode 历史直读超时，保留源中继原始交付、目标执行日志和对应原生 ID。
+lihe 候选证据在 `_shots/v611/`，正式验收在 `~/atest/ra-agent-workspace/v611/cut-r2/`。NUC、sysu 的本机证据在各自 `~/atest/ra-agent-workspace/v611/`，Windows 在 `%LOCALAPPDATA%\RemoteAgent\ra-v611\`，rong 在 `~/atest/ra-agent-workspace/_shots/v611/`。详细修复、切版过程和回退入口见 [v611 发布记录](docs/repair/v611-unified-release.md)。
 
-离线回归 643 项、Rust 契约 162 项，`npm run check` 全通过。旧 `page-exports` 已随编辑器 CDP 路由退役，当前检查执行 `app-globals`、应用壳、驱动和架构门禁。原始证据、过程日志和源码指纹位于 `_shots/fusion-contract-20261209/`。
-
-## 正式状态
-
-| 主机 | 产品提交 | 运行状态 |
-| --- | --- | --- |
-| lihe | `ea77471a` | PWA v610，Node / Rust 370011 / 370030，`NRestarts=0` |
-| NUC / sysu | `6c91396f` | 上轮记录为 PWA v605 |
-| Windows DXR | `35d742e4` | 上轮正式记录，另有离线 MCP x64 制品 |
-
-本轮仅操作 lihe 候选与隔离环境。lihe 正式运行目录为 `/home/lihe/atest/ra-agent-workspace/fusion-agent-cut-lihe-op-20261209/source`。切版回执、冻结指纹、线上冒烟及回退资料位于其父目录。NUC 与 sysu 上轮资料位于各自的 `~/atest/ra-agent-workspace/mcp-contract-6c91396f/`。上一版交接中的详细切换、回退及双内核归档索引见 Git 提交 `18a9123c` 的 `HANDOFF.md`。
+外部接口沿 [RA MCP](docs/integrations/ra-mcp.md) 和 [Fusion Agent](docs/integrations/fusion-agent.md) 使用。实机和生产证据不互相替代，后续先检查目标机联机状态和实际在途任务。
