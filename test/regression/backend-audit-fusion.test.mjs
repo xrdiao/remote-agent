@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FusionAgent } from '../../server/fusion/agent.mjs';
-import { FusionRunner, batchReviewReady } from '../../server/fusion/runner.mjs';
+import { FusionRunner, batchReviewReady, fusionWakePrompt } from '../../server/fusion/runner.mjs';
 import { collaborateWithActiveTurns, collaborationInbox, communicate, mainCollaborationActor, workerCollaborationTools } from '../../server/fusion/collaboration.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { applyFusionControl, fusionDeliveryIssue } from '../../server/fusion/control.mjs';
@@ -521,7 +521,7 @@ test('a Worker reply wakes the active native binding and keeps the original turn
   const { run, attemptId } = workspace('worker-native-steer');
   const context = { native: { threadId: native.threadId } };
   const provider = {
-    async steerCollaboration(actual, target, message, pending) {
+    async steerCollaboration(actual, target, [message], pending) {
       assert.equal(actual, context);
       assert.equal(target.turnId, native.turnId);
       assert.equal(message.text, 'use result');
@@ -537,4 +537,61 @@ test('a Worker reply wakes the active native binding and keeps the original turn
   assert.equal(collaborationInbox(run, 'work-id', 'worker-id').length, 0);
   assert.equal(run.events.find(row => row.id === message.id).deliveredTo, native.turnId);
   assert.equal(run.effects.filter(row => row.kind === 'collaboration-steer').length, 1);
+});
+
+
+test('work roster and wake preserve teammate identities without repeating the original goal', async () => {
+  const { run, attemptId } = workspace('open-collaboration-wake');
+  const runner = silentRunner(run, {});
+  runner.commit(next => {
+    next.works[0].goal = 'ORIGINAL GOAL '.repeat(100);
+    next.works[0].title = 'A short title';
+    next.tasks[0].goal = 'inspect sample';
+    next.tasks[0].status = 'awaiting_review';
+  });
+  const sender = { id: 'worker-id', attemptId, turnId: native.turnId, workId: 'work-id' };
+  const receipt = await communicate(run, sender, { op: 'send', kind: 'proposal', text: 'try a different sample', clientRequestId: 'proposal-id' });
+  assert.deepEqual(receipt.work.tasks[0], { id: 'task-id', taskId: 'task-id', workerId: 'worker-id',
+    status: 'awaiting_review', goal: 'inspect sample', app: 'codex', host: 'local' });
+  await assert.rejects(communicate(run, sender, { op: 'send', kind: 'help', text: 'try a different sample',
+    clientRequestId: 'proposal-id' }), /request_conflict/);
+  const prompt = fusionWakePrompt(run, [], run.events.filter(event => event.data.kind === 'proposal'), []);
+  assert.match(prompt, /本次新事件.*协作消息.*proposal.*inspect sample.*当前工作项与任务.*reported/s);
+  assert.doesNotMatch(prompt, /ORIGINAL GOAL|本次输入|awaiting_review/);
+});
+
+test('pending native tool delays one wake, then collaboration messages are steered in one batch', async () => {
+  const { run, attemptId } = workspace('collaboration-batch');
+  const context = { native: { threadId: 'main-thread' } };
+  let deliveries = 0, recheck;
+  const provider = {
+    async steerCollaboration(_context, native, messages, pending) {
+      deliveries++;
+      assert.equal(native.turnId, 'main-turn');
+      assert.ok(pending());
+      assert.deepEqual(messages.map(m => m.kind), ['help', 'proposal']);
+      return { thread: native.threadId, turnId: native.turnId };
+    },
+  };
+  const runner = silentRunner(run, { providerFor: () => provider });
+  runner.commit(next => {
+    const main = newFusionAttempt(next, null, null, 'main');
+    Object.assign(main, { status: 'running', bindingId: next.main.bindingId, workId: 'work-id',
+      native: { threadId: 'main-thread', turnId: 'main-turn' } });
+  });
+  runner.controller.context = context;
+  runner.controller.pending.set('tool', {});
+  runner.rescanCollaboration = delayMs => { recheck = delayMs; };
+  const actor = { id: 'worker-id', attemptId, turnId: native.turnId, workId: 'work-id' };
+  await communicate(run, actor, { op: 'send', kind: 'help', text: 'need assistance', clientRequestId: 'help' });
+  await communicate(run, actor, { op: 'send', kind: 'proposal', text: 'try again', clientRequestId: 'proposal' });
+  collaborateWithActiveTurns(runner);
+  assert.equal(recheck, 250);
+  assert.equal(deliveries, 0);
+  runner.controller.pending.clear();
+  collaborateWithActiveTurns(runner);
+  for (let i = 0; i < 100 && collaborationInbox(run, 'work-id', 'main').length; i++) await delay(10);
+  assert.equal(deliveries, 1);
+  assert.equal(collaborationInbox(run, 'work-id', 'main').length, 0);
+  assert.equal(run.effects.find(row => row.kind === 'collaboration-steer').data.messageIds.length, 2);
 });

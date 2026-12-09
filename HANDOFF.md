@@ -1,16 +1,16 @@
 # Remote Agent 当前交接
 
-## 正式基线与隔离候选
+## Fusion v612 正式基线与新候选
 
-`v611` 正式主线工作树为 `/home/lihe/atest/ra-core-unify`。本轮核对 lihe `ra-kernel.service` PID 1405、`NRestarts=0`，实际冻结 Git `d5b270ebedf5cd64f4773f1baf42c94f1b9fe917`，产品指纹 `839543954b0c79ea5b61da7054937b58fae9a7bcbf2e14481438153ec3205fc4`。冻结路径为 `/home/lihe/atest/ra-agent-workspace/v611/cut-occupancy-pools/source`。
+lihe 正式服务运行 v612，Git `7986d392`，冻结目录 `/home/lihe/atest/ra-agent-workspace/v612/cut-fusion-open-7986d392/source`。开工核对 Node PID 229808，`NRestarts=0`。
 
-Fusion 开放协作候选在独立 worktree `/home/lihe/atest/ra-fusion-open-v611` 的 `fusion/open-collaboration-v611` 分支，PWA 候选版本 v612。审计见 [Fusion 开放协作审计](docs/repair/fusion-open-audit.md)，测试和 Provider 矩阵见 [候选验收](docs/repair/fusion-open-verification.md)。真实 Codex 消息、复用、取消、自动唤醒、lihe 到 sysu 的隔离签名直连及 UNKNOWN 原请求核对证据存于 `_shots/fusion-open/`。切换待用户确认。Cursor 隔离派发缺原生认证，Devin 缺模型候选，Claude 缺原生认证。AGY、OpenCode 的 Worker 使用续接 inbox。
+集中调度与分布式协作候选位于 `/home/lihe/atest/ra-fusion-distributed-v612`，分支 `fusion/distributed-v612`，PWA 资产版本 v613。详见 [候选变更及验证](docs/repair/fusion-distributed.md)，原始证据位于 `_shots/distributed/`。等待人工审核，正式服务继续运行 v612。
 
 ## 正式运行
 
 | 设备 | 版本 | Node / Rust PID | 2026-12-09（UTC+8） | 核对 |
 | --- | --- | --- | --- | --- |
-| lihe | v611 / `d5b270eb` | 1405 / 2253 | 本轮复核 | `NRestarts=0`，3939 由 `ra-kernel.service` 在冻结路径提供 |
+| lihe | v612 / `7986d392` | 229808 / 见正式服务 | 本轮复核 | `NRestarts=0`，3939 由 `ra-kernel.service` 在冻结路径提供 |
 | NUC | v611 / `ae24bde0` | 2113955 / 2113978 | 14:15:44 | `NRestarts=0`，MCP 写入、读回和回执通过，保护摘要 4/4 |
 | sysu | v611 / `ae24bde0` | 93765 / 93788 | 14:16:56 | `NRestarts=0`，MCP 写入、读回和回执通过，OpenCode 独立用户单元 |
 | Windows DXR | v611 / `ae24bde0` | 25540 / 53596 | 14:18:48 就绪，14:19:44 确认 | Rust stdio，MCP 创建、哈希补丁、读回、回执通过 |

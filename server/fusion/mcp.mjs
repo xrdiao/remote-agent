@@ -145,6 +145,7 @@ export class FusionMcpServer {
     await this.send(pending.response, pending.id, {
       content: result.contentItems.map(item => ({ type: 'text', text: item.text })), isError: !result.success,
     });
+    return true;
   }
 }
 

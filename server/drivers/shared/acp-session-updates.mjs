@@ -23,7 +23,9 @@ export function appendAcpUpdate(rows, update, { messageId, validToolId, displayP
 }
 
 export function rememberAcpTool(tools, update) {
-  tools.set(update.toolCallId, { ...tools.get(update.toolCallId), ...update });
+  const previous = tools.get(update.toolCallId);
+  tools.set(update.toolCallId, { ...previous, ...update,
+    ...(update._meta && { _meta: { ...previous?._meta, ...update._meta } }) });
 }
 
 export const acpModelCategories = Object.freeze({ model: 'model', thought_level: 'effort' });

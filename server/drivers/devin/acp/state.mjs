@@ -150,10 +150,10 @@ export class DevinAcpRuntime extends AcpRuntime {
     this.releasePending.delete(id);
   }
 
-  async create(binding, authorize) {
+  async create(binding, authorize, mcpServers = []) {
     const cwd = await devinProject(binding.projectPath), client = await this.connect();
     await authorize?.();
-    const result = await client.call('session/new', { cwd, mcpServers: [],
+    const result = await client.call('session/new', { cwd, mcpServers,
       _meta: { 'cognition.ai/persistOnCreate': true } });
     if (!nativeId(result?.sessionId)) throw acpError('outcome_unknown', 'native_creation_identity_mismatch');
     const exact = { ...binding, threadId: devinThread(result.sessionId), nativeSessionId: devinThread(result.sessionId) };
@@ -174,7 +174,7 @@ export class DevinAcpRuntime extends AcpRuntime {
     try {
       const { model, effort } = configuration(reply.configOptions);
       const items = model?.items.length ? model.items : model ? [{ value: model.value, label: model.value }] : [];
-      return items.map(item => ({ id: item.value, label: item.label,
+      return items.map(item => ({ id: item.value, label: item.label, isDefault: item.value === model?.value,
         efforts: (effort?.items || []).map(choice => ({ id: choice.value, label: choice.value, title: choice.label })) }));
     } finally { await this.release(client, devinThread(reply.sessionId)); }
   }

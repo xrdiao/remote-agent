@@ -287,7 +287,8 @@ export function fusionEffect(controller, kind, data, id = crypto.randomUUID()) {
 }
 export function newFusionAttempt(controller, task, assignment, kind = 'task') {
   const attempt = { id: crypto.randomUUID(), taskId: task?.id || '', workId: task?.workId || '', assignmentId: assignment?.id || '',
-    kind, app: assignment?.app || controller.main.app, model: assignment?.model || controller.main.model,
+    kind, app: assignment?.app || controller.main.app, model: assignment?.model ?? controller.main.model,
+    ...((assignment || controller.main).explicitSettings && { explicitSettings: (assignment || controller.main).explicitSettings }),
     effort: assignment?.effort ?? controller.main.effort, created: Date.now(), status: 'queued', submission: 'not_submitted', bindingId: '',
     native: null, acceptedAt: null, endedAt: null, result: null, usage: null, baseline: null, changes: null };
   if (kind === 'main') attempt.workExecutions = [];

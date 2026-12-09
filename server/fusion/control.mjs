@@ -1,3 +1,4 @@
+import { collaborationTasks, collaborationState } from './collaboration.mjs';
 import { normalizeFusionQuestionOptions } from './contract.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -426,7 +427,8 @@ function taskExecution(run, override = {}, prompt, prior = run.main) {
   const first = candidate?.efforts[0];
   const effort = override.effort ?? (app === prior.app && model === prior.model ? prior.effort : undefined)
     ?? candidate?.defaultEffort ?? first?.id ?? first ?? '';
-  return { app, model, effort, input: prompt ?? override.input ?? '' };
+  return { app, model, effort, input: prompt ?? override.input ?? '',
+    ...(run.projectScoped && { explicitSettings: { model: Boolean(override.model), effort: Boolean(override.effort) } }) };
 }
 function taskCost(run, execution) {
   return { reason: '原生模型目录，金额未确认。', sources: run.capabilities.filter(row =>
@@ -463,6 +465,7 @@ function assign(controller, work, task, execution, cost, selection, providers) {
   task.workerId = agent.id;
   const assignment = { id: crypto.randomUUID(), taskId: task.id, agentId: agent.id,
     app: execution.app, model: execution.model, effort: execution.effort || '', input: execution.input,
+    ...(execution.explicitSettings && { explicitSettings: execution.explicitSettings }),
     ...(controller.budget || !controller.projectScoped ? { cost } : {}),
     ...(selection ? { workerSelection: selection } : {}), planId: work.planId, created: Date.now() };
   controller.assignments.push(assignment); task.assignmentIds.push(assignment.id);
@@ -755,7 +758,10 @@ export function applyFusionControl(controller, action, native, { providers = fus
 }
 
 export function fusionControllerPrompt() {
-  return '你是 Fusion 主 Agent。工作台提供原生资源和任务状态、派发、会话续接、消息、取消与交付。协作方式由你依据用户目标和项目说明决定。遵循工作区授权和原生权限。';
+  return '你是 Fusion 主 Agent。ra_fusion 的 communicate 用于读取收件箱、查看分工和发送消息。'
+    + 'Worker 挂载 ra_fusion_collaborate 时可查看队友、通信、求助和提议。Codex 支持运行中插话，其他本机驱动通过工具或下轮收件箱接收；'
+    + '远端 OpenCode Peer Worker 仅在续接输入收到收件箱，运行中协作工具不可用。'
+    + '派发、续接、取消和交付由主 Agent 按用户目标与项目说明决定。遵循工作区授权和原生权限。';
 }
 
 const WORKER_RULES = '你是 Fusion Worker。遵循项目 AGENTS.md 和已授权范围。read 为只读，write 限于 scope。保留原生审批。使用指定目录。派发权属于主 Agent，Worker 不得启动其他 Agent。不得创建 worktree、合并、提交、推送、发布，或修改其他任务及普通会话。\n';
@@ -778,13 +784,19 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
   const binding = controller.bindings.find(row => row.id === attempt.bindingId);
   const previous = binding && controller.attempts.findLast(row => row.id !== attempt.id && row.bindingId === binding.id
     && row.native?.threadId === binding.threadId && row.submission === 'accepted' && row.acceptedAt && row.endedAt);
-  const policy = contextHash(WORKER_RULES), known = previous?.promptContext?.version === 1 && previous.promptContext.policy === policy;
+  const collaboration = binding?.remote ? '本远端会话通过后续轮次的 inbox 接收协作消息。'
+    : '挂载 ra_fusion_collaborate 时，可查看队友分工、读取收件箱、共享中间成果、求助或向主 Agent 建议新任务及协作调整，按需使用。';
+  const rules = WORKER_RULES + collaboration + '\n';
+  const policy = contextHash(rules), known = previous?.promptContext?.version === 1 && previous.promptContext.policy === policy;
   const sameTask = known && previous.taskId === task.id;
   const changed = Object.fromEntries(Object.entries(fields).filter(([key]) => !sameTask || previous.promptContext.fields[key] !== hashes[key]));
   const inputs = task.inputs.filter(input => attempt.inputIds?.includes(input.id)).map(({ id, text }) => ({ id, text }));
-  const payload = { taskId: task.id, attemptId: attempt.id, ...(known ? { basedOn: previous.id } : {}), ...changed,
+  const payload = { taskId: task.id, attemptId: attempt.id, self: { workerId: task.workerId, taskId: task.id },
+    ...(known ? { basedOn: previous.id } : {}), ...changed,
+    teammates: collaborationTasks(controller, task.workId).filter(row => row.id !== task.id)
+      .map(({ id, ...row }) => ({ ...row, status: collaborationState(row.status) })),
     ...(assignment.input ? { input: assignment.input } : {}), ...(inputs.length ? { inputs } : {}), ...(inbox.length && { inbox }) };
-  return { prompt: (!known ? WORKER_RULES : sameTask ? '同一任务续接，以下包含本轮输入及变更字段。\n' : '同一原生会话中的新任务。\n')
+  return { prompt: (!known ? rules : sameTask ? '同一任务续接，以下包含本轮输入及变更字段。\n' : '同一原生会话中的新任务。\n')
       + JSON.stringify(payload),
     context: { version: 1, policy, fields: hashes, mode: !known ? 'full' : sameTask ? 'delta' : 'task', basedOn: known ? previous.id : null } };
 }

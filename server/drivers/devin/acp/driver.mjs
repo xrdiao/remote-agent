@@ -5,7 +5,7 @@ export { turnIds, unsupportedAcp };
 
 export function createDevinAcpDriver(runtime = devinAcp) {
   return createAcpDriver(runtime, {
-    create: (binding, { beforeCreate }) => runtime.create(binding, beforeCreate),
+    create: (binding, { beforeCreate, mcpServers }) => runtime.create(binding, beforeCreate, mcpServers),
     async manageSession(binding, { action, title, authorize }) {
       if (action === 'actions') {
         const row = await runtime.exact(binding);

@@ -4,7 +4,7 @@ const fusionStatus = value => I18N.tr(({
   ready: '等待目标', planning: '主控拆分', executing: 'Worker 执行', verifying: '主控核对', delivered: '已交付',
   running: '运行中', waiting: '等待结果', awaiting_input: '需要输入', awaiting_user: '需要输入',
   queued: '排队中', preparing: '准备中', submitting: '提交中', unknown: '结果待核对',
-  awaiting_review: '待验收', accepted: '已验收', needs_work: '待补做', blocked: '执行阻塞',
+  awaiting_review: '已回报', accepted: '已验收', needs_work: '待补做', blocked: '执行阻塞',
   failed: '执行失败', stopping: '正在停止', stopped: '已停止', cancelled: '已取消',
   recovering: '核对执行', completed: '已完成',
 })[value] || value || '');

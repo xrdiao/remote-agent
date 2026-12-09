@@ -4,6 +4,29 @@ import { runNativeEffect } from './effects.mjs';
 import { commitFusion, flushFusion, fusionAttemptWorkIds, fusionEvent } from './state.mjs';
 
 export const COLLABORATION_MESSAGE = 'collaboration_message';
+const messageKinds = ['info', 'help', 'proposal'];
+export const collaborationKind = event => event.data.kind ?? 'info';
+export const collaborationState = status => status === 'awaiting_review' ? 'reported' : status;
+export const goalSummary = goal => Array.from(String(goal || '').replace(/\s+/g, ' ').trim()).slice(0, 160).join('');
+
+export function collaborationTasks(run, workId) {
+  return run.tasks.filter(task => task.workId === workId).sort((a, b) =>
+    Number(['queued', 'preparing', 'submitting', 'running', 'stopping', 'unknown'].includes(a.status))
+    - Number(['queued', 'preparing', 'submitting', 'running', 'stopping', 'unknown'].includes(b.status)))
+    .slice(-24).map(task => {
+      const assignment = run.assignments.findLast(row => row.taskId === task.id);
+      return { id: task.id, taskId: task.id, workerId: task.workerId, status: task.status, goal: goalSummary(task.goal),
+        app: assignment?.app, host: task.workerProject?.host || run.works.find(w => w.id === workId)?.project?.host || 'local' };
+    });
+}
+
+export function collaborationEnvelope(run, event) {
+  const { id, at, data } = event;
+  const attempt = run.attempts.find(row => row.id === data.attemptId);
+  const task = run.tasks.find(row => row.id === attempt?.taskId);
+  return { id, at, ...data, kind: collaborationKind(event),
+    ...(task && { taskId: task.id, taskGoal: goalSummary(task.goal) }) };
+}
 const text = { type: 'string' };
 const references = { type: 'array', maxItems: 8, items: { ...text, maxLength: 256 } };
 const ack = { type: 'array', maxItems: 12, items: text };
@@ -13,6 +36,7 @@ export const collaborationInput = {
     op: { type: 'string', enum: ['send', 'read'] },
     to: { ...text, description: 'main or a Worker ID in the current work item. Workers default to main.' },
     clientRequestId: { ...text, description: 'Stable request ID for send.' },
+    kind: { type: 'string', enum: messageKinds, description: 'info shares updates or references, help requests assistance, proposal suggests a task or coordination change.' },
     text: { ...text, maxLength: 4096 }, references, ack,
   },
 };
@@ -32,7 +56,7 @@ const workerInWork = (run, workerId, workId) => run.tasks.some(row => row.worker
 
 export function collaborationInbox(run, workId, recipient) {
   return collaborationMessages(run, workId, recipient).filter(event => !event.deliveredTo).slice(0, 12)
-    .map(({ id, at, data }) => ({ id, at, ...data }));
+    .map(event => collaborationEnvelope(run, event));
 }
 
 export function acknowledgeCollaboration(run, workId, actor, ids) {
@@ -60,8 +84,8 @@ export async function communicate(run, actor, input, wake) {
   let entry;
   if (input.op === 'send') {
     const to = input.to ?? 'main', content = input.text ?? '';
-    const refs = input.references ?? [];
-    if (!validText(to, 100) || to === actor.id || !validText(input.clientRequestId, 128)
+    const refs = input.references ?? [], kind = input.kind ?? 'info';
+    if (!messageKinds.includes(kind) || !validText(to, 100) || to === actor.id || !validText(input.clientRequestId, 128)
         || !Array.isArray(refs) || refs.length > 8 || refs.some(ref => !validText(ref, 256))
         || (content !== '' && !validText(content, 4096)) || (!content && !refs.length))
       throw Error('fusion_collaboration_invalid_message');
@@ -69,7 +93,7 @@ export async function communicate(run, actor, input, wake) {
       .update(JSON.stringify([run.id, work.id, actor.id, input.clientRequestId])).digest('hex');
     entry = run.events.find(row => row.id === id);
     if (entry) {
-      if (JSON.stringify([entry.data.to, entry.data.text, entry.data.references]) !== JSON.stringify([to, content, refs]))
+      if (JSON.stringify([entry.data.to, entry.data.text, entry.data.references, collaborationKind(entry)]) !== JSON.stringify([to, content, refs, kind]))
         throw Error('fusion_collaboration_request_conflict');
     } else {
       if (to !== 'main' && !workerInWork(run, to, work.id)) throw Error('fusion_collaboration_recipient_out_of_scope');
@@ -80,7 +104,7 @@ export async function communicate(run, actor, input, wake) {
       entry = commitFusion(run, next => {
         acknowledgeCollaboration(next, work.id, actor, acknowledgements);
         return fusionEvent(next, COLLABORATION_MESSAGE, {
-          workId: work.id, from: actor.id, to, attemptId: actor.attemptId, text: content, references: refs,
+          workId: work.id, from: actor.id, to, attemptId: actor.attemptId, kind, text: content, references: refs,
         }, id);
       });
     }
@@ -93,8 +117,7 @@ export async function communicate(run, actor, input, wake) {
   return {
     ...(entry && { message: { id: entry.id, state: entry.deliveredTo ? 'received' : 'queued' } }),
     inbox: collaborationInbox(run, work.id, actor.id),
-    work: { id: work.id, status: work.status, tasks: run.tasks.filter(row => row.workId === work.id).slice(-24)
-      .map(({ id, workerId, status }) => ({ id, workerId, status })) },
+    work: { id: work.id, status: work.status, tasks: collaborationTasks(run, work.id) },
   };
 }
 
@@ -110,7 +133,7 @@ export function mainCollaborationActor(run, native, workId) {
 export function workerCollaborationTools({ run, binding, attemptId, active, wake }) {
   return {
     tools: [collaborationTool],
-    instructions: 'Fusion collaboration is scoped to the current work item. The inbox carries data and references. A queued message has no confirmed receipt.',
+    instructions: 'Within this work item, read shows teammates and the inbox. send can target main or a teammate workerId. kind can be info, help, or proposal. queued means awaiting confirmed receipt. References do not grant access.',
     async invoke({ tool, arguments: args, ...native }, signal) {
       try {
         const attempt = run.attempts.find(row => row.id === attemptId && row.kind === 'task' && row.bindingId === binding.id
@@ -132,33 +155,53 @@ export function workerCollaborationTools({ run, binding, attemptId, active, wake
 export function collaborateWithActiveTurns(runner) {
   const { run, agent, controller } = runner;
   if (run.stopRequested) return;
-  for (const message of collaborationMessages(run).filter(row => !row.deliveredTo)) {
-    const { data, id } = message;
-    const effectId = 'collaboration-steer:' + id;
-    if (run.effects.some(row => row.id === effectId || row.kind === 'collaboration-steer' && row.data.to === data.to
-      && (row.status === 'executing' || row.startedAt > Date.now() - 2000))) continue;
-    const main = data.to === 'main';
+  const effects = run.effects.filter(row => row.kind === 'collaboration-steer');
+  const attempted = new Set(effects.flatMap(row => row.data.messageIds || [row.data.messageId]));
+  const batches = new Map();
+  for (const message of collaborationMessages(run)) {
+    if (message.deliveredTo || attempted.has(message.id)) continue;
+    const key = JSON.stringify([message.data.workId, message.data.to]);
+    if (!batches.has(key)) batches.set(key, []);
+    batches.get(key).push(message);
+  }
+  for (const batch of batches.values()) {
+    const { workId, to } = batch[0].data;
+    const main = to === 'main';
     const attempt = run.attempts.findLast(row => row.status === 'running' && row.native?.turnId && !row.endedAt
       && !row.nativeTerminal && !row.stopRequested && (main
-        ? row.kind === 'main' && row.bindingId === run.main.bindingId && fusionAttemptWorkIds(run, row).includes(data.workId)
-        : row.kind === 'task' && row.workId === data.workId
-          && run.assignments.some(assignment => assignment.id === row.assignmentId && assignment.agentId === data.to)));
-    if (!attempt || (main ? attempt.eventIds : attempt.collaborationMessageIds)?.includes(id)) continue;
+        ? row.kind === 'main' && row.bindingId === run.main.bindingId && fusionAttemptWorkIds(run, row).includes(workId)
+        : row.kind === 'task' && row.workId === workId
+          && run.assignments.some(assignment => assignment.id === row.assignmentId && assignment.agentId === to)));
+    if (!attempt) continue;
     const live = main ? controller.context : agent.active?.get(attempt.id)?.context;
-    if (!live?.native || live.native.threadId !== attempt.native.threadId || main && controller.pending?.size) continue;
+    if (!live?.native || live.native.threadId !== attempt.native.threadId) continue;
+    const reserved = main ? attempt.eventIds : attempt.collaborationMessageIds;
+    const messages = batch.filter(row => !reserved?.includes(row.id)).slice(0, 6);
+    if (!messages.length) continue;
     const provider = agent.providerFor(live);
     if (!provider.steerCollaboration) continue;
-    const stillPending = () => !runner.closed && !run.stopRequested && run.events.some(event => event.id === id && !event.deliveredTo)
+    const previous = [...run.effects].reverse().find(row => row.kind === 'collaboration-steer' && row.data.to === to);
+    if (previous?.status === 'executing') continue; // Its completion wakes the runner.
+    const delay = Math.max(0, (previous?.startedAt ?? 0) + 2000 - Date.now());
+    if (delay || main && controller.pending?.size) {
+      const pendingKey = !delay && main ? JSON.stringify([...controller.pending.keys()]) : '';
+      runner.rescanCollaboration?.(Math.max(delay, 250), pendingKey);
+      continue;
+    }
+    const messageIds = messages.map(row => row.id);
+    const id = 'collaboration-steer:' + messageIds[0];
+    const stillPending = () => !runner.closed && !run.stopRequested && messageIds.every(messageId =>
+      run.events.some(event => event.id === messageId && !event.deliveredTo))
       && run.attempts.some(row => row.id === attempt.id && row.status === 'running' && !row.stopRequested);
     let receipt;
     void runNativeEffect(run, {
-      id: effectId, kind: 'collaboration-steer', data: { messageId: id, to: data.to, attemptId: attempt.id, native: attempt.native },
+      id, kind: 'collaboration-steer', data: { messageIds, to, attemptId: attempt.id, native: attempt.native },
       canSettle: () => !runner.closed,
     }, async () => {
-      receipt = await provider.steerCollaboration(live, attempt.native, { id, at: message.at, ...data }, stillPending);
+      receipt = await provider.steerCollaboration(live, attempt.native, messages.map(row => collaborationEnvelope(run, row)), stillPending);
     }, next => {
-      acknowledgeCollaboration(next, data.workId, { id: data.to, turnId: attempt.native.turnId }, [id]);
-      next.effects.find(row => row.id === effectId).receipt = receipt;
+      acknowledgeCollaboration(next, workId, { id: to, turnId: attempt.native.turnId }, messageIds);
+      next.effects.find(row => row.id === id).receipt = receipt;
     }).catch(error => {
       if (error.fusionStoreError) runner.blockMain(error);
     }).finally(() => runner.wake());

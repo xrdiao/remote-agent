@@ -1,4 +1,4 @@
-import { acpFusionTurn, acpUserMessageIds as userIds, createAcpFusionBridge,
+import { acpFusionTurn, acpUserMessageIds as userIds, createAcpFusionBridge, explicitAcpSettings,
   readAcpFusionSession, sameAcpSession } from '../../shared/acp-fusion-bridge.mjs';
 import { prepareAcpFusionQuestion } from '../../shared/acp-elicitation.mjs';
 import { createAcpFusionToolObserver } from '../../shared/acp-fusion-tools.mjs';
@@ -23,17 +23,28 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
     if (!turn || turn.binding.deviceId !== ref.deviceId || turn.requestId !== id) throw Error('Grok 原生轮次已变化');
     return turn;
   };
+  const wrapped = row => Object.hasOwn(row._meta || {}, 'x.ai/tool') && typeof row.rawInput?.tool_name === 'string';
   const observeTool = createAcpFusionToolObserver(runtime, {
     label: 'Grok Build',
     tools: turn => turn.rows.flatMap(row => row.tool ? [row.tool] : []),
     matches: (row, name) => {
       const meta = row._meta;
       return meta?.['x.ai/toolName'] === 'mcp__ra-fusion__' + name
-        || meta?.serverName === 'ra-fusion' && meta.toolName === name;
+        || meta?.serverName === 'ra-fusion' && meta.toolName === name
+        || wrapped(row) && row.rawInput.tool_name === 'ra-fusion__' + name;
     },
+    argumentsOf(row) {
+      if (!wrapped(row)) return row.rawInput;
+      const input = row.rawInput.tool_input;
+      if (typeof input !== 'string') return input;
+      try { return JSON.parse(input); } catch { return null; }
+    },
+    pending: row => ['pending', 'in_progress'].includes(row.status) || wrapped(row) && row.status == null,
   });
 
   async function setSettings(ref, wanted) {
+    wanted = explicitAcpSettings(wanted);
+    if (!wanted.model && !wanted.effort) return '';
     const { config } = await driver.session.readHistory(ref);
     let effort = config.effort;
     if (wanted.model && wanted.model !== config.model?.value) {
@@ -70,7 +81,7 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
       const ref = await runtime.create(grokBinding('', cwd, ''));
       try {
         const { config } = await driver.session.readHistory(ref);
-        return (config.model?.items || []).map(({ id, label }) => ({ id, label,
+        return (config.model?.items || []).map(({ id, label }) => ({ id, label, isDefault: id === config.model?.value,
           efforts: (config.effort?.items || []).map(item => ({ id: item.id, label: item.label })) }));
       } finally { await driver.session.manageSession(ref, { action: 'close' }); }
     },

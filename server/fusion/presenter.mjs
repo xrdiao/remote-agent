@@ -153,7 +153,7 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
     })),
     tasks, attention, nativeInteractions: interactions,
     messages: collaborationMessages(run, workId).filter(row => workIds.has(row.data.workId)).slice(-24)
-      .map(({ id, at, data, deliveredTo, receivedAt }) => ({ id, at, ...data, state: deliveredTo ? 'received' : 'queued',
+      .map(({ id, at, data, deliveredTo, receivedAt }) => ({ id, at, ...data, kind: data.kind ?? 'info', state: deliveredTo ? 'received' : 'queued',
         ...(receivedAt && { received_at: receivedAt, received_turn_id: deliveredTo }) })),
     ...(detail && {
       questions: run.questions, approval_initialization: run.bindings.find(row => row.id === run.main.bindingId)?.approval_initialization,

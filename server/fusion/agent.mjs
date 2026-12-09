@@ -70,7 +70,7 @@ export function fusionProviderFor(context, adapterRegistry, providers = fusionPr
 
 export class FusionAgent {
   constructor({ adapterRegistry, providers = fusionProviders, providerFor = context => fusionProviderFor(context, adapterRegistry, providers),
-    authorizeDispatch, getAgentPeer, onEvent = () => {}, receiptTimeout = timing('fusion_receipt'),
+    authorizeDispatch, getAgentPeer, controllerContext, onEvent = () => {}, receiptTimeout = timing('fusion_receipt'),
     receiptGrace = timing('fusion_receipt_grace'), evidenceTimeout = timing('fusion_usage') } = {}) {
     this.providers = providers;
     this.contextProviders = new WeakMap();
@@ -83,6 +83,7 @@ export class FusionAgent {
     this.evidenceTimeout = evidenceTimeout;
     this.live = new Map();
     this.onEvent = onEvent;
+    this.controllerContext = controllerContext;
     this.active = new Map();
   }
   commit(run, edit) { return commitFusion(run, edit); }
@@ -124,7 +125,7 @@ export class FusionAgent {
   async capabilities(controller, app, { worker = false } = {}) {
     const provider = this.providers.forProject(app, controller.project, worker ? 'worker' : 'main');
     const models = await provider.models(controller.project.root);
-    if (!models.length && provider.modelSource) throw new Error(`未读取到 ${provider.name} 后台模型候选`);
+    if (!models.length && provider.modelSource && !provider.nativeDefaultSettings) throw new Error(`未读取到 ${provider.name} 后台模型候选`);
     const snapshot = nativeCostSnapshot(app, models, null, { windowId: provider.windowId, host: '', read: 'native-model-catalog' });
     return provider.modelSource ? { ...snapshot, source: provider.modelSource } : snapshot;
   }
@@ -306,9 +307,15 @@ export class FusionAgent {
         const attempt = next.attempts.find(row => row.id === attemptId);
         const target = next.tasks.find(row => row.id === task.id);
         attempt.inputIds = target.inputs.filter(row => !row.deliveredAt).map(row => row.id);
-        const inbox = collaborationInbox(next, target.workId, target.workerId);
+        const inbox = [];
+        let input = fusionTaskInput(next, target, attempt);
+        for (const message of collaborationInbox(next, target.workId, target.workerId)) {
+          const expanded = fusionTaskInput(next, target, attempt, [...inbox, message]);
+          if (Buffer.byteLength(expanded.prompt) > 16000) break;
+          inbox.push(message);
+          input = expanded;
+        }
         attempt.collaborationMessageIds = inbox.map(message => message.id);
-        const input = fusionTaskInput(next, target, attempt, inbox);
         attempt.prompt = input.prompt;
         attempt.promptContext = input.context;
         attempt.baseline = { available: false, at: Date.now(), reason: '跨机工作区变更需通过授权 RA Peer 核验' };
@@ -427,6 +434,13 @@ export class FusionAgent {
       if (current().bindingId !== binding.id) update(attempt => { attempt.bindingId = binding.id; });
       if (binding.remote)
         return await this.executeRemoteWorker(run, attemptId, task, work, binding, recovering, validateSubmit, runtime);
+      if (!task && this.providers.forBinding(binding).controllerContextRequired && this.controllerContext) {
+        const context = await this.controllerContext();
+        if (!context || context.native.threadId !== binding.threadId || context.ref.deviceId !== 'fusion:' + binding.id)
+          throw Error('fusion_controller_context_unavailable');
+        runtime.context = context;
+        runtime.borrowedContext = true;
+      }
       const context = runtime.context ||= await this.openBinding(run, binding);
       const provider = this.providerFor(context);
       if (context.routingOnly) await provider.loadContext(context);
@@ -567,7 +581,7 @@ export class FusionAgent {
       if (this.live.delete(attemptId)) stateOfFusionRun(run).notify(run);
       try {
         await runtime.releasePeerTools?.();
-        if (runtime.context) await this.close(runtime.context);
+        if (runtime.context && !runtime.borrowedContext) await this.close(runtime.context);
       }
       catch (error) { stateOfFusionRun(run).report('close', error, run); }
     }

@@ -137,7 +137,9 @@ export class FusionController {
       let attempt = run.attempts.find(row => row.kind === 'main' && row.bindingId === run.main.bindingId && row.native?.threadId === turn.threadId
         && row.native.turnId === turn.turnId);
       attempt ||= run.attempts.find(row => row.kind === 'main' && row.origin === 'events' && !row.endedAt
-        && row.submission !== 'not_submitted' && turn.user?.includes(row.id));
+        && row.submission !== 'not_submitted' && (turn.requestId === row.id || turn.id === row.id
+          || row.messageId && turn.id === row.messageId || row.submitReceipt?.turnId === turn.turnId
+          || turn.user?.includes(row.id)));
       const newAttempt = !attempt && !run.observedMainTurns.includes(turn.turnId);
       const unseen = !run.observedMainMessages.includes(turn.id);
       const userInput = unseen && (newAttempt || attempt && (attempt.origin === 'user'
@@ -335,7 +337,11 @@ export class FusionController {
       }, timing('fusion_reply_poll'));
     } finally {
       for (const eventId of delivery) this.delivering.delete(eventId);
-      if (this.pending.get(key) === context) { this.pending.delete(key); this.waiting.delete(key); }
+      if (this.pending.get(key) === context) {
+        this.pending.delete(key);
+        this.waiting.delete(key);
+        this.runner.wake();
+      }
     }
   }
   async idle() {

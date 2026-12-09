@@ -1,4 +1,4 @@
-import { acpFusionTurn, acpUserMessageIds as userIds, createAcpFusionBridge,
+import { acpFusionTurn, acpUserMessageIds as userIds, createAcpFusionBridge, explicitAcpSettings,
   readAcpFusionSession, sameAcpSession } from '../shared/acp-fusion-bridge.mjs';
 import { prepareAcpFusionQuestion } from '../shared/acp-elicitation.mjs';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,8 @@ import { devinAcp, devinAcpBinding, devinProject, devinReplayResult } from './ac
 import { devinAcpChat } from './acp/ui.mjs';
 
 const entry = fileURLToPath(new URL('./acp/mcp-stdio.mjs', import.meta.url));
+const stdioConfig = channel => ({ name: channel.config.name, command: process.execPath, args: [entry],
+  env: [{ name: 'RA_DEVIN_FUSION_ENDPOINT', value: channel.config.url }] });
 const toolName = tool => 'mcp__ra-fusion__' + tool;
 const identity = (threadId, cwd) => ({ app: 'devin', threadId, cwd, host: '', roots: [{ root: cwd, host: '' }] });
 const pending = turn => Boolean(turn?.pending.size);
@@ -19,6 +21,7 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
   const observeTool = createAcpFusionToolObserver(runtime, {
     label: 'Devin', tools: turn => [...turn.tools.values()],
     matches: (row, tool) => row._meta?.['cognition.ai/toolName'] === toolName(tool),
+    pending: row => row.status == null || ['pending', 'in_progress'].includes(row.status),
   });
 
   function running(ref) {
@@ -31,14 +34,14 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
     ...createAcpFusionBridge({ label: 'Devin', driver, runtime, mcp, observeTool, renderChat: devinAcpChat, active: running,
       transportConfig: channel => channel.stdio, generationId: true,
       configureChannel(channel) {
-        channel.stdio = { name: channel.config.name, command: process.execPath, args: [entry],
-          env: [{ name: 'RA_DEVIN_FUSION_ENDPOINT', value: channel.config.url }] };
+        channel.stdio = stdioConfig(channel);
       },
       async initializeController(_agent, context, run) {
         const { config, rows } = await driver.session.readHistory(context.ref);
         context.userIds = userIds(rows);
-        for (const kind of ['model', 'effort']) if (run.main[kind] && run.main[kind] !== config[kind]?.value)
-          await driver.settings.updateSettings(context.ref, kind, run.main[kind]);
+        const wanted = explicitAcpSettings(run.main);
+        for (const kind of ['model', 'effort']) if (wanted[kind] && wanted[kind] !== config[kind]?.value)
+          await driver.settings.updateSettings(context.ref, kind, wanted[kind]);
       },
     }),
     modelSource: 'Devin ACP configOptions',
@@ -53,12 +56,25 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
       if (status.capabilities?.mcpCapabilities?.stdio === false)
         throw Error('此 Devin CLI 不支持会话级 stdio MCP');
     },
-    async create(_agent, _context, spec) {
+    async create(agent, _context, spec, run, creation) {
       const cwd = await devinProject(spec.root);
-      const { binding } = await driver.session.createSession(devinAcpBinding('', cwd, ''), {
-        beforeCreate: spec.beforeCreate, onCreated: value => spec.onCreated?.(value.threadId, cwd),
-      });
-      return identity(binding.threadId, cwd);
+      let channel;
+      try {
+        if (spec.role === 'main') {
+          channel = await mcp.bind(creation, {
+            tools: spec.tools, instructions: spec.instructions,
+            identify() { throw Error('Devin 主控尚未启动轮次'); },
+            recordConfig(config) {
+              agent.commit(run, next => { next.main.creations.find(row => row.id === creation.id).mcp = config; });
+            },
+          });
+        }
+        const { binding } = await driver.session.createSession(devinAcpBinding('', cwd, ''), {
+          mcpServers: channel ? [stdioConfig(channel)] : [],
+          beforeCreate: spec.beforeCreate, onCreated: value => spec.onCreated?.(value.threadId, cwd),
+        });
+        return identity(binding.threadId, cwd);
+      } finally { await channel?.close(); }
     },
     async open(binding, { archived = false } = {}) {
       const cwd = await devinProject(binding.project.root);
@@ -71,8 +87,9 @@ export function createDevinFusion({ runtime = devinAcp, driver = createDevinAcpD
     async prepareTask(context, attempt, task) {
       if (task.access === 'read') throw Error('Devin ACP 未提供可验证的只读沙箱');
       const { ref } = context, { config } = await driver.session.readHistory(ref);
-      if (attempt.model && attempt.model !== config.model?.value) await driver.settings.updateSettings(ref, 'model', attempt.model);
-      if (attempt.effort && attempt.effort !== config.effort?.value) await driver.settings.updateSettings(ref, 'effort', attempt.effort);
+      const wanted = explicitAcpSettings(attempt);
+      if (wanted.model && wanted.model !== config.model?.value) await driver.settings.updateSettings(ref, 'model', wanted.model);
+      if (wanted.effort && wanted.effort !== config.effort?.value) await driver.settings.updateSettings(ref, 'effort', wanted.effort);
       return attempt.id;
     },
     async readTurn(_agent, context, { id, attemptId, generationId } = {}) {

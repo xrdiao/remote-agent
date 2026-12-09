@@ -12,7 +12,8 @@ import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
-import { COLLABORATION_MESSAGE, collaborateWithActiveTurns, communicate, mainCollaborationActor } from './collaboration.mjs';
+import { COLLABORATION_MESSAGE, collaborateWithActiveTurns, communicate, mainCollaborationActor,
+  collaborationEnvelope, collaborationKind, collaborationState, collaborationTasks, goalSummary } from './collaboration.mjs';
 import { FUSION_READ_ACTIONS, normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from './contract.mjs';
 import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
 import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
@@ -46,6 +47,29 @@ function compactWorkerResult(run, attempt) {
   };
 }
 
+export function fusionWakePrompt(run, pending, decisions, delivery) {
+  const workIds = new Set([...pending.map(row => row.workId), ...decisions.map(row => row.data.workId),
+    ...delivery.map(row => row.workId)].filter(Boolean));
+  const messages = decisions.filter(row => row.type === COLLABORATION_MESSAGE).map(row => collaborationEnvelope(run, row));
+  const otherEvents = decisions.filter(row => row.type !== COLLABORATION_MESSAGE).map(row => fusionEventView(run, row))
+    .map(({ id, type, data }) => ({ id, type, data }));
+  const results = pending.slice(0, 24).map(row => {
+    const result = compactWorkerResult(run, run.attempts.find(value => value.id === row.attemptId));
+    return { ...result, goal: goalSummary(result.goal), status: collaborationState(result.status),
+      from: run.tasks.find(task => task.id === row.taskId)?.workerId, reference: 'attempt:' + row.attemptId };
+  });
+  return [
+    '本次新事件',
+    messages.length && '协作消息（info / help / proposal）\n' + JSON.stringify(messages),
+    results.length && '任务结果\n' + JSON.stringify(results),
+    otherEvents.length && '其他事件\n' + JSON.stringify(otherEvents),
+    delivery.length && '可交付工作项\n' + JSON.stringify(delivery.map(work => work.workId)),
+    '当前工作项与任务',
+    JSON.stringify([...workIds].map(workId => ({ workId, title: goalSummary(run.works.find(work => work.id === workId)?.title),
+      tasks: collaborationTasks(run, workId).map(({ id, ...row }) => ({ ...row, status: collaborationState(row.status) })) }))),
+  ].filter(Boolean).join('\n');
+}
+
 export function batchReviewReady(run, row) {
   const attempt = run.attempts.find(value => value.id === row.attemptId);
   if (!run.projectScoped || !attempt?.batchId || attempt.wakeEach || row.outcome === 'failed') return true;
@@ -62,7 +86,8 @@ export class FusionRunner {
     this.scheduler = scheduler;
     this.onDispose = onDispose;
     this.authorizeDispatch = authorizeDispatch;
-    this.agent = agent || new FusionAgent({ adapterRegistry, authorizeDispatch, getAgentPeer, onEvent: () => this.wake() });
+    this.agent = agent || new FusionAgent({ adapterRegistry, authorizeDispatch, getAgentPeer, onEvent: () => this.wake(),
+      controllerContext: async () => { await this.controller.start(); return this.controller.context; } });
     this.controller = controller || new FusionController(this);
     this.jobs = new Map();
     this.stops = new Map();
@@ -152,6 +177,7 @@ export class FusionRunner {
             ...(work.peerGrants && { peerComputers: work.peerGrants }),
             remoteTargets: Object.entries(next.workerTargets ?? {}).map(([target, value]) => ({
               target, computer: remotePeerProject(value.project)?.target, root: value.project.root, app: value.app, model: value.model,
+              collaboration: 'next_turn_inbox',
             })),
             executors: next.capabilities.filter(row => row.available).slice(0, 6).map(row => {
               const model = row.models.find(value => value.model === next.main.model)
@@ -233,7 +259,7 @@ export class FusionRunner {
       ? run.works.find(row => row.id === (action.workId || result.workId)) : null;
     if (remoteWork && remotePeerProject(remoteWork.project)) {
       let remoteExecution;
-      try { remoteExecution = await remotePeerCatalog(remoteWork.project); }
+      try { remoteExecution = { ...await remotePeerCatalog(remoteWork.project), collaboration: 'next_turn_inbox' }; }
       catch (error) { remoteExecution = { ready: false, error: error.message }; }
       result = { ...result, remoteExecution: { ...remoteExecution, read: { action: 'read_workspace', workId: remoteWork.id }, basis: '远端仅使用目标原生已确认的默认模型；本机 list_models 不适用于远端。成本未知。' } };
     }
@@ -316,7 +342,7 @@ export class FusionRunner {
       .filter(row => row.kind === 'main' && row.planDecisionIds && (!row.endedAt || row.submission !== 'not_submitted'))
       .flatMap(row => row.planDecisionIds));
     return run.events.filter(event => {
-      if (event.deliveredTo || notified.has(event.id)) return false;
+      if (event.deliveredTo || (!run.projectScoped || event.type !== COLLABORATION_MESSAGE) && notified.has(event.id)) return false;
       const work = run.works.find(row => row.id === event.data.workId);
       if (event.type === COLLABORATION_MESSAGE) return event.data.to === 'main' && work && !fusionWorkClosed(work);
       if (event.type === 'user_input' && !event.data.native)
@@ -358,6 +384,17 @@ export class FusionRunner {
   recordDelivery(next, native, eventIds, value) {
     recordFusionEventDelivery(next, eventIds, native.turnId);
     if (value) recordFusionReceipt(next, native, value);
+  }
+  rescanCollaboration(delay, pendingKey = '') {
+    if (pendingKey && pendingKey === this.collaborationPendingKey) return;
+    const due = Date.now() + delay;
+    if (this.closed || this.collaborationRescan?.due <= due) return;
+    clearTimeout(this.collaborationRescan?.timer);
+    if (pendingKey) this.collaborationPendingKey = pendingKey;
+    this.collaborationRescan = { due, timer: setTimeout(() => {
+      this.collaborationRescan = null;
+      this.wake();
+    }, delay).unref() };
   }
   wake() {
     if (this.closed || this.writeBlocked) return;
@@ -404,7 +441,8 @@ export class FusionRunner {
         (!attempt.endedAt || attempt.submission !== 'not_submitted')
         && attempt.delivery?.some(row => row.workId === work.workId && row.planId === work.planId)));
       const messages = this.pendingPlanDecisions();
-      const decisions = run.projectScoped ? messages.slice(0, 24) : messages;
+      const priority = event => event.type !== COLLABORATION_MESSAGE ? 2 : collaborationKind(event) === 'info' ? 1 : 0;
+      const decisions = run.projectScoped ? messages.sort((a, b) => priority(a) - priority(b)).slice(0, 24) : messages;
       return { pending, delivery, decisions, key, blocked };
     };
     const actionable = batch => batch && (batch.pending.length || batch.delivery.length || batch.decisions.length);
@@ -434,22 +472,7 @@ export class FusionRunner {
           || reviewIds.has(row.data.attemptId) && ['task_result', 'native_error'].includes(row.type)).map(row => row.id),
         ...(delivery.length ? { delivery } : {}),
         ...(decisions.length ? { planDecisionIds: [...decisionIds] } : {}),
-        prompt: [
-          'Fusion 协作事件。以下为事件数据和结果引用。',
-          decisions.length && '消息、用户输入、决定或原生状态：' + JSON.stringify(decisions.map(event => {
-            const { id, type, data } = fusionEventView(run, event);
-            return { id, type, data };
-          })),
-          pending.length && '授权目标：' + JSON.stringify([...new Set(pending.map(row => row.workId))].map(workId => ({
-            workId, goal: run.works.find(row => row.id === workId)?.goal,
-          }))),
-          pending.length && JSON.stringify(pending.slice(0, 24).map(row => {
-            const attempt = run.attempts.find(value => value.id === row.attemptId);
-            return compactWorkerResult(run, attempt);
-          })),
-          delivery.length && '以下工作可交付：' + JSON.stringify(delivery.map(work => work.workId)),
-          '本次输入：' + attempt.id,
-        ].filter(Boolean).join('\n') });
+        prompt: fusionWakePrompt(run, pending, decisions, delivery) });
       return attempt.id;
     });
     this.schedule(id);
@@ -995,6 +1018,7 @@ export class FusionRunner {
   async dispose() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.collaborationRescan?.timer);
     for (const waiter of this.waiters.values()) this.cancelWait(waiter.native);
     this.scheduler.cancel(this.run.id);
     this.agent.dispose();

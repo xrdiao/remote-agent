@@ -1,3 +1,10 @@
+export function explicitAcpSettings(wanted) {
+  return wanted.explicitSettings ? {
+    model: wanted.explicitSettings.model ? wanted.model : '',
+    effort: wanted.explicitSettings.effort ? wanted.effort : '',
+  } : wanted;
+}
+
 export const acpUserMessageIds = rows => rows.filter(row => row.role === 'user' && row.nativeId).map(row => row.nativeId);
 export const sameAcpSession = (binding, ref) => binding.threadId === ref.threadId && binding.projectPath === ref.projectPath;
 
@@ -18,7 +25,7 @@ export async function readAcpFusionSession(driver, ref) {
 export function createAcpFusionBridge({ label, driver, runtime, mcp, observeTool, renderChat, active,
   transportConfig, configureChannel, workerMcpReady, initializeController, generationId = false, hideHistoricalTurn = false }) {
   return {
-    controller: true, worker: true, cleanupAction: 'close',
+    controller: true, worker: true, nativeDefaultSettings: true, controllerContextRequired: true, cleanupAction: 'close',
     async connected() { return (await runtime.probe()).available; },
     async submit(_agent, context, input, beforeSubmit) {
       const { ref, fusionMcp: channel } = context;

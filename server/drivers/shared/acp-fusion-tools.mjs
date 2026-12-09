@@ -3,7 +3,7 @@ import { timing } from '../../task-timing.mjs';
 
 // The loopback endpoint authenticates the workbench channel. An ACP update
 // must also identify the exact native tool call before Fusion can execute it.
-export function createAcpFusionToolObserver(runtime, { label, tools, matches }) {
+export function createAcpFusionToolObserver(runtime, { label, tools, matches, argumentsOf = row => row.rawInput, pending = row => ['pending', 'in_progress'].includes(row.status) }) {
   return (ref, { tool, arguments: args }) => {
     const turn = runtime.active.get(ref.threadId);
     if (turn?.binding.projectPath !== ref.projectPath || turn.binding.deviceId !== ref.deviceId || !runtime.owns(turn))
@@ -17,7 +17,7 @@ export function createAcpFusionToolObserver(runtime, { label, tools, matches }) 
       const observe = () => {
         if (!runtime.owns(turn)) return finish(Error(`${label} 原生轮次已结束`));
         const found = tools(turn).filter(row => matches(row, tool)
-          && ['pending', 'in_progress'].includes(row.status) && isDeepStrictEqual(row.rawInput, args));
+          && pending(row) && isDeepStrictEqual(argumentsOf(row), args));
         if (found.length > 1) return finish(Error(`${label} 原生工具调用参数相同，无法确认归属`));
         const id = found[0]?.toolCallId;
         if (turn.accepted && id) finish(null, { id, params: {

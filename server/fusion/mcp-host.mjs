@@ -205,15 +205,19 @@ async function prepare(run, runner, signal) {
       runner.commit(next => { next.workerTargets = workerTargets; });
     }
     await runner.agent.prepareProject(run);
+    const provider = runner.agent.providers.forProject(run.main.app, run.project, 'main', run.main.windowId);
     const snapshot = await runner.agent.capabilities(run, run.main.app);
     const selected = snapshot.models.find(row => row.model === run.main.model)
       ?? (!run.main.model && (snapshot.models.find(row => row.isDefault) || snapshot.models[0]));
-    if (!selected) throw Error('fusion_controller_unavailable');
-    const first = selected.efforts[0];
-    const effort = run.main.effort || selected.defaultEffort || first?.id || first || '';
+    if (!selected && (!provider.nativeDefaultSettings || run.main.model || run.main.effort))
+      throw Error('fusion_controller_unavailable');
+    const first = selected?.efforts[0];
+    const effort = run.main.effort || (!provider.nativeDefaultSettings && (selected?.defaultEffort || first?.id || first)) || '';
     runner.commit(next => {
       next.capabilities.unshift(snapshot);
-      const execution = validateExecution(next, { app: next.main.app, model: selected.model, effort });
+      const execution = validateExecution(next, { app: next.main.app, model: selected?.model || '', effort,
+        ...(provider.nativeDefaultSettings && { explicitSettings: next.main.explicitSettings
+          ?? { model: Boolean(next.main.model), effort: Boolean(next.main.effort) } }) });
       Object.assign(next.main, execution);
     });
     await runner.agent.prepareMain(run);
@@ -260,7 +264,8 @@ export async function submitFusion(device, args, options) {
   }
   if (!run) {
     const approvalMode = newTaskApprovalMode(args.approval_mode);
-    run = fusionState.create({ ...newFusionRun(device.id, project, { app, model: args.model || '', effort: args.effort || '', approvalMode }),
+    run = fusionState.create({ ...newFusionRun(device.id, project, { app, model: args.model || '', effort: args.effort || '', approvalMode,
+      explicitSettings: { model: Boolean(args.model), effort: Boolean(args.effort) } }),
       projectScoped: true, externalAuthority: authority, createRequestId: id,
       ...(args.worker_targets !== undefined && { workerTargetsRequested: args.worker_targets }) });
     await flushFusion(run);

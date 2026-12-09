@@ -49,12 +49,17 @@ export function fusionModelView(controller, app, query = {}) {
   };
 }
 export function validateExecution(controller, execution, providers = fusionProviders) {
-  if (!providers.get(execution?.app)?.worker) throw new Error('请选择实际执行软件');
+  const provider = providers.get(execution?.app);
+  if (!provider?.worker) throw new Error('请选择实际执行软件');
   const snapshot = controller.capabilities.find(row => row.app === execution.app);
+  const implicit = provider.nativeDefaultSettings && execution.explicitSettings;
+  if (implicit && !implicit.model && !implicit.effort && !snapshot?.available)
+    return { ...execution, model: '', effort: '' };
   if (!snapshot?.available) throw new Error(`尚无 ${execution.app} 的可用原生候选：${snapshot?.error || '请先 list_models'}`);
   const model = snapshot.models.find(row => row.model === execution.model);
   if (!model) throw new Error(`模型不属于本次原生候选：${execution.model || '未选择'}`);
   const effort = execution.effort || '';
+  if (implicit && !implicit.effort) return { ...execution, effort: '' };
   if (!model.efforts.length && execution.effort) throw new Error('该模型没有可核实的思考强度');
   return { ...execution, effort: model.efforts.length
     ? effortValue(nativeSettingChoice('effort', model.efforts.map(effortItem), effort)) : effort };
