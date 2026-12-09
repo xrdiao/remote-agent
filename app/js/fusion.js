@@ -70,6 +70,14 @@ function fusionObservationHtml(run) {
         <div><strong>${esc(task.goal)}</strong><small>${esc([OV_AGENT[task.app] || task.app, fusionStatus(task.status)].filter(Boolean).join(' · '))}</small></div>
         ${task.error ? `<p>${esc(task.error)}</p>` : task.result ? `<p>${esc(task.result)}${task.result_truncated ? '…' : ''}</p>` : ''}
       </div>`).join('')}
+      ${(workflow.messages || []).filter(message => message.workId === work.id).map(message => {
+        const actor = id => id === 'main' ? I18N.tr('主 Agent')
+          : (tasks.get(work.id) || []).find(task => task.worker_id === id)?.goal || id;
+        return `<div class="fusion-observer-task"><div><strong>${esc(actor(message.from))} → ${esc(actor(message.to))}</strong>
+          <small>${I18N.tr(message.state === 'received' ? '已接收' : '待接收')}</small></div>
+          ${message.text ? `<p>${esc(message.text)}</p>` : ''}
+          ${(message.references || []).map(ref => `<p><code>${esc(ref)}</code></p>`).join('')}</div>`;
+      }).join('')}
       ${work.delivery ? `<div class="fusion-observer-delivery">${title(work.phase === 'delivered' ? '交付' : '上次交付', 5)}<p>${esc(work.delivery.summary)}</p></div>` : ''}
     </section>`).join('') || `<p class="hint">${I18N.tr('等待 Agent 提交目标')}</p>`}
     ${workflow.attention.length ? `<section>${title('等待处理')}${workflow.attention.map(row =>

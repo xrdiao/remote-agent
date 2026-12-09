@@ -1,14 +1,6 @@
 import path from 'node:path';
+import { collaborationInput } from './collaboration.mjs';
 
-export const RA_MAIN_SWEEP = 'After events or handoffs, review the authorized outstanding work; check changed or uncertain state, not unchanged evidence.';
-export const RA_WORK_GUIDANCE = [
-  'Choose agents, models, effort and speed by task fit, cost and user requirements. Use supported native settings; reuse matching idle sessions, creating only when needed. Run independent work within actual per-app capacity.',
-  'Send only goals, essential changes, constraints and completion conditions. Reuse context, authorization and valid evidence.',
-  'RA schedules submitted tasks and automatically refills authorized capacity queues on their original IDs. Controllers plan, verify and dispatch subsequent work; do not restart automatic waits.',
-  'Track requirements, dependencies, task IDs, evidence and next actions. Use stable request IDs; reconcile UNKNOWN on original IDs with native evidence. Match and deduplicate events by ID, type, time, device, project, task, thread and native receipt. Distinguish submission, native outcome, acceptance, delivery, wake and handling.',
-  RA_MAIN_SWEEP + ' Advance independent ready work, merge verified candidates and deliver promptly. When authorized and safe, load frozen builds and test affected real entry points. Request only necessary native or host permission.',
-  'Honor latest user instructions and explicit stops; resume stopped scope only on user direction. Before waiting or ending, complete ready handoffs and acceptance. Finish with evidence or record the exact outstanding work and next trigger.',
-].join('\n');
 export const RA_MCP_GUIDANCE = [
   'Use ra_read to discover and observe and ra_control for authorized actions. Use describe for recipes or pass action for a ready-to-call example. Set detail=true when you need the full schema or evidence.',
   'Supply a stable client_request_id for each write. Use operation_status for the original receipt and associated progress. get_task may observe native status and includes terminal output previews.',
@@ -17,16 +9,12 @@ export const RA_MCP_GUIDANCE = [
 
 export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_projects', 'list_models'];
 const SNAPSHOT_ACTIONS = ['read_workspace', 'read_task', 'list_models'];
-export const FUSION_ACTIONS = ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task'];
+export const FUSION_ACTIONS = ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task', 'communicate'];
 export const LEGACY_FUSION_ACTIONS = [...FUSION_READ_ACTIONS, 'create_work', 'plan', 'review', 'wait', 'finish', ...FUSION_ACTIONS];
 export const FUSION_STATUS_WAIT_MS = 35000;
 
 export function waitsInlineForFusionControl(run, action) {
-  if (!run.projectScoped || !['dispatch', 'continue_task'].includes(action?.action)) return false;
-  if (action.wake) return action.wake === 'inline';
-  const shortRead = task => task && !task.target && !task.peerComputers && !task.peerGrants && !task.workerProject?.host && task.access !== 'write' && !task.dependsOn?.length;
-  if (action.action === 'continue_task') return !!shortRead(run.tasks.find(task => task.id === action.taskId));
-  return Array.isArray(action.tasks) && action.tasks.length > 0 && action.tasks.length <= 4 && action.tasks.every(shortRead);
+  return run.projectScoped && action?.wake === 'inline' && ['dispatch', 'continue_task'].includes(action.action);
 }
 
 export const ACTION_FIELDS = {
@@ -34,7 +22,7 @@ export const ACTION_FIELDS = {
   plan: ['workId', 'summary', 'scope', 'criteria', 'requiresConfirmation'], dispatch: ['workId', 'tasks'],
   continue_task: ['taskId'], review: ['taskId', 'verdict'],
   ask_user: ['workId', 'question'], cancel_task: ['taskId', 'reason'],
-  finish: ['workId', 'summary'], deliver: ['workId'],
+  finish: ['workId', 'summary'], deliver: ['workId'], communicate: ['message'],
 };
 export const WORKSPACE_VIEWS = ['overview', 'dispatch', 'worker', 'reviews', 'history', 'protocol'];
 export const MODEL_VIEWS = ['index', 'profile'];
@@ -158,7 +146,7 @@ const task = { type: 'object', additionalProperties: false, required: ['goal', '
   peerComputers: { ...strings, description: 'For a local Worker, select computer IDs from the current work’s caller-authorized peerComputers. Separate from target (remote Worker placement).' },
   dependsOn: { ...strings, description: 'Main-selected predecessor task IDs. All must be accepted before execution; independent tasks may run concurrently regardless of app, project or write access.' },
   acceptance: { ...strings, minItems: 1, description: 'An array of plain criterion text, not objects. RA returns the resulting criterion IDs.' },
-  required: { type: 'boolean' },
+  required: { type: 'boolean', description: 'Defaults to true. Optional terminal results do not gate project-scoped delivery.' },
 } };
 const worker = { type: 'object', required: ['workerId', 'label'],
   properties: { workerId: { type: ['string', 'null'] }, label: string } };
@@ -167,7 +155,7 @@ const evidence = { type: 'object', additionalProperties: false, required: ['crit
   ...Object.fromEntries(Object.entries(EVIDENCE_FIELDS).map(([name, description]) => [name, { ...string, description }])),
 } };
 export const FUSION_TOOLS = [{ type: 'function', name: 'ra_fusion',
-  description: '发现原生模型、派工和验收。用 list_models(app=all) 查看已打开软件，按返回的 read 读取详情。',
+  description: '融合工作台的原生资源、工作项、任务及交付操作。',
   inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: { type: 'string', enum: LEGACY_FUSION_ACTIONS }, workId: { ...string, description: 'read_workspace工作详情直接填此ID；query 只填 section 及分页条件。其他动作使用同一真实工作ID。' }, taskId: string, attemptId: string,
     title: string, goal: string, project: { type: 'object', additionalProperties: false, required: ['root'], properties: { root: string, host: string } }, app: { ...string, description: 'list_models: native app ID, or all for connected software. Execution always uses a native app ID.' }, summary: { ...string, description: 'review: concise work memory with conclusion, verification and remaining issues; do not copy logs. plan/finish: scope or delivery summary.' }, scope,
@@ -178,7 +166,7 @@ export const FUSION_TOOLS = [{ type: 'function', name: 'ra_fusion',
     prompt: { ...string, description: 'Changes and instructions for continuing the same task.' },
     execution, cost,
     verdict: { type: 'string', enum: ['accept', 'rework'] }, evidence: { type: 'array', items: evidence },
-    reason: string, question: string, options: strings,
+    reason: string, question: string, options: strings, message: collaborationInput,
   } },
 }];
 
@@ -211,14 +199,14 @@ const conclusion = {
   properties: { attemptId: string, summary: string },
 };
 export const FUSION_FAST_TOOLS = [{ ...FUSION_TOOLS[0],
-  description: 'Dispatch independent Workers in one call. Continue an existing task on its Worker. Deliver once with a summary and a verified conclusion for every new required result. Use ask_user or cancel_task when blocked.',
+  description: 'Dispatch, continue or cancel tasks, record conclusions and delivery, or ask the user a question.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: { type: 'string', enum: FUSION_ACTIONS },
     workId: { ...string, description: 'Omit when the current turn handles one work item.' }, taskId: string, attemptId: string,
     tasks: { type: 'array', minItems: 1, maxItems: 24, items: fastTask },
-    wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'Short local read-only dispatches and continuations can return in the current turn. Use batch to detach or dispatch with each for individual wakeups.' },
+    wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'each (default) exposes eligible events individually. batch groups eligible results from this dispatch. inline waits briefly in this tool call.' },
     execution: fastExecution, prompt: string, summary: string,
     conclusions: { type: 'array', maxItems: 96, items: conclusion, description: 'Verified native results. To release dependent jobs before final delivery, submit conclusions without a summary.' },
-    reason: string, question: string, options: strings,
+    reason: string, question: string, options: strings, message: collaborationInput,
   } },
 }];

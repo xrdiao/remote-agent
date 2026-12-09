@@ -1,6 +1,7 @@
 import { getFusionProvider } from '../agents/registry-access.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import { fusionSummary, fusionAttemptWorkIds, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
+import { collaborationMessages } from './collaboration.mjs';
 import { fusionPendingReviews } from './control.mjs';
 import { fusionAttention } from './attention.mjs';
 import { indexFusionRun } from './run-index.mjs';
@@ -151,6 +152,9 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
       } }),
     })),
     tasks, attention, nativeInteractions: interactions,
+    messages: collaborationMessages(run, workId).filter(row => workIds.has(row.data.workId)).slice(-24)
+      .map(({ id, at, data, deliveredTo, receivedAt }) => ({ id, at, ...data, state: deliveredTo ? 'received' : 'queued',
+        ...(receivedAt && { received_at: receivedAt, received_turn_id: deliveredTo }) })),
     ...(detail && {
       questions: run.questions, approval_initialization: run.bindings.find(row => row.id === run.main.bindingId)?.approval_initialization,
       main_attempts: run.attempts.filter(row => row.kind === 'main').slice(-20).map(attemptView),
@@ -161,9 +165,9 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
 }
 
 export function fusionObservationView(run, runner = fusionRuntime.runners.get(run)) {
-  const { works, tasks, attention, nativeInteractions } = fusionWorkflowView(run, {}, runner);
+  const { works, tasks, messages, attention, nativeInteractions } = fusionWorkflowView(run, {}, runner);
   return { ...fusionControllerView(run, runner), revision: run.revision, workflow: {
-    works, tasks,
+    works, tasks, messages,
     attention: [...attention.map(({ workId, taskId, kind, text }) => ({ workId, taskId, kind, text })),
       ...nativeInteractions.map(({ workId, taskId, requests, remoteWaiting, questions, openCodeQuestions }) => ({
         workId, taskId, kind: 'native', text: requests[0]?.text || remoteWaiting?.detail

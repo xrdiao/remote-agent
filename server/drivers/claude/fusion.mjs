@@ -16,7 +16,7 @@ const owns = (ref, turn) => turn?.binding.deviceId === ref.deviceId
 const current = ref => owns(ref, claudeCode.viewing(ref));
 const toolName = name => 'mcp__ra-fusion__' + name;
 
-function controllerChannel(context, tools, instructions) {
+function controllerChannel(context, tools, instructions, invoke) {
   const pending = new Map(), claimed = new Set();
   let closed = false;
   const catalog = tools.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations }));
@@ -26,6 +26,7 @@ function controllerChannel(context, tools, instructions) {
     signal.throwIfAborted();
     if (closed || claimed.has(native.id)) throw new Error('该 Fusion 工具调用已结束或已认领');
     claimed.add(native.id);
+    if (invoke) return invoke(native.params, signal);
     const reply = Promise.withResolvers();
     pending.set(native.id, { native, reply });
     const abort = () => reply.reject(signal.reason);
@@ -144,7 +145,7 @@ export const fusionClaude = {
     return attempt.id;
   },
   async submit(_agent, context, value, beforeSubmit) {
-    const { ref, model, effort, created, readOnly, controller } = context;
+    const { ref, model, effort, created, readOnly, controller, workerCollaboration } = context;
     const id = value.requestId;
     if (value.messageId && value.messageId !== id || !UUID.test(id)) throw new Error('Claude Fusion 提交 UUID 不匹配');
     const { nativeResult: turn } = await claudeDriver.submission.send(ref, {
@@ -152,7 +153,7 @@ export const fusionClaude = {
       native: {
         requestId: id, messageId: id, taskId: id, prompt: value.text,
         model: model === 'default' ? '' : model, effort, created: created || !!controller && context.native.reserved,
-        beforeSubmit, ...(controller ? { controller } : { worker: { readOnly } }),
+        beforeSubmit, ...(controller ? { controller } : { worker: { readOnly, collaboration: workerCollaboration } }),
       },
     });
     if ((await claudeDriver.submission.readReceipt(turn, timing('claude_ack'))).outcome === 'submitted') {
@@ -185,6 +186,15 @@ export const fusionClaude = {
         return receipt(ref, id, {}, history, false);
     }
     return { threadId: ref.threadId, ids: history.filter(row => row.type === 'user').map(row => row.uuid) };
+  },
+  workerTools(context, _run, _attemptId, spec) {
+    const channel = controllerChannel(context, spec.tools, spec.instructions, spec.invoke);
+    context.workerCollaboration = { servers: { 'ra-fusion': channel.config },
+      names: spec.tools.map(({ name }) => toolName(name)), instructions: spec.instructions };
+    return async () => {
+      context.workerCollaboration = null;
+      await channel.close();
+    };
   },
   async bindController(_agent, context, _run, spec) {
     const tools = [...spec.tools, FUSION_READ_TOOL];

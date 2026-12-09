@@ -50,6 +50,8 @@ export function createGrokFusion({ runtime = grokAcp, driver = createGrokDriver(
     app: 'cursor', name: 'Grok Build', kind: 'acp', transport: GROK_TRANSPORT, windowId: GROK_WINDOW,
     ...createAcpFusionBridge({ label: 'Grok Build', driver, runtime, mcp, observeTool, renderChat: grokUi.chat, active,
       transportConfig: channel => channel.config, hideHistoricalTurn: true,
+      // A provisional session requires the same MCP config used by session/new.
+      workerMcpReady: ({ ref }) => !runtime.fresh.get(ref.threadId)?.provisional,
       async initializeController(agent, context, run, binding) {
         const wanted = run.main;
         const effort = await setSettings(context.ref, wanted);

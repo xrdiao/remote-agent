@@ -4,7 +4,7 @@ import { validPeerInvocation } from '../hub/protocol.mjs';
 import { dispatchCompact } from '../integrations/ra-mcp/compact.mjs';
 import { listPeerComputersTool, peerAgentTools } from '../peer/mcp-tools.mjs';
 
-const delegatedActions = new Set(['fusion_submit', 'fusion_update']);
+const delegatedActions = new Set(['fusion_submit', 'fusion_update', 'submit_task', 'send_message', 'set_session_setting', 'manage_session', 'queue_action', 'cancel_task', 'approve_task', 'retry_task']);
 const tools = [listPeerComputersTool, ...peerAgentTools.map(tool => {
   if (tool.name !== 'ra_control') return tool;
   const { inputSchema } = tool;

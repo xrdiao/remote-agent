@@ -71,3 +71,12 @@ test('Fusion Worker preserves UNKNOWN and the exact Peer request identity withou
   assert.equal((await f.invoke('ra_control', args)).error, 'fusion_peer_read_only');
   assert.throws(() => resolveFusionPeerGrants({ [hub]: 'write' }, f.transport, device), /fusion_peer_not_authorized/);
 });
+
+
+test('Fusion peer channel exposes file and terminal actions without native Agent management', async () => {
+  const { invoke } = fixture('write');
+  for (const action of ['fusion_submit', 'fusion_update', 'submit_task', 'send_message', 'queue_action', 'retry_task']) {
+    const result = await invoke('ra_control', { computer_id: direct, action, params: { client_request_id: 'denied-' + action } });
+    assert.equal(result.error, 'invalid_peer_invocation');
+  }
+});

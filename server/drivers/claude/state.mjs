@@ -802,6 +802,7 @@ export class ClaudeState {
       throw new TaskAdapterError('definitely_not_applied', 'session_busy_or_waiting');
     const turn = new ClaudeTurn(binding, { requestId, messageId, taskId, prompt, content, model, effort, fast, sessionDefaultModel,
       mode: mode === NATIVE_MODE ? '' : mode || 'default', changed: value => this.#emit(value), viewed: value => this.#view(value) });
+    const collaboration = worker?.collaboration;
     turn.fusion = Boolean(controller || worker);
     turn.fusionController = Boolean(controller);
     this.#active.set(binding.threadId, turn);
@@ -826,9 +827,11 @@ export class ClaudeState {
         ...(effort && { effort }), ...(typeof fast === 'boolean' && { settings: { fastMode: fast } }),
         ...(controller && { strictMcpConfig: true, mcpServers: controller.servers,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: controller.instructions } }),
-        ...(worker && { strictMcpConfig: true, ...(worker.readOnly && { tools: ['Read', 'Grep', 'Glob'] }) }),
+        ...(worker && { strictMcpConfig: true, ...(worker.readOnly && { tools: ['Read', 'Grep', 'Glob'] }),
+          ...(collaboration && { mcpServers: collaboration.servers,
+            systemPrompt: { type: 'preset', preset: 'claude_code', append: collaboration.instructions } }) }),
         canUseTool: async (name, input, options) => {
-          if (worker?.readOnly && !['Read', 'Grep', 'Glob'].includes(name)) return denial('Fusion worker is read-only');
+          if (worker?.readOnly && !['Read', 'Grep', 'Glob'].includes(name) && !collaboration?.names.includes(name)) return denial('Fusion worker is read-only');
           const current = this.#active.get(binding.threadId);
           if (current && (current === turn || current.query === turn.query)) {
             this.#compatibility.request(name);

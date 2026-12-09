@@ -16,7 +16,7 @@ export async function readAcpFusionSession(driver, ref) {
 }
 
 export function createAcpFusionBridge({ label, driver, runtime, mcp, observeTool, renderChat, active,
-  transportConfig, configureChannel, initializeController, generationId = false, hideHistoricalTurn = false }) {
+  transportConfig, configureChannel, workerMcpReady, initializeController, generationId = false, hideHistoricalTurn = false }) {
   return {
     controller: true, worker: true, cleanupAction: 'close',
     async connected() { return (await runtime.probe()).available; },
@@ -54,6 +54,22 @@ export function createAcpFusionBridge({ label, driver, runtime, mcp, observeTool
     },
     subscribe({ ref }, notify) {
       return driver.events.subscribe(binding => { if (sameAcpSession(binding, ref)) notify(); });
+    },
+    async workerTools(context, _run, _attemptId, spec) {
+      if (context.role !== 'worker' || !context.ref.deviceId?.startsWith('fusion:'))
+        throw Error(label + ' Fusion Worker identity mismatch');
+      if (workerMcpReady && !workerMcpReady(context)) return;
+      try { await this.prepareProject(); }
+      catch { return; }
+      const channel = await mcp.bind({}, {
+        ...spec, identify: args => observeTool(context.ref, args), recordConfig() {},
+      });
+      configureChannel?.(channel);
+      context.fusionMcp = channel;
+      return async () => {
+        context.fusionMcp = null;
+        await channel.close();
+      };
     },
     async bindController(agent, context, run, spec) {
       const binding = run.bindings.find(row => row.id === run.main.bindingId);

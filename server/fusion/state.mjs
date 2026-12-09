@@ -270,6 +270,14 @@ export function fusionEvent(controller, type, data, id = crypto.randomUUID()) {
   controller.events.push(event);
   return event;
 }
+export function recordFusionEventDelivery(controller, ids, turnId, at = Date.now()) {
+  if (!ids.length) return;
+  const selected = new Set(ids);
+  for (const event of controller.events) if (!event.deliveredTo && selected.has(event.id)) {
+    event.deliveredTo = turnId;
+    if (event.type === 'collaboration_message') event.receivedAt = at;
+  }
+}
 export function fusionEffect(controller, kind, data, id = crypto.randomUUID()) {
   const existing = controller.effects.find(effect => effect.id === id);
   if (existing) return existing;

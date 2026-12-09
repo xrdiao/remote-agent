@@ -8,7 +8,9 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FusionAgent } from '../../server/fusion/agent.mjs';
 import { FusionRunner, batchReviewReady } from '../../server/fusion/runner.mjs';
-import { applyFusionControl } from '../../server/fusion/control.mjs';
+import { collaborateWithActiveTurns, collaborationInbox, communicate, mainCollaborationActor, workerCollaborationTools } from '../../server/fusion/collaboration.mjs';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { applyFusionControl, fusionDeliveryIssue } from '../../server/fusion/control.mjs';
 import { fusionWorkflowView } from '../../server/fusion/presenter.mjs';
 import { fusionInteractionCalls, resolveFusionResponse } from '../../server/fusion/mcp-host.mjs';
 import { normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from '../../server/fusion/contract.mjs';
@@ -42,7 +44,8 @@ function workspace(name, fields = {}) {
   const task = { id: 'task-id', workId: 'work-id', executor: 'worker', inputs: [], reviews: [],
     attemptIds: [], dependsOn: [], assignmentIds: [], scope: [], acceptance: [] };
   newRun.tasks.push(task);
-  const assignment = { id: 'assignment', app: 'codex', taskId: task.id };
+  const assignment = { id: 'assignment', app: 'codex', taskId: task.id, agentId: 'worker-id' };
+  task.workerId = assignment.agentId;
   newRun.assignments.push(assignment);
   const attempt = newFusionAttempt(newRun, task, assignment);
   Object.assign(attempt, { bindingId: worker.id, native, status: 'running', submission: 'accepted',
@@ -433,15 +436,105 @@ test('Fusion reads use object queries after normalizing the legacy input', () =>
   assert.throws(() => validateFusionAction({ action: 'read_task', taskId: 'task', query: [] }), /query 对象/);
 });
 
-test('default short dispatch can wait alongside the observer while remote and detached batches return', () => {
+test('only explicit inline dispatch or continuation waits in the tool call', () => {
   const tasks = [{ id: 'alpha', goal: 'read', scope: ['alpha.txt'] }];
   const run = { projectScoped: true, tasks };
-  assert(waitsInlineForFusionControl(run, { action: 'continue_task', taskId: 'alpha' }));
+  assert(!waitsInlineForFusionControl(run, { action: 'continue_task', taskId: 'alpha' }));
+  assert(waitsInlineForFusionControl(run, { action: 'continue_task', taskId: 'alpha', wake: 'inline' }));
   assert(!waitsInlineForFusionControl(run, { action: 'continue_task', taskId: 'alpha', wake: 'batch' }));
   assert(!waitsInlineForFusionControl({ ...run, projectScoped: false }, { action: 'dispatch', tasks }));
-  assert(waitsInlineForFusionControl(run, { action: 'dispatch', tasks }));
+  assert(!waitsInlineForFusionControl(run, { action: 'dispatch', tasks }));
   assert(waitsInlineForFusionControl(run, { action: 'dispatch', tasks, wake: 'inline' }));
   assert(!waitsInlineForFusionControl(run, { action: 'dispatch', tasks, wake: 'batch' }));
   assert(!waitsInlineForFusionControl(run, { action: 'dispatch', tasks: [{ ...tasks[0], target: 'peer' }] }));
   assert(!waitsInlineForFusionControl(run, { action: 'dispatch', tasks: [{ ...tasks[0], access: 'write' }] }));
+});
+
+
+test('worker collaboration uses the bound native attempt and journals unique messages in the same workbench', async () => {
+  const { run, attemptId } = workspace('collaboration');
+  const runner = silentRunner(run, {});
+  runner.commit(next => {
+    const mainAttempt = newFusionAttempt(next, null, null, 'main');
+    Object.assign(mainAttempt, { status: 'running', bindingId: 'main-binding', workId: 'work-id',
+      native: { threadId: 'main-thread', turnId: 'main-turn' } });
+  });
+  const main = mainCollaborationActor(run, { threadId: 'main-thread', turnId: 'main-turn' });
+  assert.throws(() => mainCollaborationActor(run, { threadId: 'main-thread', turnId: 'main-turn' }, 'foreign'),
+    /actor_out_of_scope/);
+  const channel = workerCollaborationTools({ run, binding: worker, attemptId, active: () => true });
+  const call = async (tool, args, identity = native) => toolPayload(await channel.invoke({ ...identity, tool, arguments: args }));
+  const tool = channel.tools[0].name;
+  assert.equal((await call('ra_fusion', { action: 'dispatch' })).error, 'fusion_collaboration_actor_out_of_scope');
+  assert.equal((await call(tool, { op: 'read' }, { ...native, threadId: 'other-thread' })).error,
+    'fusion_collaboration_actor_out_of_scope');
+  const message = { op: 'send', text: 'need sample', references: ['sample.txt'], clientRequestId: 'stable-send' };
+  const { message: receipt } = await call(tool, message);
+  assert.equal(receipt.state, 'queued');
+  assert.deepEqual((await call(tool, message)).message, receipt);
+  assert.equal((await call(tool, { ...message, text: 'different' })).error, 'fusion_collaboration_request_conflict');
+  assert.equal(collaborationInbox(run, 'different-work', 'main').length, 0);
+  runner.commit(next => {
+    next.projectScoped = true;
+    next.attempts.find(row => row.kind === 'main').eventIds = [receipt.id];
+  });
+  runner.controller.context = { native: { threadId: 'main-thread' } };
+  runner.agent.providerFor = () => assert.fail('an event reserved in this native turn must not be steered again');
+  collaborateWithActiveTurns(runner);
+  assert.deepEqual(runner.pendingEvents(), []);
+  const { message: reply } = await communicate(run, main, {
+    op: 'send', to: 'worker-id', text: 'sample is 31', clientRequestId: 'stable-reply', ack: [receipt.id],
+  });
+  assert.equal(reply.state, 'queued');
+  assert.equal(collaborationInbox(run, 'work-id', 'main').length, 0);
+  assert.equal((await call(tool, { op: 'read' })).inbox[0].text, 'sample is 31');
+  await call(tool, { op: 'read', ack: [reply.id] });
+  assert.equal(run.events.find(row => row.id === reply.id).deliveredTo, native.turnId);
+  assert.equal((await call(tool, { op: 'read' })).inbox.length, 0);
+  assert.deepEqual(runner.pendingEvents(), []);
+});
+
+test('optional exploration releases project-scoped delivery only with settled native execution', () => {
+  const { run, attemptId, taskId } = workspace('exploration');
+  const runner = silentRunner(run, {});
+  runner.commit(next => {
+    next.projectScoped = true;
+    next.works[0].plans.push({ id: 'plan', scope: ['.'], criteria: [], confirmed: true });
+    next.works[0].planId = 'plan';
+    next.tasks.find(row => row.id === taskId).required = false;
+  });
+  assert.match(fusionDeliveryIssue(run, run.works[0]), /原生执行/);
+  runner.commit(next => {
+    const attempt = next.attempts.find(row => row.id === attemptId);
+    Object.assign(attempt, { status: 'unknown' });
+  });
+  assert.match(fusionDeliveryIssue(run, run.works[0]), /原生执行/);
+  runner.commit(next => {
+    const attempt = next.attempts.find(row => row.id === attemptId);
+    Object.assign(attempt, { status: 'awaiting_review', endedAt: Date.now() });
+  });
+  assert.equal(fusionDeliveryIssue(run, run.works[0]), '');
+});
+
+
+test('a Worker reply wakes the active native binding and keeps the original turn identity', async () => {
+  const { run, attemptId } = workspace('worker-native-steer');
+  const context = { native: { threadId: native.threadId } };
+  const provider = {
+    async steerCollaboration(actual, target, message, pending) {
+      assert.equal(actual, context);
+      assert.equal(target.turnId, native.turnId);
+      assert.equal(message.text, 'use result');
+      assert.ok(pending());
+      return { thread: native.threadId, turnId: native.turnId, messageId: message.id };
+    },
+  };
+  const runner = silentRunner(run, { active: new Map([[attemptId, { context }]]), providerFor: () => provider });
+  const sender = { id: 'main', attemptId: 'main-id', turnId: 'main-turn', workId: 'work-id' };
+  const { message } = await communicate(run, sender, { op: 'send', to: 'worker-id', text: 'use result',
+    clientRequestId: 'reply-to-active' }, () => collaborateWithActiveTurns(runner));
+  for (let i = 0; i < 100 && collaborationInbox(run, 'work-id', 'worker-id').length; i++) await delay(10);
+  assert.equal(collaborationInbox(run, 'work-id', 'worker-id').length, 0);
+  assert.equal(run.events.find(row => row.id === message.id).deliveredTo, native.turnId);
+  assert.equal(run.effects.filter(row => row.kind === 'collaboration-steer').length, 1);
 });

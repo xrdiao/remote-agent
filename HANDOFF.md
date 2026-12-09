@@ -1,14 +1,16 @@
 # Remote Agent 当前交接
 
-## 唯一正式主线
+## 正式基线与隔离候选
 
-`v611` 是唯一开发和发布主线，工作树为 `/home/lihe/atest/ra-core-unify`。lihe 正式版本为 `7d988e74097c75c0f16c9eebdef7ba2b00469c37`，产品指纹为 `5597a2c50e8b805dc7d44d15390e3b1d7e87c69b0557b90c80f5332e6bdf6f14`。其余设备延续表内版本。历史分支按归档使用。后续版本从同一工作树、当前主线串行接续，正式目录只加载冻结制品。长期约定见 [AGENTS](AGENTS.md)。
+`v611` 正式主线工作树为 `/home/lihe/atest/ra-core-unify`。本轮核对 lihe `ra-kernel.service` PID 1405、`NRestarts=0`，实际冻结 Git `d5b270ebedf5cd64f4773f1baf42c94f1b9fe917`，产品指纹 `839543954b0c79ea5b61da7054937b58fae9a7bcbf2e14481438153ec3205fc4`。冻结路径为 `/home/lihe/atest/ra-agent-workspace/v611/cut-occupancy-pools/source`。
+
+Fusion 开放协作候选在独立 worktree `/home/lihe/atest/ra-fusion-open-v611` 的 `fusion/open-collaboration-v611` 分支，PWA 候选版本 v612。审计见 [Fusion 开放协作审计](docs/repair/fusion-open-audit.md)，测试和 Provider 矩阵见 [候选验收](docs/repair/fusion-open-verification.md)。真实 Codex 消息、复用、取消、自动唤醒、lihe 到 sysu 的隔离签名直连及 UNKNOWN 原请求核对证据存于 `_shots/fusion-open/`。切换待用户确认。Cursor 隔离派发缺原生认证，Devin 缺模型候选，Claude 缺原生认证。AGY、OpenCode 的 Worker 使用续接 inbox。
 
 ## 正式运行
 
 | 设备 | 版本 | Node / Rust PID | 2026-12-09（UTC+8） | 核对 |
 | --- | --- | --- | --- | --- |
-| lihe | v611 / `7d988e74` | 573820 / 573839 | 15:14:31 | `NRestarts=0`，正式 MCP 暴露 `peer_computers`，PWA 与原账本复核通过 |
+| lihe | v611 / `d5b270eb` | 1405 / 2253 | 本轮复核 | `NRestarts=0`，3939 由 `ra-kernel.service` 在冻结路径提供 |
 | NUC | v611 / `ae24bde0` | 2113955 / 2113978 | 14:15:44 | `NRestarts=0`，MCP 写入、读回和回执通过，保护摘要 4/4 |
 | sysu | v611 / `ae24bde0` | 93765 / 93788 | 14:16:56 | `NRestarts=0`，MCP 写入、读回和回执通过，OpenCode 独立用户单元 |
 | Windows DXR | v611 / `ae24bde0` | 25540 / 53596 | 14:18:48 就绪，14:19:44 确认 | Rust stdio，MCP 创建、哈希补丁、读回、回执通过 |

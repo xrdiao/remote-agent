@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { findBin, localFilePath } from '../../lib/platform.mjs';
-import { fusionProject, commitFusion, flushFusion, fusionEvent, fusionEffect, stateOfFusionRun, NATIVE_UNSETTLED, observeFusionDispatch } from './state.mjs';
+import { fusionProject, commitFusion, flushFusion, fusionEvent, fusionEffect, recordFusionEventDelivery, stateOfFusionRun, NATIVE_UNSETTLED, observeFusionDispatch } from './state.mjs';
 import { automaticSessionReason, rememberRoutingSettings, routingEffort, routingKey, routingSettingsIndex } from '../core/driver.mjs';
 import { nativeDefaultApproval, newTaskApprovalMode } from '../agent/new-task-approval.mjs';
 import { fusionStatusEvent, publishFusionTaskEvent } from './task-events.mjs';
@@ -21,6 +21,7 @@ import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup } from '../../lib/session-library.mjs';
 import { markFusionSubmitting, nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
 import { confirmedFusionClose } from './provider-contract.mjs';
+import { acknowledgeCollaboration, collaborationInbox, workerCollaborationTools } from './collaboration.mjs';
 import { fusionWorkerPeerTools } from './peer-tools.mjs';
 import { remotePeerProject, verifyRemotePeerProject, executeRemotePeer, stopRemotePeer, closeRemotePeer, readRemotePeer, answerRemotePeer } from './remote-peer.mjs';
 
@@ -304,8 +305,10 @@ export class FusionAgent {
       this.commit(run, next => {
         const attempt = next.attempts.find(row => row.id === attemptId);
         const target = next.tasks.find(row => row.id === task.id);
-        const input = fusionTaskInput(next, target, attempt);
         attempt.inputIds = target.inputs.filter(row => !row.deliveredAt).map(row => row.id);
+        const inbox = collaborationInbox(next, target.workId, target.workerId);
+        attempt.collaborationMessageIds = inbox.map(message => message.id);
+        const input = fusionTaskInput(next, target, attempt, inbox);
         attempt.prompt = input.prompt;
         attempt.promptContext = input.context;
         attempt.baseline = { available: false, at: Date.now(), reason: '跨机工作区变更需通过授权 RA Peer 核验' };
@@ -363,6 +366,10 @@ export class FusionAgent {
           const row = next.attempts.find(row => row.id === attemptId);
           Object.assign(row, { status: 'running', submission: 'submitted', acceptedAt: row.acceptedAt || Date.now(),
             native: { threadId, turnId: messageId, messageId } });
+          const target = next.tasks.find(value => value.id === row.taskId);
+          acknowledgeCollaboration(next, target.workId, { id: target.workerId, turnId: messageId }, row.collaborationMessageIds || []);
+          for (const input of target.inputs.filter(value => !value.deliveredAt && row.inputIds?.includes(value.id)))
+            Object.assign(input, { deliveredAt: row.acceptedAt, attemptId, nativeTurnId: messageId });
           delete row.error; delete row.outcomeUnknown;
         });
         await flushFusion(run);
@@ -424,18 +431,28 @@ export class FusionAgent {
       const provider = this.providerFor(context);
       if (context.routingOnly) await provider.loadContext(context);
       Object.assign(runtime, { provider, binding, current, update, stopping });
-      if (!recovering && task?.peerGrants) {
-        validateSubmit();
-        const transport = this.getAgentPeer?.();
-        if (!transport || !provider.peerTools) throw Error('fusion_peer_transport_unavailable');
-        const peer = fusionWorkerPeerTools({
-          grants: task.peerGrants, access: task.access, transport, deviceId: run.deviceId,
-          clientId: run.externalAuthority?.principal_id,
-          authorized: () => Boolean(run.externalAuthority) && !abort.signal.aborted && !stopping() && !runtime.done
-            && this.authorizeDispatch?.(run.externalAuthority) === true,
-          audit: entry => update(attempt => { attempt.peerCalls = [...(attempt.peerCalls || []).slice(-63), entry]; }),
-        });
-        runtime.releasePeerTools = await provider.peerTools(context, run, attemptId, peer);
+      if (!recovering && task && (provider.workerTools || provider.peerTools)) {
+        const collaboration = workerCollaborationTools({ run, binding, attemptId,
+          active: () => !abort.signal.aborted && !stopping() && !runtime.done, wake: () => this.onEvent() });
+        let peer;
+        if (task.peerGrants) {
+          validateSubmit();
+          const transport = this.getAgentPeer?.();
+          if (!transport) throw Error('fusion_peer_transport_unavailable');
+          peer = fusionWorkerPeerTools({
+            grants: task.peerGrants, access: task.access, transport, deviceId: run.deviceId,
+            clientId: run.externalAuthority?.principal_id,
+            authorized: () => Boolean(run.externalAuthority) && !abort.signal.aborted && !stopping() && !runtime.done
+              && this.authorizeDispatch?.(run.externalAuthority) === true,
+            audit: entry => update(attempt => { attempt.peerCalls = [...(attempt.peerCalls || []).slice(-63), entry]; }),
+          });
+        }
+        const bindTools = peer ? provider.peerTools : provider.workerTools || provider.peerTools;
+        runtime.releasePeerTools = await bindTools.call(provider, context, run, attemptId, peer ? {
+          tools: [...peer.tools, ...collaboration.tools], instructions: peer.instructions + '\n' + collaboration.instructions,
+          invoke: (input, signal) => input.tool === collaboration.tools[0].name
+            ? collaboration.invoke(input, signal) : peer.invoke(input, signal),
+        } : { ...collaboration, serverName: 'ra-collaboration' });
       }
       const execute = async () => {
         checkCancelled();
@@ -459,7 +476,9 @@ export class FusionAgent {
             const task = next.tasks.find(row => row.id === attempt.taskId);
             if (task) {
               attempt.inputIds = task.inputs.filter(input => !input.deliveredAt).map(input => input.id);
-              const input = fusionTaskInput(next, task, attempt);
+              const inbox = collaborationInbox(next, task.workId, task.workerId);
+              attempt.collaborationMessageIds = inbox.map(row => row.id);
+              const input = fusionTaskInput(next, task, attempt, inbox);
               prompt = input.prompt;
               attempt.promptContext = input.context;
             }
@@ -632,9 +651,14 @@ export class FusionAgent {
               const task = next.tasks.find(value => value.id === row.taskId);
               for (const input of task?.inputs || []) if (!input.deliveredAt && row.inputIds?.includes(input.id))
                 Object.assign(input, { deliveredAt: row.acceptedAt, attemptId, nativeTurnId: native.turnId });
-              if (task) task.status = row.status;
+              if (task) {
+                task.status = row.status;
+                acknowledgeCollaboration(next, task.workId, { id: task.workerId, turnId: native.turnId }, row.collaborationMessageIds || []);
+              }
               const worker = task && next.agents.find(value => value.id === task.workerId);
               if (worker) worker.status = row.status;
+              if (next.projectScoped && row.kind === 'main')
+                recordFusionEventDelivery(next, row.eventIds || [], native.turnId, row.acceptedAt);
               if (terminal) recordNativeTerminal(next, row, terminal);
             });
             clearTimeout(deadline); deadline = undefined;

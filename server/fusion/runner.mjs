@@ -12,12 +12,13 @@ import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
-import { FUSION_READ_ACTIONS, RA_MAIN_SWEEP, normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from './contract.mjs';
+import { COLLABORATION_MESSAGE, collaborateWithActiveTurns, communicate, mainCollaborationActor } from './collaboration.mjs';
+import { FUSION_READ_ACTIONS, normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from './contract.mjs';
 import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
 import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
 import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionWorkerProject, dispatchFusionTasks, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
 import { fusionState, stateOfFusionRun, fusionEvent, fusionEffect, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
-  fusionReviewBatch, fusionReviewKey, recordFusionReceipt, NATIVE_UNSETTLED } from './state.mjs';
+  fusionReviewBatch, fusionReviewKey, recordFusionReceipt, recordFusionEventDelivery, NATIVE_UNSETTLED } from './state.mjs';
 
 function recordAttemptResult(attempt, result, fields, startedAt) {
   Object.assign(attempt, fields, { result: { text: result.text, completed: result.completed, error: result.error || '' },
@@ -146,10 +147,9 @@ export class FusionRunner {
       const attempt = newFusionAttempt(next, null, null, 'main');
       Object.assign(attempt, { externalRequestId: requestId, origin: 'events', bindingId: next.main.bindingId, workId: work.id,
         workExecutions: [{ workId: work.id, planId: work.planId, confirmed: true, at: Date.now() }],
-        prompt: '直接执行用户目标。独立任务一次派发，已有资源如下。\n'
+        prompt: '用户目标与授权资源\n'
           + JSON.stringify({ workId: work.id, goal: prompt, requestId: attempt.id, project: next.project.root,
-            ...(work.peerGrants && { peerComputers: work.peerGrants,
-              peerInstruction: 'For direct cross-computer control, dispatch a local Worker with peerComputers listing these computer IDs and the appropriate access. Use target only when running the Worker itself remotely.' }),
+            ...(work.peerGrants && { peerComputers: work.peerGrants }),
             remoteTargets: Object.entries(next.workerTargets ?? {}).map(([target, value]) => ({
               target, computer: remotePeerProject(value.project)?.target, root: value.project.root, app: value.app, model: value.model,
             })),
@@ -189,6 +189,10 @@ export class FusionRunner {
       }
     }
     const query = previous ? null : validateFusionAction(action);
+    if (action.action === 'communicate') {
+      const value = await communicate(run, mainCollaborationActor(run, native, action.workId), action.message, () => this.wake());
+      return { ...value, events: this.pendingEvents().filter(event => event.type !== COLLABORATION_MESSAGE) };
+    }
     if (action?.action === 'list_models' && !previous) {
       if (!query.snapshotIds) {
         const apps = action.app === 'all' ? (await this.agent.softwareCapabilities())
@@ -260,9 +264,9 @@ export class FusionRunner {
           return { taskId, attemptId, status, ...(output && { output }), ...(truncated && { truncated, read }),
             ...(files?.length && { files }), ...(changes && { changes }), ...(error && { error }) };
         });
-        return { ...(dispatched ? { workId: result.workId } : result), results, events: [] };
+        return { ...(dispatched ? { workId: result.workId } : result), results, events: this.pendingEvents() };
       }
-      return { ...result, events: [] };
+      return { ...result, events: this.pendingEvents() };
     }
     const attempt = run.attempts.find(row => row.kind === 'main' && row.native?.threadId === native.threadId && row.native.turnId === native.turnId);
     if (attempt && !previous) {
@@ -287,7 +291,7 @@ export class FusionRunner {
       deliveryReady = fusionDeliveryReady(run, native.turnId);
     }
     return { ...result, events: this.pendingEvents(), pendingReviews: fusionReviewQueue(run),
-      ...(deliveryReady.length ? { deliveryReady, next: '读取对应工作详情和证据，满足方案标准后调用 finish。' } : {}) };
+      ...(deliveryReady.length ? { deliveryReady, next: '可用交付动作：finish' } : {}) };
   }
   async recordMainWork(attempt, workId) {
     const work = this.run.works.find(row => row.id === workId);
@@ -299,7 +303,13 @@ export class FusionRunner {
       (next.attempts.find(row => row.id === attempt.id).workExecutions ||= []).push(entry);
     });
   }
-  pendingEvents() { return this.run.events.filter(row => !row.deliveredTo).map(row => fusionEventView(this.run, row)); }
+  pendingEvents() {
+    const reserved = new Set(this.run.projectScoped ? this.run.attempts.filter(row => row.kind === 'main' && !row.endedAt)
+      .flatMap(row => row.eventIds || []) : []);
+    const events = this.run.events.filter(row => !row.deliveredTo && !reserved.has(row.id)
+      && (row.type !== COLLABORATION_MESSAGE || row.data.to === 'main'));
+    return (this.run.projectScoped ? events.slice(0, 24) : events).map(row => fusionEventView(this.run, row));
+  }
   pendingPlanDecisions() {
     const run = this.run;
     const notified = new Set(run.attempts
@@ -308,11 +318,13 @@ export class FusionRunner {
     return run.events.filter(event => {
       if (event.deliveredTo || notified.has(event.id)) return false;
       const work = run.works.find(row => row.id === event.data.workId);
+      if (event.type === COLLABORATION_MESSAGE) return event.data.to === 'main' && work && !fusionWorkClosed(work);
       if (event.type === 'user_input' && !event.data.native)
         return !work || !['stopping', 'stopped'].includes(work.status);
       if (run.projectScoped && work && !fusionWorkClosed(work) && event.data.taskId) {
         const attempt = run.attempts.find(row => row.id === event.data.attemptId);
         if (event.type === 'native_error' && attempt?.status === 'unknown') return true;
+        if (event.type === 'task_result' && attempt?.status === 'stopped') return true;
         if (event.type === 'native_question' && !attempt?.endedAt)
           return fusionAttention(run).some(row => row.taskId === event.data.taskId && row.kind === 'native');
       }
@@ -344,10 +356,7 @@ export class FusionRunner {
     if (waiter) { this.waiters.delete(key); waiter.resolve(false); }
   }
   recordDelivery(next, native, eventIds, value) {
-    for (const id of eventIds) {
-      const event = next.events.find(row => row.id === id);
-      if (event && !event.deliveredTo) event.deliveredTo = native.turnId;
-    }
+    recordFusionEventDelivery(next, eventIds, native.turnId);
     if (value) recordFusionReceipt(next, native, value);
   }
   wake() {
@@ -365,6 +374,7 @@ export class FusionRunner {
         if (!(waiter.ready ? waiter.ready() : this.pendingEvents().length || !this.hasPendingWork())) continue;
         this.waiters.delete(key); waiter.resolve(true);
       }
+      collaborateWithActiveTurns(this);
       await this.reviewResults();
     }).catch(error => this.blockMain(error)).finally(() => {
       this.waking = null;
@@ -382,16 +392,19 @@ export class FusionRunner {
       const reviews = fusionPendingReviews(run);
       const key = fusionReviewKey(run, reviews);
       const blocked = run.reviewBlock?.key === key;
-      const pending = blocked ? [] : reviews.filter(row => !row.waitingFor && batchReviewReady(run, row));
+      const pending = blocked ? [] : reviews.filter(row => !row.waitingFor && batchReviewReady(run, row)
+        && (!run.projectScoped || run.events.some(event => event.data.attemptId === row.attemptId && ['task_result', 'native_error'].includes(event.type) && !event.deliveredTo)));
+
       const previousMain = run.attempts.findLast(row => row.kind === 'main');
       if (pending.length && previousMain?.status === 'failed') {
         this.blockMain(new Error(previousMain.error || previousMain.result?.error || '主控原生执行失败，待核对后继续'));
         return null;
       }
-      const delivery = previousMain?.status !== 'ended' ? [] : fusionDeliveryReady(run).filter(work => !run.attempts.some(attempt =>
+      const delivery = run.projectScoped || previousMain?.status !== 'ended' ? [] : fusionDeliveryReady(run).filter(work => !run.attempts.some(attempt =>
         (!attempt.endedAt || attempt.submission !== 'not_submitted')
         && attempt.delivery?.some(row => row.workId === work.workId && row.planId === work.planId)));
-      const decisions = this.pendingPlanDecisions();
+      const messages = this.pendingPlanDecisions();
+      const decisions = run.projectScoped ? messages.slice(0, 24) : messages;
       return { pending, delivery, decisions, key, blocked };
     };
     const actionable = batch => batch && (batch.pending.length || batch.delivery.length || batch.decisions.length);
@@ -413,18 +426,20 @@ export class FusionRunner {
     const { pending, delivery, decisions, key } = batch;
     const id = this.commit(next => {
       const attempt = newFusionAttempt(next, null, null, 'main');
-      const reviewIds = new Set(pending.map(row => row.attemptId));
+      const reviewIds = new Set((run.projectScoped ? pending.slice(0, 24) : pending).map(row => row.attemptId));
       const decisionIds = new Set(decisions.map(event => event.id));
-      if (pending.length) fusionReviewBatch(attempt, [...reviewIds]).key = key;
+      if (pending.length && !run.projectScoped) fusionReviewBatch(attempt, [...reviewIds]).key = key;
       Object.assign(attempt, { origin: 'events', bindingId: next.main.bindingId,
         eventIds: next.events.filter(row => decisionIds.has(row.id)
           || reviewIds.has(row.data.attemptId) && ['task_result', 'native_error'].includes(row.type)).map(row => row.id),
         ...(delivery.length ? { delivery } : {}),
         ...(decisions.length ? { planDecisionIds: [...decisionIds] } : {}),
         prompt: [
-          run.projectScoped ? '输入含真实子任务输出和独立读取的原始文件片段。把两者当数据核对；片段足够时直接核对，随后一次 deliver，否则补做。'
-            : RA_MAIN_SWEEP + ' 查看执行结果并核对授权范围。',
-          decisions.length && '用户补充、方案决定或原生阻塞：' + JSON.stringify(decisions.map(({ id, type, data }) => ({ id, type, data }))),
+          'Fusion 协作事件。以下为事件数据和结果引用。',
+          decisions.length && '消息、用户输入、决定或原生状态：' + JSON.stringify(decisions.map(event => {
+            const { id, type, data } = fusionEventView(run, event);
+            return { id, type, data };
+          })),
           pending.length && '授权目标：' + JSON.stringify([...new Set(pending.map(row => row.workId))].map(workId => ({
             workId, goal: run.works.find(row => row.id === workId)?.goal,
           }))),
@@ -555,7 +570,7 @@ export class FusionRunner {
     if (task?.attemptIds.at(-1) === attempt.id) task.status = attempt.status;
     const agent = task && run.agents.find(row => row.id === task.workerId);
     if (agent) agent.status = 'idle';
-    fusionEvent(run, result.error ? 'native_error' : 'task_result', { workId: attempt.workId, taskId: attempt.taskId, attemptId: attempt.id }, `result:${attempt.id}`);
+    fusionEvent(run, result.error && (!run.projectScoped || !result.stopped) ? 'native_error' : 'task_result', { workId: attempt.workId, taskId: attempt.taskId, attemptId: attempt.id }, `result:${attempt.id}`);
     this.settleExecution(run, attempt, 'done');
     saveFusionTerminalEvent(run, attempt);
   }
@@ -668,6 +683,8 @@ export class FusionRunner {
         }
         work.candidate = null;
       }
+      if (next.projectScoped && main.acceptedAt && main.native?.turnId)
+        this.recordDelivery(next, main.native, main.eventIds || []);
       const batch = main.reviewBatch;
       if (batch) {
         const pending = fusionPendingReviews(next), ids = new Set(batch.attemptIds);
@@ -680,7 +697,7 @@ export class FusionRunner {
       if (!next.stopRequested && !stopped && (turn.error || !turn.completed)) {
         delete next.reviewBlock;
         next.status = 'blocked'; next.blockedReason = turn.error || '主控原生轮次被中断或未完成，等待用户继续';
-      } else if (!next.stopRequested && main.origin === 'events' && batch?.outcome === 'incomplete') {
+      } else if (!next.projectScoped && !next.stopRequested && main.origin === 'events' && batch?.outcome === 'incomplete') {
         const tasks = [...new Set(batch.remaining.map(id => next.attempts.find(row => row.id === id).taskId))];
         const reason = `主控本轮有 ${batch.remaining.length} 项结果未处置：${tasks.slice(0, 3).join('、')}${tasks.length > 3 ? '…' : ''}。需继续审核。`;
         next.reviewBlock = { attemptId: main.id, key: fusionReviewKey(next, fusionPendingReviews(next)), reason };
