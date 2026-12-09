@@ -356,3 +356,20 @@ test('only current task reads act on a complete output preview from the same sna
   assert.equal((await readRust('get_task', { task_id: ids.failed })).next_action, 'review_failure');
   assert.equal((await readRust('get_task', { task_id: ids.cancelled })).next_action, 'review_cancellation');
 });
+
+test('peer forwarding rejects Relay-wide reads before sending and keeps read errors actionable', async () => {
+  let invoked = 0;
+  const pairedHub = { invokePeer() { invoked++; throw Error('forwarded read failed'); } };
+  const supported = { action: 'get_host_resources', computer_id: '1234567890abcdef' };
+  const unsupported = { ...supported, action: 'list_cluster_overview' };
+  const rejected = toolPayload(await dispatchCompact(access, 'ra_read', unsupported, { pairedHub }));
+  assert.equal(rejected.error, 'unsupported_peer_action');
+  assert.doesNotMatch(rejected.hint, /write|request.?id/i);
+  assert.equal(invoked, 0);
+
+  const failed = toolPayload(await dispatchCompact(access, 'ra_read', supported, { pairedHub }));
+  assert.equal(failed.error, 'operation_failed');
+  assert.match(failed.hint, /retry the read/i);
+  assert.doesNotMatch(failed.hint, /write|request.?id/i);
+  assert.equal(invoked, 1);
+});

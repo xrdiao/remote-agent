@@ -74,12 +74,13 @@ const addressing = {
   },
 };
 
-const forwardableAction = action => isDesktopAction(action) && !eventActions.has(action);
+const relayWideReads = new Set(['list_cluster_overview']);
+const forwardableAction = action => isDesktopAction(action) && !eventActions.has(action) && !relayWideReads.has(action);
 
 function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay', hostActions) {
   return [true, false].map(readOnlyHint => {
     const actions = (readOnlyHint ? read : control).filter(action => (!hostActions || hostActions.has(action))
-      && (topology === 'relay' || forwardableAction(action))
+      && (topology === 'relay' || topology === 'hub' && relayWideReads.has(action) || forwardableAction(action))
       && (includeEvents || !eventActions.has(action)) && (includePhones || !phoneNames.has(action))
       && (topology === 'hub' || process.platform === 'linux' || !actionPolicy(action).transfer));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
@@ -880,7 +881,11 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (name === 'ra_control' && !mayHaveReserved && !signal?.aborted) onPreflightRejected?.();
     const operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
     const lostBinding = envelope?.action === 'operation_status' && code === 'operation_not_found';
-    const hint = recoveryHint(code);
+    const hint = name === 'ra_read'
+      ? code === 'unsupported_peer_action' ? 'Use this read without computer_id on the connected Relay, or describe the reads available for the target.'
+        : code === 'operation_failed' ? 'Verify the target and input, then retry the read.'
+        : ['operation_id_conflict', 'expected_sha256_mismatch', 'file_changed_before_write'].includes(code) ? undefined : recoveryHint(code)
+      : recoveryHint(code);
     const nextCall = (tool, operation, params) => ({ name: tool, arguments: { action: operation, params,
       ...(envelope?.computer_id && { computer_id: envelope.computer_id }) } });
     let next_call;
@@ -897,7 +902,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     return toolResult({ error: code, ...(code === 'kernel_unavailable' && { retry: error.retry || 'same_request' }),
       ...(phoneBlockReasons.has(code) ? { state: 'BLOCKED' } : {}),
       ...(lostBinding && { state: 'UNKNOWN', next_action: 'review_unconfirmed_operation',
-        hint: 'Check the original connection and request ID, then verify the outcome before issuing another write.' }),
+        hint: 'Recover the original receipt on the original connection and target.' }),
       ...(operationId ? { operation_id: operationId } : {}),
       ...(hint && { hint }),
       ...(next_call && { next_call }),

@@ -60,6 +60,9 @@ export function createHubRouter(store, connection) {
         name => visible.some(tool => tool.inputSchema.properties.action.enum.includes(name)),
         { hub_wide_actions: ['list_devices', 'list_cluster_overview', 'describe'] });
     }
+    if (reading && action === 'list_cluster_overview') return packet({
+      error: 'unsupported_peer_action', hint: 'Omit computer_id to read the Hub overview.',
+    });
     if (!validComputerId(computer) || !store.computer(computer)) return packet({ error: 'unknown_computer' });
 
     const client = access.device.id;
