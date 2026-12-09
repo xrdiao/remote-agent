@@ -1,6 +1,5 @@
 import { getFusionProvider } from '../agents/registry-access.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
-import crypto from 'node:crypto';
 import { fusionSummary, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
 import { fusionPendingReviews } from './control.mjs';
 import { fusionAttention } from './attention.mjs';
@@ -8,18 +7,6 @@ import { indexFusionRun } from './run-index.mjs';
 import { fusionRuntime } from './runner.mjs';
 
 export const fusionViewers = new Set();
-
-export function fusionBindingView({ id, role, app, windowId, threadId, host, project, created }) {
-  return { id, role, app, windowId, threadId, host, project: { id: project.id, root: project.root, host: project.host, name: project.name }, created };
-}
-
-function fusionAuditEvent({ id, type, at, deliveredTo, data }) {
-  const { workId, taskId, attemptId, bindingId, text, nativeRequest, action, reason, submission, details, planId, decision, questionId, native } = data;
-  const origin = native && { app: native.app, threadId: native.threadId, turnId: native.turnId, requestId: native.requestId,
-    messageId: native.messageId, callId: native.callId, decisionId: native.decisionId, generationId: native.generationId };
-  return { id, type, at, deliveredTo, data: { workId, taskId, attemptId, bindingId, text, nativeRequest,
-    action, reason, submission, details, planId, decision, questionId, native: origin } };
-}
 
 function nativeInteractions(run, runner) {
   const targets = run.tasks.map(task => ({ task, attempt: run.attempts.findLast(row => row.taskId === task.id) }));
@@ -61,60 +48,30 @@ function nativeInteractions(run, runner) {
       ...(openCodeQuestions.length ? { openCodeQuestions } : {}), ...(live.remoteWaiting ? { remoteWaiting: live.remoteWaiting } : {}) }];
   });
 }
-function taskSummaries(run, taskId, index, attention) {
-  const assignments = index('assignments', 'taskId');
-  const attempts = index('attempts', 'taskId');
-  const works = index('works');
+function taskSummaries(run, index, attention) {
+  const assignments = index('assignments', 'taskId'), attempts = index('attempts', 'taskId');
   const waiting = new Set(attention.map(row => row.taskId));
   return run.tasks.map(task => {
-    const assignment = assignments.get(task.id), attempt = attempts.get(task.id), work = works.get(task.workId);
+    const assignment = assignments.get(task.id), attempt = attempts.get(task.id);
     const needsUser = waiting.has(task.id);
     const state = needsUser ? 'wait' : ['failed', 'unknown', 'stopped'].includes(task.status) ? 'err'
       : task.status === 'accepted' ? 'done' : ['running', 'preparing', 'submitting', 'stopping'].includes(task.status) ? 'run' : 'idle';
-    return { id: task.id, workId: task.workId, goal: task.goal, status: task.status, access: task.access,
-      dependsOn: task.dependsOn, workerId: task.workerId, executor: task.executor,
-      app: assignment?.app, model: assignment?.model, effort: assignment?.effort, state, needsUser,
-      attemptCount: task.attemptIds.length, attemptId: attempt?.id, bindingId: attempt?.bindingId,
-      updated: Math.max(task.updated || 0, attempt?.endedAt || attempt?.acceptedAt || attempt?.created || 0, task.reviews.at(-1)?.at || 0,
-        ...task.inputs.map(row => row.deliveredAt || row.created || 0),
-        ...run.events.filter(row => row.taskId === task.id || row.data?.taskId === task.id).map(row => row.at)),
-      ...(task.id === taskId ? { summary: taskProgress(attempt, work, task) } : {}) };
+    return { id: task.id, workId: task.workId, goal: task.goal, status: task.status, workerId: task.workerId,
+      app: assignment?.app, state, needsUser, attemptId: attempt?.id };
   });
 }
-function taskProgress(attempt, work, task) {
-  const before = attempt?.baseline, after = attempt?.changes;
-  // A directory snapshot has no per-file hashes for tracked descendants. Do not present a guessed count.
-  const files = before?.available && after?.available && ![...before.files, ...after.files].some(row => row.directory)
-    ? after.files.filter(row => {
-      const old = before.files.find(value => value.path === row.path);
-      return old && (row.exists !== old.exists || row.sha256 !== old.sha256);
-    }).length : null;
-  return { text: (attempt?.result?.error || attempt?.result?.text || '').slice(0, 400), files,
-    durationMs: attempt?.durationMs ?? null, submission: attempt?.submission || 'not_submitted',
-    acceptedAt: attempt?.acceptedAt, endedAt: attempt?.endedAt, completed: attempt?.result?.completed ?? null,
-    reviewedAt: attempt?.reviewedAt, delivered: work?.status === 'completed' && task.status === 'accepted' };
-}
-function mainCommandOrigin(run, action, field, id) {
-  const command = run.commands.find(row => row.action === action && row.result[field] === id);
-  if (!command) return;
-  return { ...command.native,
-    messageId: run.attempts.find(row => row.kind === 'main' && row.native?.turnId === command.native.turnId)?.native.messageId };
-}
-function taskBoard(run, tasks, runner) {
-  return { tasks, nativeInteractions: nativeInteractions(run, runner),
-    agents: run.agents.map(({ id, label, bindingId }) => ({ id, label, bindingId })),
-    assignments: run.tasks.map(task => run.assignments.findLast(row => row.taskId === task.id)).filter(Boolean)
-      .map(({ taskId, app, model, effort }) => ({ taskId, app, model, effort })),
-    dispatches: run.commands.filter(row => row.action === 'dispatch' || row.action === 'continue_task' && run.tasks.find(task => task.id === row.result.taskId)?.executor !== 'main').map(row => ({
-      id: row.id, action: row.action, native: { ...row.native,
-        messageId: run.attempts.find(attempt => attempt.kind === 'main' && attempt.native?.turnId === row.native.turnId)?.native.messageId }, at: row.appliedAt,
-      tasks: (row.result.tasks || [row.result]).map(({ taskId, attemptId }) => ({ taskId, attemptId })) })),
-    questions: run.questions.map(row => ({ ...row, native: mainCommandOrigin(run, 'ask_user', 'questionId', row.id),
-      answerNative: run.events.find(event => event.id === row.inputId)?.data.native })),
-    works: run.works.map(work => ({ id: work.id, title: work.title, goal: work.goal, status: work.status, project: work.project,
-      planId: work.planId, plans: work.plans.filter(row => row.id === work.planId).map(row => ({ ...row,
-        native: mainCommandOrigin(run, 'plan', 'planId', row.id) })),
-      deliveries: work.deliveries.map((row, index) => ({ index, summary: row.summary })) })) };
+
+function fusionWorkPhase(run, work, tasks, attention) {
+  if (work.status === 'completed') return 'delivered';
+  if (['stopped', 'stopping'].includes(work.status)) return work.status;
+  if (work.status === 'awaiting_user' || attention.some(row => !row.workId || row.workId === work.id)) return 'awaiting_input';
+  if (tasks.some(task => task.status === 'unknown')
+      || run.attempts.some(attempt => attempt.kind === 'main' && attempt.workId === work.id && attempt.status === 'unknown'))
+    return 'blocked';
+  if (tasks.some(task => ['queued', 'preparing', 'submitting', 'running', 'stopping'].includes(task.status))) return 'executing';
+  if (run.status === 'blocked') return 'blocked';
+  if (tasks.length) return 'verifying';
+  return 'planning';
 }
 function controllerView(run, tasks, index, runner, attention) {
   const { app, model, effort, bindingId, windowId, error } = run.main;
@@ -143,77 +100,86 @@ function controllerView(run, tasks, index, runner, attention) {
       : run.status === 'blocked' ? 'err' : run.status === 'recovering' ? 'run'
       : unknown ? 'err' : executing.length || preparing ? 'run' : failedReview ? 'err'
         : run.works.length && run.works.every(row => row.status === 'completed') ? 'done' : pending.length ? 'run' : 'idle';
-  const settled = !preparing && !attention.length && !['running', 'recovering', 'stopping'].includes(run.status)
-    && !run.attempts.some(row => row.status === 'queued' || NATIVE_UNSETTLED.includes(row.status));
-  const resultKey = settled && ['done', 'err'].includes(state) ? crypto.createHash('sha256').update(JSON.stringify([
-    state, run.status, run.blockedReason, failure?.message, run.attempts.map(row => [row.id, row.status, row.endedAt]),
-    run.works.map(work => [work.id, work.status, work.deliveries.map(row => [row.mainAttemptId, row.nativeTurnId, row.endedAt])]),
-  ])).digest('hex') : '';
   const binding = run.bindings.find(row => row.id === bindingId);
   const target = binding && getFusionProvider(binding.app)?.windowId === binding.windowId ? {
     computer: run.computer, win: binding.app, windowId: binding.windowId, threadId: binding.threadId,
     project: { root: binding.project.root, host: binding.host || '' },
   } : null;
   return { ...fusionSummary(run), ...(failure || runner?.writeBlocked ? { blockedReason: 'Fusion 状态写入失败，请检查 Relay 日志并继续核对' } : {}), main: { app, model, effort, bindingId, windowId, preparing, error, target },
-    internalInputs: run.attempts.filter(row => row.kind === 'main' && row.origin === 'events' && row.native?.messageId)
-      .map(row => ({ threadId: row.native.threadId, messageId: row.native.messageId })),
-    overview: { state, resultKey, counts, apps: [...new Set([app, ...tasks.map(row => row.app)].filter(Boolean))], attention,
+    overview: { state, counts, apps: [...new Set([app, ...tasks.map(row => row.app)].filter(Boolean))], attention,
       current } };
 }
 export function fusionControllerView(run, runner = fusionRuntime.runners.get(run)) {
-  const index = indexFusionRun(run);
-  const attention = fusionAttention(run);
-  return controllerView(run, taskSummaries(run, undefined, index, attention), index, runner, attention);
+  const index = indexFusionRun(run), attention = fusionAttention(run);
+  return controllerView(run, taskSummaries(run, index, attention), index, runner, attention);
 }
-export function fusionRunView(run, view, runner = fusionRuntime.runners.get(run)) {
-  const index = indexFusionRun(run);
-  const attention = fusionAttention(run);
-  const tasks = taskSummaries(run, view.kind === 'task' ? view.taskId : undefined, index, attention);
-  const base = { ...controllerView(run, tasks, index, runner, attention), revision: run.revision };
-  if (view.kind === 'config') return { ...base, budget: run.budget,
-    capabilities: [...new Set(run.capabilities.map(row => row.app))].map(app => {
-      const row = run.capabilities.find(row => row.app === app);
-      return { app, models: row.models };
-    }) };
-  if (view.kind === 'input') return { ...base, questions: run.questions.filter(row => row.id === view.questionId) };
-  if (view.kind === 'tasks') return { ...base, ...taskBoard(run, tasks, runner) };
-  const task = run.tasks.find(row => row.id === view.taskId);
-  if (view.kind === 'inputs') return { inputs: task.inputs,
-    assignments: run.assignments.filter(row => row.taskId === task.id).map(({ id, input, created }) => ({ id, input, created })) };
-  if (view.kind === 'reviews') return { reviews: task.reviews };
-  if (view.kind === 'attempt') {
-    const { prompt, promptContext, beforeIds, ...attempt } = run.attempts.find(row => row.id === view.attemptId);
-    return { ...attempt, cost: run.assignments.find(row => row.id === attempt.assignmentId)?.cost,
-      events: run.events.filter(row => row.data?.attemptId === attempt.id).map(fusionAuditEvent) };
-  }
-  if (view.kind === 'delivery') return run.works.find(row => row.id === view.workId).deliveries[view.index];
-  if (view.kind !== 'task') throw new Error('未知 Fusion 视图');
-  const agent = run.agents.find(row => row.id === task.workerId);
-  const attempts = run.attempts.filter(row => row.taskId === task.id), latest = attempts.at(-1);
-  const bindingId = latest?.bindingId || agent?.bindingId;
-  return { ...base, board: taskBoard(run, tasks, runner), tasks: [tasks.find(row => row.id === task.id)],
-    agents: agent ? [{ id: agent.id, bindingId: agent.bindingId }] : [],
-    bindings: run.bindings.filter(row => row.id === bindingId).map(fusionBindingView),
-    attempts: attempts.map(attempt => ({ id: attempt.id, taskId: attempt.taskId, bindingId: attempt.bindingId,
-      app: attempt.app, model: attempt.model, effort: attempt.effort, status: attempt.status })) };
 
+export function fusionWorkflowView(run, { workId, detail = false } = {}, runner = fusionRuntime.runners.get(run)) {
+  const works = workId ? run.works.filter(work => work.id === workId) : run.works.slice(-12);
+  const workIds = new Set(works.map(work => work.id));
+  const belongs = row => !row.workId || workIds.has(row.workId);
+  const attention = fusionAttention(run).filter(belongs);
+  const interactions = nativeInteractions(run, runner).filter(belongs);
+  const index = indexFusionRun(run);
+  const latest = index('attempts', 'taskId');
+  const assignments = index('assignments', 'taskId');
+  const selected = run.tasks.filter(task => workIds.has(task.workId));
+  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait }) => ({
+    id, status, submission, session_route: sessionRoute, binding_id: bindingId, native, accepted_at: acceptedAt,
+    ended_at: endedAt, duration_ms: durationMs, result, error, capacity_wait: capacityWait,
+  });
+  const tasks = (detail ? selected : selected.slice(-24)).map(task => {
+    const attempt = latest.get(task.id), text = attempt?.result?.text;
+    const error = attempt?.error || attempt?.result?.error;
+    return { id: task.id, work_id: task.workId, worker_id: task.workerId, goal: task.goal, status: task.status,
+      app: assignments.get(task.id)?.app, attempt_id: attempt?.id,
+      ...(text && { result: text.slice(0, 800), ...(text.length > 800 && { result_truncated: true }) }),
+      ...(error && { error: error.slice(0, 300) }),
+      ...(detail && { attempts: run.attempts.filter(row => row.taskId === task.id).map(attemptView), reviews: task.reviews }) };
+  });
+  const blockers = [...attention, ...interactions.map(({ workId, taskId }) => ({ workId, taskId, kind: 'native' }))];
+  return {
+    works: works.map(work => ({ id: work.id, title: work.title, goal: work.goal?.slice(0, 800), status: work.status,
+      phase: fusionWorkPhase(run, work, selected.filter(task => task.workId === work.id), blockers),
+      ...(work.deliveries.length > 0 && { delivery: detail ? work.deliveries.at(-1) : {
+        summary: work.deliveries.at(-1).summary, main_attempt_id: work.deliveries.at(-1).mainAttemptId,
+      } }),
+    })),
+    tasks, attention, nativeInteractions: interactions,
+    ...(detail && {
+      questions: run.questions, approval_initialization: run.bindings.find(row => row.id === run.main.bindingId)?.approval_initialization,
+      main_attempts: run.attempts.filter(row => row.kind === 'main').slice(-20).map(attemptView),
+      control_calls: run.commands.map(row => ({ action: row.action, at: row.appliedAt })),
+      control_errors: run.events.filter(row => row.type === 'control_error').map(row => row.data.reason),
+    }),
+  };
 }
+
+export function fusionObservationView(run, runner = fusionRuntime.runners.get(run)) {
+  const { works, tasks, attention, nativeInteractions } = fusionWorkflowView(run, {}, runner);
+  return { ...fusionControllerView(run, runner), revision: run.revision, workflow: {
+    works, tasks,
+    attention: [...attention.map(({ workId, taskId, kind, text }) => ({ workId, taskId, kind, text })),
+      ...nativeInteractions.map(({ workId, taskId, requests, remoteWaiting, questions, openCodeQuestions }) => ({
+        workId, taskId, kind: 'native', text: requests[0]?.text || remoteWaiting?.detail
+          || questions?.list?.[0]?.text || openCodeQuestions?.[0]?.questions?.[0]?.question || '',
+      }))],
+  } };
+}
+
 export function attachFusionPresenter(runtime = fusionRuntime, viewers = fusionViewers) {
   return runtime.state.subscribe(run => {
     const runner = runtime.runners.get(run);
-    const summary = safeFusionControllerView(run, runner);
-    if (!summary) return;
+    let summary, observation;
     for (const viewer of viewers) {
+      if (!viewer.fusionWatching) continue;
       try {
+        summary ??= fusionControllerView(run, runner);
         viewer.emit({ t: 'fusionUpdate', computer: run.computer, run: summary });
-        if (run.removedAt) {
-          if (viewer.fusionDetail?.runId === run.id) viewer.fusionDetail = null;
-          if (viewer.fusionRun?.id === run.id) viewer.fusionRun = null;
-          continue;
-        }
-        if (viewer.fusionDetail?.runId === run.id) {
-          const view = viewer.fusionDetail.view;
-          viewer.emit({ t: 'fusionState', computer: run.computer, runId: run.id, view, run: fusionRunView(run, view, runner) });
+        if (viewer.fusionDetail === run.id) {
+          if (run.removedAt) viewer.fusionDetail = null;
+          else viewer.emit({ t: 'fusionState', computer: run.computer, runId: run.id,
+            run: observation ??= fusionObservationView(run, runner) });
         }
       } catch (error) { runtime.state.report('view', error, run); }
     }

@@ -2,11 +2,15 @@
 
 Fusion 沿用 RA MCP 的 `ra_read` 和 `ra_control`。给出目标和授权项目即可开始。主 Agent 可以直接执行，也可以把独立工作交给多个原生 Worker。
 
+Agent 的常用路径只有三步。提交目标后，直接执行回执的 `next_call` 等待结果。需要续做时，使用原 `work_id` 和新指令。主控自主决定是否拆分，子任务完成后核对实际证据并一次交付。
+
+PWA 的工作台直接展示相同的工作阶段、Worker 结果、阻塞和最终交付。打开和关闭工作台只订阅或释放视图。原生审批需要响应时，Agent 沿 `fusion_status.attention` 的 `next_call` 调用原授权入口。
+
 | 工具 | 动作 | 常用参数 |
 | --- | --- | --- |
-| `ra_read` | `fusion_status` | 省略参数可发现工作台和主控。传 `run_id` 查看工作台，传 `work_id` 聚焦该工作。用 `wait_ms` 等待交付或阻塞，单次最多 20 秒。 |
+| `ra_read` | `fusion_status` | 省略参数可发现工作台和主控。传 `run_id` 查看工作台，单独传 `work_id` 即可查看该工作。用 `wait_ms` 等待交付或阻塞，单次最多 20 秒。 |
 | `ra_control` | `fusion_submit` | 传 `project_path`、`prompt` 和 `client_request_id`。默认复用匹配的工作台，`session_policy=new` 创建新工作台。 |
-| `ra_control` | `fusion_submit` | 传 `run_id`、已有 `work_id`、新目标和新请求键，可续接原工作项及主会话。 |
+| `ra_control` | `fusion_submit` | 传已有 `work_id`、新目标和新请求键，即可续接原工作项及主会话。 |
 | `ra_control` | `fusion_update` | 传 `run_id` 和请求键，用 `op` 选择 `stop`、`resume`、`reconcile` 或 `answer`。旧内层字段 `action` 仍可用。 |
 
 回执确认入队，实际结果以 `fusion_status.works[].delivery` 为准。回执丢失时用 `operation_status` 查询原请求键。遇到 `UNKNOWN`，用 `op=reconcile` 核对原生证据。停止后恢复工作台会保留原线程与 Attempt。重新执行需要新的明确指令。
@@ -23,9 +27,13 @@ Fusion 沿用 RA MCP 的 `ra_read` 和 `ra_control`。给出目标和授权项�
 - 外部调用者已经知道如何拆分时，可以随 `fusion_submit` 传 `batch.tasks`。每项需要 `goal` 和 `scope`，可另外指定原生执行设置。Fusion 先派发原生 Worker，结果聚合后由主 Agent 做独立核对和交付，省下一次原生规划轮次。
 - 已授权签名 Peer 工作区可随 `fusion_submit` 声明为 `worker_targets`，格式为目标别名到工作区 ID 的映射。子任务以 `target` 选择别名，目标 Relay 判定原生模型、席位与访问权限。当前支持现有 OpenCode Peer 执行通道。只读任务在原生终态后通过独立的签名文件回读附上证据。源 Relay 按目标、工作区、任务和原生线程身份匹配状态。状态读取暂时失败时沿原任务有限重查，写入只提交一次。
 
-已授权 Fusion 主线程通过工具级授权运行协作接口。显式 `ask`、原生沙箱和其他工具的审批沿用原有规则。PWA 既有工作台可继续使用原协议。
+已授权 Fusion 主线程通过工具级授权运行协作接口。显式 `ask`、原生沙箱和其他工具的审批沿用原有规则。持久工作台和原生历史继续供读取。已有旧协议的原生工作台可以结算在途工作。
 
-## lihe 同题实测
+## 归档实测
+
+以下耗时记录来自前两轮候选。当前工作流验收以目标、派工、原生结果、核对和持久交付为准。
+
+### lihe 同题实测
 
 同题为两个只读原生 Worker 分别读取 alpha 和 beta，主控独立核对两份小计并交付合计 124。新旧候选均使用 GPT-6.2-Sol medium 主控和 low Worker、默认三席。计时截至持久交付。正式基线从原生发送确认计时，候选从 MCP 提交计时。
 

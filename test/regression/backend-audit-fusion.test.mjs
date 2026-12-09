@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { FusionAgent } from '../../server/fusion/agent.mjs';
 import { FusionRunner, batchReviewReady } from '../../server/fusion/runner.mjs';
 import { applyFusionControl } from '../../server/fusion/control.mjs';
+import { fusionWorkflowView } from '../../server/fusion/presenter.mjs';
 import { fusionInteractionCalls } from '../../server/fusion/mcp-host.mjs';
 import { FusionState, fusionProject, newFusionAttempt, newFusionRun } from '../../server/fusion/state.mjs';
 import { FusionStore } from '../../server/core/fusion-store.mjs';
@@ -338,6 +339,10 @@ test('single-call delivery is atomic, exact to the live controller turn and repl
   assert.equal(run.works[0].status, 'completed');
   assert.equal(run.works[0].deliveries.length, 1);
   assert.deepEqual(run.tasks.map(row => row.status), ['accepted', 'accepted']);
+  const projection = fusionWorkflowView(run, { workId: 'work-id' });
+  assert.equal(projection.works[0].phase, 'delivered');
+  assert.equal(projection.works[0].delivery.summary, 'Verified');
+  assert.deepEqual(projection.tasks.map(task => [task.status, task.result]), [['accepted', 'actual result'], ['accepted', 'second']]);
   assert.equal(run.attempts.find(row => row.kind === 'main').status, 'running');
 });
 
@@ -370,4 +375,17 @@ test('status offers exact per-choice approvals and leaves user text pending', ()
     ({ kind: 'codexRequest', id: 'native-id', n, fields: [], bindingId: 'binding-id' })));
   assert(params.every(row => row.op === 'answer' && row.attempt_id === 'attempt-id'));
   assert.notEqual(params[0].client_request_id, params[1].client_request_id);
+});
+
+
+test('Fusion offers OpenCode question actions through Agent MCP with the original binding', () => {
+  const [row] = fusionInteractionCalls('run-id', [], [{ app: 'opencode', attemptId: 'attempt-id',
+    bindingId: 'binding-id', requests: [], items: [], openCodeQuestions: [{ requestID: 'question-id',
+      questions: [{ question: 'Pick one', options: [{ label: 'First' }] }] }] }]);
+  assert.equal(row.questions[0].question, 'Pick one');
+  const [submit, decline] = row.choices.map(choice => choice.next_call);
+  assert.deepEqual(submit.required_fields, ['native_action.answers']);
+  const action = submit.arguments.params.native_action;
+  assert.deepEqual(action, { kind: 'opencodeQuestion', id: 'question-id', answers: [], reject: false, bindingId: 'binding-id' });
+  assert.equal(decline.arguments.params.native_action.reject, true);
 });

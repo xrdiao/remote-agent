@@ -4,7 +4,7 @@ import { readScope } from './read-scope.mjs';
 import { AgentContext } from './agent/context.mjs';
 import { savedFusion, allFusionRuns } from './fusion/state.mjs';
 import { FUSION_OWNER } from './fusion/owner.mjs';
-import { fusionViewers, safeFusionControllerView } from './fusion/presenter.mjs';
+import { fusionViewers } from './fusion/presenter.mjs';
 import { fusionRunner } from './fusion/runner.mjs';
 import { resolveRoute, SKIP } from './routes.mjs';
 import { dispatchAgentControl } from './agent/control.mjs';
@@ -74,10 +74,6 @@ export class Session extends AgentContext {
       const app = obj.app || this.app, threadId = obj.threadId ?? this.threadId;
       this.fusionRun = !this.fusionBinding && allFusionRuns().find(run => run.bindings.some(binding => binding.id === run.main.bindingId
         && binding.app === app && binding.threadId === threadId));
-      const fusionController = this.fusionRun ? safeFusionControllerView(this.fusionRun) : null;
-      if (!fusionController) this.fusionRun = null;
-      this.fusionDetail = null;
-      obj = { ...obj, fusionController };
     }
     if (this.stageNavigationEvent(obj, sent)) return;
     if (['attached', 'thread', 'chat', 'projectReady', 'attachFailed', 'status'].includes(obj?.t)) {

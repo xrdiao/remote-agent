@@ -132,10 +132,10 @@ export const definitions=[
   withPolicy(tool('list_agents','Discover native agents available on this paired computer.'), { internal: true }),
   withPolicy(taskTool('get_host_resources', 'Read host hardware and ready Agents. Set detail=true for all Agents, installed models and skills.', { detail }), { linuxLite: true, observe: true, projection: 'hostResources' }),
   withPolicy(taskTool('list_cluster_overview', 'Read a bounded overview of authorized computers and ready Agents. Set detail=true for all Agents and readiness evidence.', { detail }), { linuxLite: true, observe: true }),
-  withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or read one workbench and its delivery. With work_id, wait_ms waits for delivery or a blocker. Set detail=true for native evidence.',
+  withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or read a work item by work_id alone. Use wait_ms to wait for delivery or a blocker. The view includes the current phase, Worker results and delivery. Set detail=true for native evidence.',
     { run_id: operation.operation_id, project_path: text(1024), work_id: operation.operation_id, detail,
       wait_ms: integer(0, 20000) }), { observe: true }),
-  taskTool('fusion_submit', 'Submit a goal to Fusion. Supply project_path to find or create a workbench, or run_id to use its main session. Supply work_id to iterate on the same work. Use fusion_status for results.', {
+  taskTool('fusion_submit', 'Submit a goal to Fusion. Supply project_path to find or create a workbench, or run_id to use its main session. Pass work_id alone to resume the same work. The receipt links to fusion_status for results.', {
     run_id: operation.operation_id, work_id: operation.operation_id, project_path: text(1024),
     prompt: text(), title: text(80), app: text(50), model: text(180), effort: text(60),
     session_policy: { type: 'string', enum: ['reuse', 'new'] }, approval_mode: { type: 'string', enum: NEW_TASK_APPROVAL_MODES },

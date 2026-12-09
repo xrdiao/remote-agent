@@ -5,26 +5,24 @@ import vm from 'node:vm';
 
 const read = name => fs.readFileSync(new URL('../../app/' + name, import.meta.url), 'utf8');
 
-test('Fusion renders effort labels and submits their native values', () => {
+test('Fusion renders an Agent result and delivery as escaped, read-only content', () => {
   const source = read('js/fusion.js');
-  const form = { querySelector: () => ({ disabled: false }) };
-  const run = { id: 'run', computer: 'local', project: { name: 'fixture' },
-    main: { app: 'cursor', model: 'fixture', effort: 'high' },
-    capabilities: [{ app: 'cursor', models: [{ model: 'fixture', efforts: [
-      { id: 'high', label: 'High' }, { id: 'extra-high', label: 'Extra High' }, 'low',
-    ] }] }] };
-  let html, message;
-  const context = vm.createContext({ run, fusionSheetRun: '', fusionConfigDrafts: new Map(), fusionStateKey: () => 'run',
-    I18N: { tr: String }, esc: String, ovCompName: String, fusionAppSelect: () => '', $: () => form,
-    openSheet: (_kind, contents) => { html = contents; }, sendFusion: (_computer, value) => { message = value; } });
-  vm.runInContext(source.slice(source.indexOf('function fusionTierSelect('), source.indexOf('function paintFusionRun('))
-    + '\nshowFusionConfig(run);', context);
-  assert.match(html, /<option value="high" selected>High<\/option>/);
-  assert.match(html, /<option value="low"\s*>low<\/option>/);
-  const extra = /<option value="([^"]*)"\s*>Extra High<\/option>/.exec(html)[1];
-  form.onchange({ target: { name: 'effort', value: extra } });
-  form.onsubmit({ preventDefault() {} });
-  assert.equal(message.main.effort, 'extra-high');
+  const run = { title: 'workbench', project: { root: '/fixture' }, main: { app: 'codex' }, workflow: {
+    works: [{ id: 'work-id', title: 'goal', phase: 'delivered', delivery: { summary: '<verified>' } }],
+    tasks: [{ work_id: 'work-id', app: 'codex', goal: 'worker task', status: 'accepted', result: '<actual>' }],
+    attention: [],
+  } };
+  const context = vm.createContext({ run, I18N: { tr: String }, OV_AGENT: { codex: 'Codex' },
+    esc: value => String(value).replaceAll('<', '&lt;').replaceAll('>', '&gt;') });
+  const html = vm.runInContext(source.slice(source.indexOf('const fusionStatus'), source.indexOf('function sendFusionRead'))
+    + source.slice(source.indexOf('function fusionObservationHtml'), source.indexOf('function releaseFusionView'))
+    + '\nfusionObservationHtml(run);', context);
+  assert.match(html, /已交付/);
+  assert.match(html, /待验收|已验收/);
+  assert.match(html, /worker task/);
+  assert.match(html, /&lt;actual&gt;/);
+  assert.match(html, /&lt;verified&gt;/);
+  assert.doesNotMatch(html, /<(?:button|input|form)\b/);
 });
 
 test('opening a failed session or using its read action clears only that turn from attention', async () => {

@@ -586,11 +586,9 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
     openCode.apply({ type: 'question.asked', properties: { id: questionId, sessionID: tidA,
       questions: [{ header: 'Fixture', question: 'Confirm?', options: [{ label: 'fixture' }] }] } });
     const question = { kind: 'opencodeQuestion', id: questionId, bindingId: a.bindingId, answers: [['fixture']] };
-    const readInteraction = [];
-    await FUSION_OWNER.fusionNative.call({ deviceId: device.id, emit: value => readInteraction.push(value) },
-      { runId: run.id, attemptId: a.id, requestId: 'fixture-answer-unconfirmed', action: question });
-    assert(readInteraction.some(message => message.t === 'fusionError' && message.unknown === true));
-    assert(!readInteraction.some(message => message.t === 'fusionNativeDone'));
+    await assert.rejects(runner.agent.nativeAction(run, a.id, question, 'fixture-answer-unconfirmed'));
+    assert(run.effects.some(row => row.kind === 'native-input' && row.data.attemptId === a.id
+      && row.data.requestId === 'fixture-answer-unconfirmed' && row.status === 'outcomeUnknown'));
     assert(openCode.questions.has(questionId));
     openCode.apply({ type: 'question.rejected', properties: { requestID: questionId, sessionID: tidA } });
     openCode.apply({ type: 'session.error', properties: { sessionID: tidA, error: { data: { message: 'fixture native error' } } } });
@@ -618,9 +616,10 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
     assert.equal(attempts()[2].result.text, 'THIRD_EXACT');
     assert.equal((await readCapacity()).in_use, 1);
     const readback = [];
-    await FUSION_OWNER.fusionRead.call({ deviceId: device.id, emit: value => readback.push(value) },
-      { runId: run.id, requestId: 'fixture-result', view: 'attempt', attemptId: b.id });
-    assert(readback.some(message => message.runId === run.id && message.run.native.messageId === b.native.messageId));
+    FUSION_OWNER.fusionRead.call({ deviceId: device.id, emit: value => readback.push(value) },
+      { runId: run.id, requestId: 'fixture-result' });
+    assert(readback.some(message => message.runId === run.id && message.run.workflow.tasks.some(task =>
+      task.attempt_id === b.id && task.result === 'SECOND_EXACT' && task.status === 'awaiting_review')));
     const terminal = events.filter(event => event.runId === run.id && ['task.failed', 'task.completed'].includes(event.name));
     assert.equal(terminal.length, 3);
     for (const attempt of attempts()) {

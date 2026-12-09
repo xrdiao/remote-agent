@@ -12,7 +12,6 @@ import questions from './blocks/questions.mjs';
 import files from './blocks/files.mjs';
 import terminal from './blocks/terminal.mjs';
 import fusion from './blocks/fusion.mjs';
-import fusionDetails from './blocks/fusion-details.mjs';
 import client from './blocks/client.mjs';
 import stress from './blocks/stress.mjs';
 import execution from './blocks/execution.mjs';
@@ -22,7 +21,7 @@ import claude from './blocks/claude.mjs';
 const legacyApps = ['codex', 'cursor', 'devin', 'opencode'];
 export const apps = [...legacyApps, 'claude'];
 export const blocks = { connection, overview: [...overview, ...overviewExternal, ...overviewAttention], sessions, composer, execution: [...execution, ...executionNativeFifo], conversation: [...conversation, generatedImages],
-  models, questions, files, terminal, fusion: [...fusion, ...fusionDetails], client, stress, claude };
+  models, questions, files, terminal, fusion, client, stress, claude };
 const extraCaseIds = new Set();
 for (const [block, cases] of Object.entries(extraBlocks)) {
   blocks[block] = [...blocks[block], ...cases];
@@ -43,10 +42,6 @@ const timedGeneration = new Set(['execution.generating-navigation', 'execution.l
 function scheduling(test, app) {
   const { id, block, mode } = test;
   if (mode === 'manual' || extraCaseIds.has(id)) return {};
-  if (id.startsWith('fusion.advanced.')) return {};
-  if (id === 'fusion.resume') return { workflow: 'fusion-workspace', dependsOn: ['fusion.create', 'fusion.stop'] };
-  if (block === 'fusion' && mode !== 'read') return { workflow: 'fusion-workspace',
-    ...(id === 'fusion.create' ? {} : { dependsOn: ['fusion.create'] }) };
   if (timedGeneration.has(id) && ['codex', 'cursor'].includes(app))
     return { workflow: 'generation-navigation', sharedRun: true };
   if (composerWorkflow.has(id)) return { workflow: 'composer-a-b' };

@@ -472,7 +472,7 @@ function projectSheetOwner(element = $('sheet')) {
   return owner ? JSON.parse(owner.dataset.projectContext) : null;
 }
 function sendProjectAction(message, owner) {
-  return owner ? fusionProjectAction(message, owner) : send(message);
+  return send(message);
 }
 function openProjectPicker() {
   if (projectEntry?.source === 'computer') {

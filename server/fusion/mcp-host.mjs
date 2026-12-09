@@ -8,7 +8,7 @@ import { FusionAgent } from './agent.mjs';
 import { validateExecution } from './cost.mjs';
 import { resolveWorkerTargets } from './remote-peer.mjs';
 import { fusionRunner, fusionRuntime } from './runner.mjs';
-import { fusionRunView } from './presenter.mjs';
+import { fusionWorkflowView } from './presenter.mjs';
 import { assertFusionReady, savedFusion, fusionProject, fusionState, flushFusion, newFusionRun } from './state.mjs';
 
 function localProject(value) {
@@ -44,8 +44,8 @@ function waitForWork(run, id, duration, signal) {
     if (!work || ['completed', 'stopping', 'stopped', 'awaiting_user'].includes(work.status)
       || ['blocked', 'stopping', 'stopped'].includes(run.status)
       || run.attempts.some(row => !row.endedAt && row.status === 'unknown')) return true;
-    const view = fusionRunView(run, { kind: 'tasks' });
-    return view.nativeInteractions.length > 0 || view.overview.attention.length > 0;
+    const view = fusionWorkflowView(run, { workId: id });
+    return view.nativeInteractions.length > 0 || view.attention.length > 0;
   };
   if (ready() || signal?.aborted) return;
   return new Promise(resolve => {
@@ -92,6 +92,33 @@ export function fusionInteractionCalls(runId, attention, nativeInteractions) {
     for (const entry of item.items) rows.push({ ...prefix, text: entry.title || '原生审批', choices: entry.buttons.map(button => ({
       label: button.label, next_call: choose([entry.btnItem, button.n], { kind: 'button', item: entry.btnItem, ...button }),
     })) });
+    for (const form of item.openCodeQuestions || []) {
+      const id = form.requestID;
+      rows.push({ ...prefix, text: '原生问题', questions: form.questions || form.fields, choices: [
+        { label: 'submit', next_call: choose([id, 'submit'], { kind: 'opencodeQuestion', id, answers: [], reject: false }, ['native_action.answers']) },
+        { label: 'decline', next_call: choose([id, 'decline'], { kind: 'opencodeQuestion', id, answers: [], reject: true }) },
+      ] });
+    }
+    const question = item.questions;
+    if (question?.list?.length) {
+      const questionKey = JSON.stringify(question), listId = question.id || 'list:' +
+        JSON.stringify([question.textKey || '', question.pager?.cur ?? 0, question.list.map(field => field.text)]);
+      const option = (part, qi, oi, label, required = []) => ({
+        label, next_call: choose([questionKey, part, qi, oi], {
+          kind: 'question', id: listId, questionKey, part, qi, oi, ...(required.length ? { text: '' } : {}),
+        }, required),
+      });
+      rows.push({ ...prefix, text: '原生问题', questions: question.list, choices: [
+        ...question.list.flatMap((field, qi) => [
+          ...(field.options || []).map((value, oi) => option('option', qi, oi, value.label || value.text || value)),
+          ...(field.allowCustom || field.textEntry ? [option('text', qi, 0, 'text', ['native_action.text'])] : []),
+        ]),
+        ...(question.canSkip ? [option('skip', 0, 0, 'skip')] : []),
+        ...((question.hasSubmit ?? !question.devin) && question.canSubmit ? [option('submit', 0, 0, 'submit')] : []),
+        ...(question.pager?.cur > 0 ? [option('prev', 0, 0, 'prev')] : []),
+        ...(question.pager?.cur + 1 < question.pager?.total ? [option('next', 0, 0, 'next')] : []),
+      ] });
+    }
     if (item.remoteWaiting?.kind === 'permission') {
       const { id, permission } = item.remoteWaiting;
       rows.push({ ...prefix, text: permission, choices: ['once', 'reject'].map(reply => ({
@@ -109,8 +136,7 @@ export function fusionInteractionCalls(runId, attention, nativeInteractions) {
 export async function readFusion(device, args, signal) {
   const { run_id, work_id, project_path, detail, wait_ms } = args;
   if (wait_ms && !work_id) throw Error('fusion_target_required');
-  if (!run_id) {
-    if (work_id) throw Error('fusion_target_required');
+  if (!run_id && !work_id) {
     const project = project_path && localProject(project_path);
     const runs = ownedRuns(device).filter(run => !project || run.project.id === project.id)
       .sort((a, b) => b.updated - a.updated).slice(0, 20).map(summary);
@@ -119,36 +145,16 @@ export async function readFusion(device, args, signal) {
     return { runs, controllers: resources.filter(row => row.controller && row.connected).map(row => row.app),
       workers: resources.filter(row => row.worker && row.connected).map(row => row.app) };
   }
-  const run = ownedRun(device, run_id);
+  const run = run_id ? ownedRun(device, run_id) : ownedRuns(device).find(row => row.works.some(work => work.id === work_id));
+  if (!run) throw Error('fusion_work_not_found');
   if (project_path && localProject(project_path).id !== run.project.id) throw Error('fusion_target_conflict');
   if (wait_ms) await waitForWork(run, work_id, wait_ms, signal);
   if (signal?.aborted) throw Error('request_cancelled');
-  const works = work_id ? run.works.filter(work => work.id === work_id) : run.works.slice(-12);
-  if (work_id && !works.length) throw Error('fusion_work_not_found');
-  const workIds = new Set(works.map(work => work.id));
-  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait }) => ({
-    id, status, submission, session_route: sessionRoute, binding_id: bindingId, native, accepted_at: acceptedAt,
-    ended_at: endedAt, duration_ms: durationMs, result, error, capacity_wait: capacityWait,
-  });
-  const tasks = run.tasks.filter(task => workIds.has(task.workId)).map(task => ({
-    id: task.id, work_id: task.workId, worker_id: task.workerId, goal: task.goal, status: task.status,
-    attempt_id: task.attemptIds.at(-1),
-    ...(detail && { attempts: run.attempts.filter(row => row.taskId === task.id).map(attemptView), reviews: task.reviews }),
-  }));
-  const view = fusionRunView(run, { kind: 'tasks' });
-  return { ...summary(run), revision: run.revision,
-    works: works.map(work => ({ id: work.id, title: work.title, status: work.status,
-      ...(work.deliveries.length > 0 && { delivery: detail ? work.deliveries.at(-1) :
-        { summary: work.deliveries.at(-1).summary, main_attempt_id: work.deliveries.at(-1).mainAttemptId } }),
-    })),
-    tasks: detail ? tasks : tasks.slice(-20),
-    attention: fusionInteractionCalls(run.id, view.overview.attention.filter(row => !row.workId || workIds.has(row.workId)),
-      view.nativeInteractions.filter(row => !row.workId || workIds.has(row.workId))),
-    ...(detail && { native_interactions: view.nativeInteractions, questions: view.questions,
-      approval_initialization: run.bindings.find(row => row.id === run.main.bindingId)?.approval_initialization,
-      main_attempts: run.attempts.filter(row => row.kind === 'main').slice(-20).map(attemptView),
-      control_calls: run.commands.map(row => ({ action: row.action, at: row.appliedAt })),
-      control_errors: run.events.filter(row => row.type === 'control_error').map(row => row.data.reason) }),
+  const { nativeInteractions, attention, ...view } = fusionWorkflowView(run, { workId: work_id, detail });
+  if (work_id && !view.works.length) throw Error('fusion_work_not_found');
+  return { ...summary(run), revision: run.revision, ...view,
+    attention: fusionInteractionCalls(run.id, attention, nativeInteractions),
+    ...(detail && { native_interactions: nativeInteractions }),
   };
 }
 
@@ -178,18 +184,20 @@ async function prepare(run, runner, signal) {
 
 export async function submitFusion(device, args, options) {
   const { operation_id: id, run_id, work_id, project_path, prompt } = args;
-  if (!run_id && (!project_path || work_id)) throw Error('fusion_target_required');
+  if (!run_id && !work_id && !project_path) throw Error('fusion_target_required');
   if (args.batch !== undefined && (work_id || !Array.isArray(args.batch.tasks) || !args.batch.tasks.length || args.batch.tasks.length > 24
       || args.batch.tasks.some(task => !task || typeof task.goal !== 'string' || !Array.isArray(task.scope)
         || task.worker !== undefined || task.cost !== undefined || task.execution?.app && !task.target && task.execution.app !== (args.app ?? 'codex'))))
     throw Error('fusion_invalid_update');
-  if (run_id && args.session_policy === 'new') throw Error('fusion_target_conflict');
+  if ((run_id || work_id) && args.session_policy === 'new') throw Error('fusion_target_conflict');
   const authority = options.fusionAuthority?.();
   if (!authority) throw Error('durable_dispatch_not_authorized');
   const sameCaller = value => value?.principal_id === authority.principal_id
     && value.authorization_ref === authority.authorization_ref && value.workspace_scope === authority.workspace_scope;
   const project = project_path && localProject(project_path);
-  let run = run_id && ownedRun(device, run_id);
+  let run = run_id ? ownedRun(device, run_id) : work_id
+    ? ownedRuns(device).find(row => row.works.some(work => work.id === work_id)) : null;
+  if (work_id && !run) throw Error('fusion_work_not_found');
   if (run && !sameCaller(run.externalAuthority)) throw Error('fusion_not_found');
   if (run && project && run.project.id !== project.id) throw Error('fusion_target_conflict');
   const app = args.app ?? 'codex';
@@ -219,7 +227,9 @@ export async function submitFusion(device, args, options) {
   if (runner.settingUp) await runner.settingUp;
   await prepare(run, runner, options.signal);
   if (!options.authorized()) throw Error('device_pairing_revoked');
-  return runner.submitGoal({ workId: work_id, title: args.title, prompt, requestId: id, batch: args.batch });
+  const submitted = await runner.submitGoal({ workId: work_id, title: args.title, prompt, requestId: id, batch: args.batch });
+  return { ...submitted, next_call: { name: 'ra_read',
+    arguments: { action: 'fusion_status', params: { work_id: submitted.work_id, wait_ms: 20000 } } } };
 }
 
 export async function updateFusion(device, args) {

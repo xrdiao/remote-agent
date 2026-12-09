@@ -4,8 +4,6 @@ import pairing from './blocks/connection-pairing-extra.mjs';
 import conversation from './blocks/conversation-extra.mjs';
 import generatedImages from './blocks/generated-images.mjs';
 import files from './blocks/files-extra.mjs';
-import fusion from './blocks/fusion-extra.mjs';
-import fusionDurability from './blocks/fusion-durability-extra.mjs';
 import models from './blocks/models-extra.mjs';
 import questions from './blocks/questions-extra.mjs';
 import sessions from './blocks/sessions-extra.mjs';
@@ -19,11 +17,11 @@ const progressive = { ...generatedImages, id: 'conversation.progressive-image',
   run: (c, app) => generatedImages.run(c, app, { requireProgressive: true }) };
 
 export const extraBlocks = { composer, connection: [...connection, ...pairing], conversation: [...conversation, progressive], files,
-  fusion: [...fusion, ...fusionDurability], models, questions, sessions, stress, terminal, client: [...notices, ...visual] };
+  models, questions, sessions, stress, terminal, client: [...notices, ...visual] };
 
 const blockFiles = {
-  'composer-image': composer, connection, 'connection-pairing': pairing, conversation, files, fusion,
-  'fusion-durability': fusionDurability, models, questions, sessions, stress, terminal, 'client-notices': notices, 'client-visual': visual,
+  'composer-image': composer, connection, 'connection-pairing': pairing, conversation, files,
+  models, questions, sessions, stress, terminal, 'client-notices': notices, 'client-visual': visual,
 };
 const ids = cases => cases.map(row => row.id);
 const rules = [
@@ -37,7 +35,6 @@ const rules = [
   [/^server\/apps\/(?:codex|cursor|devin|opencode)\.mjs$/, [...ids(models), ...ids(questions)]],
   [/^app\/js\/(?:files|transfer|ui-helpers)\.js$|^server\/http\/(?:files|transfer)(?:[/.]|$)|^(?:server\/(?:agent\/files|file-preview)|lib\/files)\.mjs$/, ids(files)],
   [/^app\/js\/terminal\.js$|^server\/(?:terminal|terminal-service)(?:[/.]|$)/, ids(terminal)],
-  [/^app\/js\/fusion\.js$|^server\/fusion\//, ids(extraBlocks.fusion)],
   [/^app\/js\/(?:notify|push)\.js$|^app\/push-sw\.js$|^lib\/notify\.mjs$/, ids(notices)],
   [/^app\/js\/(?:screen|mode)\.js$|^server\/visual\/|^server\/session\/subscriptions\.mjs$/, ids(visual)],
   [/^app\/(?:approve\.html|js\/(?:approval|scanner|auth|gate)\.js)$|^lib\/auth\.mjs$|^server\/http\/(?:api|pairing[^/]*)\.mjs$|^scripts\/browser-tests\/pairing-device\.mjs$/, ids(pairing)],

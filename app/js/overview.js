@@ -351,8 +351,7 @@ function ovRecsOf(e, st) {
   }
   return out;
 }
-const ovRecs = () => [...ovList.flatMap(e => ovSt.get(e.id)?.data ? ovRecsOf(e, ovSt.get(e.id)) : []),
-  ...(ovS.level === 'favorites' ? fusionWorkbenchRecords().filter(row => row.favorite) : [])];
+const ovRecs = () => ovList.flatMap(e => ovSt.get(e.id)?.data ? ovRecsOf(e, ovSt.get(e.id)) : []);
 function ovMatches(query, ...values) {
   return !query || values.some(value => String(value || '').toLocaleLowerCase().includes(query));
 }
@@ -701,12 +700,11 @@ function ovEmpty(text, detail = '') {
   return html`<div class="ov-empty">${text}${detail && html`<small>${detail}</small>`}</div>`;
 }
 function ovScopedTile(row) {
-  return row.fusion ? fusionWorkbenchTile(ovList.find(entry => entry.id === row.comp),
-    fusionWorkspaces.get(row.comp).runs.find(run => run.id === row.threadId)) : ovSessTile(row);
+  return ovSessTile(row);
 }
 function ovBoard(all, projs, scoped) {
   const { html } = globalThis.RaBridge?.overviewViews;
-  if (ovS.level === 'fusion') return [fusionHomeSummary(), fusionAttention(), fusionBoard(), RaCoreUI.work()];
+  if (ovS.level === 'fusion') return [fusionBoard(), RaCoreUI.work()];
   if (ovS.level === 'devices') return RaCoreUI.devices(ovList);
   if (ovS.view === 'graph') {
     const graph = globalThis.RaBridge?.overviewGraph;
@@ -924,7 +922,7 @@ function ovRestore(st) {
   for (const id of st?.ovCollapsed || []) ovCollapsed.add(id);
   ovExpanded.clear();
   for (const id of st?.ovExpanded || []) ovExpanded.add(id);
-  if (['fusion', 'favorites'].includes(ovS.level)) refreshFusionWorkspace();
+  if (ovS.level === 'fusion') refreshFusionWorkspace();
   ovRender(true, st?.ovScroll || 0);
 }
 function ovMove(change, push = false) {
@@ -935,7 +933,7 @@ function ovMove(change, push = false) {
   const depth = history.state?.ovDepth || 0;
   const immediate = change.level !== undefined || change.view !== undefined || change.status !== undefined || change.comp !== undefined && !push;
   Object.assign(ovS, change);
-  if (['fusion', 'favorites'].includes(ovS.level)) refreshFusionWorkspace();
+  if (ovS.level === 'fusion') refreshFusionWorkspace();
   history[push ? 'pushState' : 'replaceState']({ ...ovHistory(0), ovDepth: depth + Number(push) }, '');
   // A ViewTransition callback may be delayed when the paired browser is not
   // foregrounded. Commit primary tab/filter changes synchronously so the DOM
@@ -1029,7 +1027,7 @@ async function ovSend(key, act, extra, ok) {
 }
 async function ovSessionRequest(r, action, extra = {}) {
   const entry = ovList.find(e => e.id === r.comp), route = '/api/overview/session';
-  if (r.fusion || ['rename', 'archive', 'delete', 'remove', 'close'].includes(action)) {
+  if (['rename', 'archive', 'delete', 'remove', 'close'].includes(action)) {
     const link = linkForComputerKey(entry.c.key), device = link?.auth?.device;
     const target = { ...ovTarget(r), action, ...extra }, identity = JSON.stringify([device, target]);
     const existing = desktopOperations.find(request => request.overview === identity);
@@ -1053,11 +1051,8 @@ async function ovManageSession(r, action, extra = {}) {
   ovBusy.add(r.key); ovRender();
   try {
     const value = await ovSessionRequest(r, action, extra);
-    if (r.fusion) fusionUpdateWorkspace(r.comp, value.run);
-    else {
-      if (action === 'rename') await ovStOf(r.comp).flight;
-      await ovFetch(ovList.find(e => e.id === r.comp));
-    }
+    if (action === 'rename') await ovStOf(r.comp).flight;
+    await ovFetch(ovList.find(e => e.id === r.comp));
     return value;
   } finally { ovBusy.delete(r.key); ovRender(); }
 }
@@ -1085,9 +1080,8 @@ $('sheet').addEventListener('click', e => {
   }
 });
 function ovSessionMenu(key, anchor) {
-  const r = ovRecs().find(r => r.key === key) || fusionWorkbenchRecords().find(r => r.key === key);
+  const r = ovRecs().find(r => r.key === key);
   if (!r) return;
-  if (r.fusion) return showAgentActions(r.threadId, r.title, ['tasks', 'config', 'rename', 'stop', 'remove'], r, anchor);
   const id = agentFlag(r.app, 'window', 'compositeThreadKey') ? `thread:${r.windowId}:${r.threadId}` : r.threadId;
   showAgentActions(id, r.title, null, r, anchor);
 }

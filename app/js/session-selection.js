@@ -182,8 +182,6 @@ function applyCodexAccount(value) {
   updateTitle();
 }
 function applySelection(m, clearChat = true) {
-  const fusionChanged = 'fusionController' in m;
-  if (fusionChanged) activeFusionController = m.fusionController;
   if (m.app) {
     currentApp = m.app;
     currentAppName = agentNames[currentApp] || I18N.tr('当前应用');
@@ -224,7 +222,6 @@ function applySelection(m, clearChat = true) {
   const cachedAgents = agentLists.get(agentListKey());
   if (cachedAgents && m.threadId) setAgentList(agentListKey(), cachedAgents.map(a => ({ ...a, current: agentThreadKey(a) === agentThreadKey({ id: m.threadId }) })));
   if (m.project != null) currentProject = m.project;
-  if (fusionChanged) paintFusionRun(null);
   updateTitle();
   if (clearChat && changed) renderChat(null, false, true);
 }

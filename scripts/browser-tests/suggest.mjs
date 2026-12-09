@@ -3,7 +3,6 @@ import { apps, blocks, catalog } from './catalog.mjs';
 import { extraCasesForPath } from './coverage-extra.mjs';
 import overviewExternal from './blocks/overview-external-extra.mjs';
 import overviewAttention from './blocks/overview-attention-extra.mjs';
-import fusionDetails from './blocks/fusion-details.mjs';
 
 const attachmentCases = ['composer.image-only', 'composer.attachments-and-errors', 'composer.attachments-cancel', 'composer.attachments-and-errors-cross-agent'];
 const agentCases = ['overview.card', 'models.read', 'composer.send', ...attachmentCases, 'execution.stop'];
@@ -27,21 +26,20 @@ const blockSource = /^scripts\/browser-tests\/blocks\/([^/]+)\.mjs$/;
 const separateBlockSources = {
   'overview-external-extra': overviewExternal.map(row => row.id),
   'overview-attention-extra': overviewAttention.map(row => row.id),
-  'fusion-details': fusionDetails.map(row => row.id),
 };
 const separateCases = new Set([...Object.values(separateBlockSources).flat(),
   ...extraCasesForPath('scripts/browser-tests/coverage-extra.mjs'), 'conversation.generated-images']);
 const rules = [
-  [/^(?:server\/(?:chat-images|codex\/images|page\/chat-image-sources)\.mjs|app\/js\/markdown\.js)$/, '生成图片、签名资源及 Markdown 语义', ['conversation.body', ...richCases, 'fusion.create', 'fusion.details-media']],
+  [/^(?:server\/(?:chat-images|codex\/images|page\/chat-image-sources)\.mjs|app\/js\/markdown\.js)$/, '生成图片、签名资源及 Markdown 语义', ['conversation.body', ...richCases, 'fusion.observe']],
   [/^app\/js\/chat\.js$/, '正文、生成图片和任务清单', renderingCases],
-  [/^app\/js\/history\.js$/, '历史、正文排版、通知落点和原生任务状态', ['overview.card', 'overview.last-target', 'conversation.history', ...richCases, 'conversation.tasks', 'fusion.create', 'fusion.details-media']],
+  [/^app\/js\/history\.js$/, '历史、正文排版、通知落点和原生任务状态', ['overview.card', 'overview.last-target', 'conversation.history', ...richCases, 'conversation.tasks', 'fusion.observe']],
   [/^app\/js\/sheets\.js$|^server\/(?:session\/navigation|agent\/projects)\.mjs$/, '会话管理与归档后导航', ['sessions.archive', 'sessions.codex-after-archive-empty', 'overview.last-target']],
   [/^(?:app\/js\/overview\.js|server\/overview\.mjs)$/, '概览目录、状态及运行迁移', ['overview.card', 'overview.status', 'overview.last-target', 'overview.live-transitions', 'conversation.history']],
   [/^server\/native-windows\.mjs$/, '原生窗口绑定与概览运行状态', [...sharedSmoke, 'overview.card', 'overview.live-transitions']],
   [/^server\/page\/chat-(codex|cursor|devin|opencode)(?=[.-]|$)/, '软件专属正文与原生交互', renderingCases],
   [/^(?:server\/agent\/chat\.mjs$|server\/page\/chat(?:[.-]|$))/, '共享正文、原生图片及任务清单', renderingCases],
   [/^server\/(?:apps\/(codex|cursor|devin|opencode)(?=[/.-]|$)|(codex|opencode)\/|page\/(devin)(?=\.))/, '原生 Agent 适配', agentCases],
-  [/^(?:app\/js\/[^/]*fusion[^/]*\.js|server\/fusion\/)/, 'Fusion 工作台、派发与交付', ['fusion.catalog', 'fusion.create', 'fusion.dispatch', 'fusion.stop', 'fusion.resume', 'fusion.details-media', 'fusion.management']],
+  [/^(?:app\/js\/[^/]*fusion[^/]*\.js|server\/fusion\/)/, 'Fusion 工作台、派发与交付', ['fusion.catalog', 'fusion.observe']],
   [/(?:^app\/js\/(?:transfer|files?)|^server\/(?:http\/transfer|peer\/)|^lib\/(?:file|zip))/, '文件引用与传输', ['files.preview-download', 'files.transfer-chunks', 'files.transfer-resume', 'files.zip-range']],
   [/(?:^app\/js\/[^/]*notif|^app\/push-sw\.js$|^lib\/notify|^scripts\/browser-tests\/blocks\/client\.mjs$)/, '通知订阅、送达和真实点击', notificationCases],
   [/^(?:app\/js\/(?:gate|auth)\.js|lib\/auth(?:\.mjs|\/.*)|server\/http\/pairing[^/]*\.mjs|scripts\/browser-tests\/(?:pairing-device|blocks\/connection)\.mjs)$/, '配对、现行 2FA 与在线邀请', pairingCases],
@@ -53,7 +51,6 @@ const rules = [
   [raDispatch, '派发相关的实际浏览器入口', nativeDispatchCases],
   [/^server\/(?:integrations|ra-core)\//, '集成或设备能力需要对应有授权的真实样本', ['overview.ra-devices', 'overview.ra-work']],
   [/^scripts\/browser-tests\/blocks\/generated-images\.mjs$/, '原生生成图片验收', ['conversation.generated-images']],
-  [/^scripts\/browser-tests\/blocks\/fusion-details\.mjs$/, 'Fusion 详情媒体及继续', ['fusion.create', 'fusion.details-media', 'fusion.stop', 'fusion.resume']],
   [/^scripts\/browser-tests\/blocks\/composer\.mjs$/, '图片上传、取消与失败保留', attachmentCases],
   [/^scripts\/browser-tests\/blocks\/sessions\.mjs$/, '原生归档和后继', ['sessions.archive', 'sessions.codex-after-archive-empty']],
 ];

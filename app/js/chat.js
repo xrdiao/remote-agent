@@ -469,7 +469,7 @@ function finishOpenCodeQuestion(message) {
 }
 function submitOpenCodeQuestion(e) {
   const form = e.target.closest('[data-opencode-question]');
-  if (!form || form.closest('[data-fusion-native-card]')) return;
+  if (!form) return;
   e.preventDefault();
   const id = form.dataset.opencodeQuestion, card = form.closest('[data-native-card]');
   if (chatStale || !authed || !windowReady || selectedConversation.navigation || card.nativeKey !== nativeCardKey(questionScope(), 'form:' + id)
@@ -942,13 +942,6 @@ function updateTitle() {
   $('titlePlan').hidden = !plan;
   $('titleProject').textContent = cleanWindowTitle(currentProject).replace(/\s+-\s+Devin(?:\s+-.*)?$/, '') || conversation.split('\n')[0].slice(0, 40);
   $('title').title = [cleanWindowTitle(currentProject), conversation].filter(Boolean).join(' · ');
-  if (activeFusionController || currentApp === 'fusion') {
-    const run = currentFusionRun();
-    $('titleText').textContent = run?.title || 'Fusion';
-    $('titleProject').textContent = run ? [OV_AGENT[run.main.app],
-      I18N.tr(({ economy: '省钱', balanced: '均衡', performance: '性能' })[run.tier])].filter(Boolean).join(' · ') : '';
-    $('title').title = run ? `${run.project.root} · ${ovCompName(run.computer)} · ${run.title}` : 'Fusion';
-  }
   paintRail();
 }
 // Devin sessions: each session has its own rows, thought bodies, tasks, questions and queue. When the desktop

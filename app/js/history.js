@@ -869,7 +869,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   $('pickPlan').hidden = true;
   if (codexBar) $('pickPlan').textContent = codexBar.plan ? 'Plan：开' : 'Plan：关';
   $('pickChat').hidden = true;
-  paintFusionRun(currentApp === 'fusion' ? chat?.fusionRun : null);
+  paintFusionObservation(chat?.fusionRun);
   chatBusy = !!chat?.busy;
   updateSendMode();
   currentSurface = chat?.surface || null;
@@ -906,7 +906,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     return el?.isConnected && el.getBoundingClientRect().top < edge;
   }) : -1;
   const readingRows = new Set(V.items.slice(0, readingEnd + 1).map(it => String(it.i)));
-  const displayItems = currentFusionRun() ? fusionVisibleItems(V.items) : V.items;
+  const displayItems = V.items;
   const pinnedQuestions = new Set(questions?.nativeItems?.map(item => item.i));
   const visibleItems = visibleChatItems(displayItems, chat.busy, readingExecutionRows, chatTranscript.filter).filter(it => {
     if (pinnedQuestions.has(it.i)) return false;
@@ -981,7 +981,6 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
       b.dataset.fold = V.turnOf.get(it.i);
     });
   }
-  if (currentFusionRun()) fusionChatRows(visibleItems, els, keepViewport, edge);
   syncChildren(itemsEl, [...decorateTranscript(displayItems, visibleItems, els, chat.busy), ...pendingEchoEls()]);
   paintTranscriptMatches();
   itemsEl.classList.toggle('stale', chatStale);
@@ -2087,8 +2086,6 @@ document.addEventListener('click', async e => {
     return;
   }
   const b = e.target.closest('button[data-item]');
-  const fusionFile = !b && e.target.closest('[data-fusion-dialogue] [data-file]');
-  if (fusionFile) return openFusionDialogueFile(fusionFile);
   const f = !b && e.target.closest('#items [data-file]');
   if (f) return openFile(f.dataset.file);
   if (!b) return;
@@ -2239,7 +2236,6 @@ function renderCodexGoal(message) {
 }
 
 function openComposerAdd(input = text) {
-  if (currentApp === 'fusion') return showFusionTasks(lastChat?.fusionRun);
   const c = (input === text ? lastChat : chatBySel.get(chatCacheKey(viewSel)))?.codex;
   if (!c) {
     const controls = ['newChat', 'pickMode', 'pickDir'].filter(id => !$(id).hidden);

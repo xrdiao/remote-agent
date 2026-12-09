@@ -8,11 +8,6 @@ export const adapter = {
   async attach(req) {
     const selected = req.threadId ? findFusionRun(req.threadId) : null;
     if (selected) fusionState.select(this.deviceId, selected);
-    const main = selected?.bindings.find(binding => binding.id === selected.main.bindingId);
-    if (main) {
-      return this.attach({ id: main.app, windowId: main.windowId, threadId: main.threadId,
-        project: main.project, initial: req.initial, resume: req.resume });
-    }
     this.detach();
     this.clearViewState();
     this.app = this.targetId = this.windowId = 'fusion';
@@ -30,8 +25,8 @@ export const adapter = {
   },
   listAgents() { return this.fusionWorkspace(); },
   openAgent(id) { return adapter.attach.call(this, { threadId: id }); },
-  sendMessage() { throw new Error('请先启用主 Agent，再进入原生主对话'); },
-  stopAgent() { return this.fusionStop(); },
+  sendMessage() { throw new Error('Fusion 工作台在 PWA 中为只读'); },
+  stopAgent() { throw new Error('Fusion 工作台在 PWA 中为只读'); },
   pollChat() { return this.fusionEmit(); },
 };
 

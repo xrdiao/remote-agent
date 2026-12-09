@@ -182,12 +182,6 @@ body.fusion #meters { grid-column: 3; grid-row: 1; max-width: 112px; }
 body.fusion #titleText { font-size: 16px; font-weight: 650; }
 body.fusion #titleProject { font-size: 11px; font-weight: 400; color: var(--fg-3); }
 body.fusion #titlePlan, body.fusion .titleArrow, body.fusion #titleLatency { display: none; }
-#fusionHeader { grid-column: 4; grid-row: 1; display: none; }
-#fusionHeader button { display: grid; place-items: center; width: 34px; height: 36px; padding: 6px; background: none; }
-#fusionHeader svg { width: 22px; height: 22px; }
-#fusionTaskStrip { grid-column: 1 / -1; grid-row: 2; display: flex; gap: 8px; overflow-x: auto; padding: 3px 0 7px; scrollbar-width: none; }
-#fusionTaskStrip::-webkit-scrollbar { display: none; }
-#fusionTaskStrip button { flex: none; }
 .fusion-task-pill { display: flex; align-items: center; gap: 7px; padding: 6px 10px 6px 6px; max-width: 200px; border: 1px solid var(--line-2); background: var(--s1); box-shadow: var(--shadow-1); }
 .fusion-task-pill > span:not(.fusion-logo) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fusion-task-pill.fusion-tone-wait { border-color: var(--status-wait); }
@@ -639,8 +633,6 @@ body.term #retryChat, body.term #stop, body.term #sendNow { display: none; }
   #chatTools { gap: 3px; }
   #chatTools button { padding-inline: 8px; }
 }
-#fusionConfig { display: flex; gap: 4px; min-width: 0; }
-#fusionConfig button { flex: 1; min-width: 0; }
 #termTools { padding: 0 0 6px; gap: 4px; overflow: visible; flex-wrap: wrap; }
 #termTools button { min-height: 36px; max-width: none; font-size: 13px; background: var(--s2); }
 #termTools #pickTerms { flex: none; }
@@ -694,12 +686,10 @@ body.composeCompact:is(.chatmode, .term) .composerBox { display: block; min-heig
 body.composeCompact.chatmode #chatTools { display: flex; padding: 0 34px 0 0; }
 body.composeCompact.chatmode #pickModel { flex: 1 1 auto; min-width: 0; max-width: none; padding: 0 6px; }
 body.composeCompact.chatmode #pickAgents { flex: 0 1 auto; min-width: 0; padding: 0 6px; }
-body.composeCompact.chatmode #fusionConfig { flex: 1; }
 body.land.composeCompact.chatmode #chatTools { padding: 2px 36px 0 4px; overflow: auto; }
 body.land.composeCompact.chatmode #pickModel,
 body.land.composeCompact.chatmode #pickAgents { flex: none; min-width: auto; max-width: 60vw; padding: 0 10px; }
 body.land.composeCompact.chatmode #pickEditor { flex: none; }
-body.land.composeCompact.chatmode #fusionConfig { flex: 0 1 auto; }
 body.composeCompact.term #termTools { display: flex; flex-wrap: nowrap; padding: 0 34px 0 0; overflow: hidden; }
 body.composeCompact.term #termTools > :not(#pickTerms) { display: none; }
 body.composeCompact.term #pickTerms { min-width: 0; min-height: 30px; max-width: 100%; }

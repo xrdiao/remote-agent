@@ -7,7 +7,7 @@ import { acpQuestionCards, receiveAcpElicitation } from '../../server/drivers/sh
 import { openCodeQuestionCard } from '../../server/drivers/opencode/questions.mjs';
 
 const read = name => fs.readFileSync(new URL(`../../app/${name}`, import.meta.url), 'utf8');
-const history = read('js/history.js'), core = read('js/core.js'), chat = read('js/chat.js'), fusion = read('js/fusion.js');
+const history = read('js/history.js'), core = read('js/core.js'), chat = read('js/chat.js');
 const slice = (source, from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
 
 function questionView(app) {
@@ -35,8 +35,7 @@ function questionView(app) {
     slice(chat, '/* Native interactions', 'const thoughtFull'),
     slice(chat, 'function buttonsHtml(', 'function paintItemActions('),
     slice(history, '// Only the active selection', '// Small stroke icons'),
-    slice(fusion, 'function fusionNativeScope(', "document.addEventListener('submit', event => {\n  const form = event.target.closest('[data-fusion-native-card]"),
-    '({ chatQuestionState, renderQuestions, fusionNativeHtml, fusionNativeScope, nativeCardKey, questionScope, nativeRequestContract, readQuestionField, questionEnterAllowed, syncNativeCards, nativeCardStates, settleFusionNative, finishQuestion, questionSubmissions })',
+    '({ chatQuestionState, renderQuestions, nativeCardKey, questionScope, nativeRequestContract, readQuestionField, questionEnterAllowed, syncNativeCards, nativeCardStates, nativeCardFeedback, finishQuestion, questionSubmissions })',
   ].join('\n'), context);
   return { ...api, bar, context, paint(chat, stale = false) {
     context.lastChat = chat;
@@ -183,51 +182,21 @@ test('legacy desktop choice and paging acknowledgements leave the form usable', 
   }
 });
 
-test('Fusion uses the same questionnaire controls for local and remote native requests', () => {
+test('native card state stays attached to its own conversation and request', () => {
   const view = questionView('opencode');
-  const questions = [{ header: 'Checks', question: 'Which checks?', custom: false, options: [{ label: 'Tests' }] },
-    { question: 'Additional checks?', multiple: true, options: [{ label: 'Lint', description: '<example>' }] }];
-  const local = view.fusionNativeHtml({ openCodeQuestions: [{ requestID: 'same', questions }] });
-  const peer = view.fusionNativeHtml({ remoteWaiting: { kind: 'question', id: 'same', questions, detail: 'truncated JSON' } });
-  for (const html of [local, peer]) {
-    assert.match(html, /data-opencode-question="same".*type="radio".*type="checkbox".*&lt;example&gt;.*data-opencode-custom/s);
-    assert.equal(html.match(/data-opencode-custom/g)?.length, 1);
-  }
-  assert.match(local, /name="reject"/);
-  assert.doesNotMatch(peer, /name="reject"|textarea|remoteAnswers/);
-  const legacy = detail => view.fusionNativeHtml({ remoteWaiting: { kind: 'question', id: 'same', detail } });
-  assert.match(legacy(JSON.stringify(questions)), /type="radio".*type="checkbox"/s);
-  assert.match(legacy('[{"question":'), /未收到完整的远端问题/);
-});
-
-test('native card state is isolated by conversation, Fusion run, binding and native turn', () => {
-  const view = questionView('opencode');
-  const attempt = { attemptId: 'attempt', bindingId: 'binding', native: { threadId: 'thread', turnId: 'turn' } };
-  const scope = view.fusionNativeScope({ computer: 'computer', id: 'run' }, attempt);
-  const id = 'form:request', key = view.nativeCardKey(scope, id);
-  const others = [
-    view.nativeCardKey(view.questionScope(), id),
-    view.nativeCardKey(view.fusionNativeScope({ computer: 'computer', id: 'other-run' }, attempt), id),
-    view.nativeCardKey(view.fusionNativeScope({ computer: 'computer', id: 'run' }, { ...attempt, bindingId: 'other-binding' }), id),
-    view.nativeCardKey(view.fusionNativeScope({ computer: 'computer', id: 'run' }, { ...attempt, native: { ...attempt.native, turnId: 'other-turn' } }), id),
-  ];
-  for (const candidate of [key, ...others]) view.nativeCardStates.set(candidate, { draft: new Map([[0, { value: candidate }]]), status: 'pending' });
-  view.settleFusionNative({ nativeKey: key }, { ok: false, message: 'Try again' });
-  assert.equal(view.nativeCardStates.get(key).status, 'error');
-  assert.equal(view.nativeCardStates.get(key).draft.get(0).value, key);
-  view.settleFusionNative({ nativeKey: key }, { unknown: true });
-  assert.equal(view.nativeCardStates.get(key).status, 'unknown');
-  for (const other of others) assert.equal(view.nativeCardStates.get(other).status, 'pending');
-  view.settleFusionNative({ nativeKey: key }, { ok: true });
-  assert.equal(view.nativeCardStates.get(key).status, 'sent');
-  assert.equal(view.nativeCardStates.get(key).draft.get(0).value, key);
-  view.syncNativeCards(['computer', 'fusion', 'run'], new Set([key]));
-  assert.equal(view.nativeCardStates.has(others[0]), true);
-  assert.equal(view.nativeCardStates.has(others[1]), true);
-  assert.equal(view.nativeCardStates.has(others[2]), false);
-  assert.equal(view.nativeCardStates.has(others[3]), false);
-  view.syncNativeCards(scope, new Set());
-  assert.equal(view.nativeCardStates.has(key), false);
+  const scope = view.questionScope();
+  const first = view.nativeCardKey(scope, 'form:request-1');
+  const second = view.nativeCardKey(scope, 'form:request-2');
+  view.context.viewSel = 'opencode|window|next-thread';
+  const next = view.nativeCardKey(view.questionScope(), 'form:request-1');
+  for (const key of [first, second, next]) view.nativeCardStates.set(key, { status: 'pending' });
+  view.nativeCardFeedback(first, 'unknown');
+  assert.equal(view.nativeCardStates.get(first).status, 'unknown');
+  assert.equal(view.nativeCardStates.get(second).status, 'pending');
+  assert.equal(view.nativeCardStates.get(next).status, 'pending');
+  view.syncNativeCards(scope, new Set([second]));
+  assert.equal(view.nativeCardStates.has(first), false);
+  assert.equal(view.nativeCardStates.has(next), true);
 });
 
 test('shared question fields fold a custom answer into its original field and ignore IME Enter', () => {

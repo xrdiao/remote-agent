@@ -3,7 +3,6 @@ import { computerId } from '../lib/auth.mjs';
 import { favoriteSession } from '../lib/session-library.mjs';
 import { overviewSession } from './overview.mjs';
 import { catalogSessions, storedProjectSession } from './project-windows.mjs';
-import { manageFusionWorkbench } from './fusion/owner.mjs';
 
 export async function inspectCodexOverviewSession(deviceId, request) {
   if (request.computer !== computerId() || !AGENT_REGISTRY[request.win]?.definition.ui?.window?.legacyReview)
@@ -14,7 +13,7 @@ export async function inspectCodexOverviewSession(deviceId, request) {
 
 export async function manageOverviewSession(deviceId, body) {
   if (body.computer !== computerId()) throw new Error('所选电脑已变化，请刷新概览后重试');
-  if (body.win === 'fusion') return manageFusionWorkbench(body);
+  if (body.win === 'fusion') throw new Error('Fusion 工作台在 PWA 中为只读');
   await AGENT_REGISTRY[body.win]?.overview?.beforeManage?.(body.threadId);
   const { session, target } = overviewSession(deviceId, body);
   const { app, threadId, windowId } = session, action = body.action;

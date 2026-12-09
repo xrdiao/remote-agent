@@ -18,7 +18,7 @@ import { fusionProviders, UI_AGENT_REGISTRY } from '../agents/registry-access.mj
 import { resolveAgentCapabilities } from '../agents/capabilities.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import { chatForWire } from '../chat-images.mjs';
-import { publishSessionCleanup, publishSessionChange } from '../../lib/session-library.mjs';
+import { publishSessionCleanup } from '../../lib/session-library.mjs';
 import { markFusionSubmitting, nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
 import { confirmedFusionClose } from './provider-contract.mjs';
 import { remotePeerProject, verifyRemotePeerProject, executeRemotePeer, stopRemotePeer, closeRemotePeer, readRemotePeer, answerRemotePeer } from './remote-peer.mjs';
@@ -801,39 +801,6 @@ export class FusionAgent {
         root: cwd, host,
         childRoots: provider.childRoots?.(context),
       }) : chat };
-    } finally { await this.close(context); }
-  }
-  async renameMain(controller, title) {
-    if (!controller.main.bindingId) return { title };
-    const binding = controller.bindings.find(row => row.id === controller.main.bindingId && row.role === 'main' && row.app === controller.main.app);
-    if (!binding) throw new Error('没有这个原生 Binding');
-    const context = await this.openBinding(controller, binding);
-    try {
-      const provider = this.providerFor(context);
-      let state = await provider.info(this, context, 'name');
-      if (!state.exists && !state.reserved) throw new Error('没有找到这个会话');
-      if (fusionProject(state.context.cwd, state.context.host || '')?.id !== binding.project.id)
-        throw new Error('原生会话目录与该任务项目不一致，未切换任何普通窗口');
-      if (state.renameSupported === false) return { title, nativeRenameUnsupported: true };
-      if (state.reserved) return { title, pendingNativeCreation: true };
-      let expected = title;
-      if (state.title !== title) {
-        const unsettled = controller.effects.findLast(row => row.kind === 'native-rename' && row.data.bindingId === binding.id
-          && ['executing', 'outcomeUnknown'].includes(row.status));
-        if (unsettled && state.title !== unsettled.data.title)
-          throw new Error('上次原生改名结果待核对，请检查桌面会话名称');
-        const id = crypto.randomUUID();
-        await runNativeEffect(controller, { id, kind: 'native-rename', data: { bindingId: binding.id, threadId: binding.threadId, title } }, async () => {
-          const result = await provider.action(this, context, 'rename', title);
-          if (!result?.confirmed) throw new Error('桌面端尚未确认会话操作完成，请刷新列表查看');
-          expected = result.title;
-        });
-        state = await provider.info(this, context, 'name');
-      }
-      if (!state.exists || !state.title || state.title !== expected) throw new Error('桌面端尚未确认会话操作完成，请刷新列表查看');
-      if (this.providers.projectsToSessionLibrary(binding.app))
-        publishSessionChange(binding.app, binding.threadId, { action: 'rename', title: state.title }, binding.windowId);
-      return { confirmed: true, title: state.title, app: binding.app, threadId: binding.threadId };
     } finally { await this.close(context); }
   }
   async cleanupBinding(controller, binding, { archiveOnly = false } = {}) {

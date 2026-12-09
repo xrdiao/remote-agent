@@ -50,18 +50,18 @@ button { transition: background-color .12s var(--ease), color .12s var(--ease), 
 
 /* Persistent [hidden] bars and panels: fade + 4px slide. */
 #mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
-#sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
+#sessBar, #chatTools, #termTools,
 #screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice {
   transition: opacity .18s var(--ease), transform .18s var(--ease), display .18s allow-discrete;
 }
 :is(#mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
-#sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
+#sessBar, #chatTools, #termTools,
 #screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice)[hidden] {
   opacity: 0; transform: translateY(4px); pointer-events: none;
 }
 @starting-style {
   :is(#mentionBox, .attachmentRow, #mathPrev, #vSearch, #vTools, #vChanges,
-  #sessBar, #fusionBar, #chatTools, #termTools, #fusionConfig,
+  #sessBar, #chatTools, #termTools,
   #screenKeys, #screenTools, #visualHeader, #visualCaption, #visualHint, #sessionNotice):not([hidden]) {
     opacity: 0; transform: translateY(4px);
   }

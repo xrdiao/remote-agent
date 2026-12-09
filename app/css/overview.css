@@ -1,146 +1,19 @@
-/* ---------- Fusion workspace ---------- */
-#fusionBar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.fusion-run-notice { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--line-2); border-left: 3px solid var(--status-wait); border-radius: var(--r-md); background: var(--s1); }
-.fusion-run-notice > strong { font-size: 12px; }
-.fusion-run-notice details { margin-top: 6px; font-size: 12px; color: var(--fg-3); }
-.fusion-run-notice p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.fusion-notice-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.fusion-notice-actions button { padding: 6px 10px; font-size: 12px; }
-#fusionWelcome { padding: 18px 0; text-align: center; }
+/* ---------- Fusion observation ---------- */
 .fusion-board { grid-column: 1 / -1; width: 100%; min-width: 0; }
-.fusion-home-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; font-size: 12px; color: var(--fg-3); }
-.fusion-stat { display: flex; align-items: center; gap: 7px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--line-2); border-radius: var(--r-pill); background: var(--s1); color: var(--fg-2); font-size: 12px; }
-.fusion-stat i { width: 7px; height: 7px; border-radius: var(--r-pill); background: var(--fusion-state); }
-.fusion-stat b { color: var(--fg-hi); }
-.fusion-tone-run { --fusion-state: var(--status-run); --fusion-state-tint: var(--accent-tint); }
-.fusion-tone-wait { --fusion-state: var(--status-wait); --fusion-state-tint: var(--status-wait-tint); }
-.fusion-tone-done { --fusion-state: var(--status-done); --fusion-state-tint: var(--status-done-tint); }
-.fusion-tone-err { --fusion-state: var(--status-err); --fusion-state-tint: var(--status-err-tint); }
-.fusion-tone-idle { --fusion-state: var(--status-idle); --fusion-state-tint: var(--s2); }
-.fusion-logo { flex: none; position: relative; display: inline-block; width: 28px; height: 28px; border-radius: var(--r-sm); background-size: 70%; background-color: var(--s2); }
-.fusion-logo-stack { display: flex; align-items: center; width: auto !important; background: none !important; }
-.fusion-logo-stack .fusion-logo { width: 30px; height: 30px; border: 2px solid var(--s1); }
-.fusion-logo-stack .fusion-logo + .fusion-logo { margin-left: -8px; }
-.fusion-computer-dot { flex: none; width: 8px; height: 8px; border-radius: var(--r-pill); background: var(--fg-4); }
-.fusion-computer-dot.online { background: var(--status-done); }
-.fusion-open-feedback { grid-column: 1 / -1; }
-.fusion-state { display: inline-flex; align-items: center; flex: none; padding: 3px 9px; border-radius: var(--r-pill); font-size: 11px; font-weight: 600; color: var(--fusion-state, var(--fg-3)); background: var(--fusion-state-tint, var(--s2)); white-space: nowrap; }
-#fusionPanel { position: fixed; top: var(--fusion-panel-top); left: 12px; right: 12px; max-height: min(68dvh, calc(100dvh - var(--fusion-panel-top) - 16px)); z-index: 5; overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--r-xl); background: var(--s1); box-shadow: var(--shadow-2); }
-#fusionPanelBody { min-height: 0; max-height: inherit; overflow-y: auto; padding: 16px; overscroll-behavior: contain; }
-#fusionScrim { position: fixed; top: var(--fusion-panel-top); left: 0; right: 0; bottom: 0; z-index: 4; background: var(--scrim); border-radius: 0; padding: 0; }
-#fusionScrim:active { transform: none; }
-.fusion-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-.fusion-panel-heading h3 { margin: 0; font-size: 13px; color: var(--fg-3); font-weight: 600; }
-.fusion-panel-heading button, .fusion-detail-back { background: none; color: var(--accent-text); padding: 0; min-height: 32px; font-size: 12px; }
-.fusion-main-agent, .fusion-agent-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.fusion-main-agent > span:not(.fusion-logo):not(.fusion-state), .fusion-agent-heading > span:not(.fusion-logo) { flex: 1; min-width: 0; }
-.fusion-main-agent strong, .fusion-agent-heading strong { font-size: 14px; }
-.fusion-main-agent small, .fusion-agent-heading small { display: block; font-size: 11px; color: var(--fg-3); overflow-wrap: anywhere; }
-.fusion-main-agent .fusion-state { max-width: 88px; overflow: hidden; text-overflow: ellipsis; display: block; }
-.fusion-tree { border-left: 1px solid var(--line-3); padding-left: 14px; margin: 18px 0 16px 14px; }
-.fusion-tree-agent + .fusion-tree-agent { margin-top: 20px; }
-.fusion-tree-agent { min-width: 0; border: 1px solid transparent; border-radius: var(--r-md); }
-.fusion-tree-agent > summary { padding: 6px; cursor: pointer; list-style: none; }
-.fusion-tree-agent > summary::-webkit-details-marker { display: none; }
-.fusion-tree-agent > summary::after { content: '›'; flex: none; color: var(--fg-3); }
-.fusion-tree-agent[open] > summary::after { transform: rotate(90deg); }
-.fusion-tree-agent .fusion-agent-heading strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.fusion-tree-task { width: calc(100% - 20px); margin: 6px 0 0 20px; padding: 9px 10px; display: flex; align-items: center; gap: 8px; text-align: left; white-space: normal; border-radius: var(--r-md); border: 1px solid transparent; }
-.fusion-tree-task .lbl { flex: 1; min-width: 0; }
-.fusion-tree-task strong { display: block; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
-.fusion-tree-task small { display: block; font-size: 10px; color: var(--fg-3); }
-.fusion-needs-user { border-color: var(--status-wait); }
-.fusion-focused { outline: 2px solid var(--accent); outline-offset: 2px; }
-.fusion-work-items { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 18px; }
-.fusion-work-items > summary { font-size: 12px; color: var(--fg-3); cursor: pointer; }
-.fusion-interaction { width: 100%; padding: 14px 16px; border: 1px solid var(--line-2); border-radius: var(--r-xl); box-shadow: var(--shadow-1); background: var(--s1); margin: 12px 0 18px; }
-.fusion-interaction-pending { border-color: var(--status-wait); }
-.fusion-interaction > p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.fusion-interaction > small, .fusion-answer-status { color: var(--fg-3); }
-.fusion-interaction > small { display: block; overflow-wrap: anywhere; }
-.fusion-interaction > button, .fusion-interaction details { margin-top: 12px; }
-.fusion-interaction, .fusion-pending-interactions, .fusion-work-items, .fusion-tags > span { min-width: 0; max-width: 100%; }
-.fusion-interaction pre, .fusion-work-items pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; max-width: 100%; }
-.fusion-tags > span { overflow-wrap: anywhere; }
-.fusion-pending-interactions { width: 100%; }
-.fusion-native-card input, .fusion-native-card select { max-width: 100%; }
-.fusion-native-details > summary { cursor: pointer; font-size: 12px; color: var(--accent-text); }
-.fusion-question-options { display: flex; flex-wrap: wrap; gap: 8px; }
-.fusion-plan-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.fusion-plan-revision > summary { display: inline-flex; cursor: pointer; padding: 8px 16px; background: var(--s2); border-radius: var(--r-pill); }
-.fusion-plan-revision .fusion-form { margin-top: 12px; }
-.fusion-pending-link { width: 100%; margin-top: 10px; text-align: left; color: var(--status-wait); white-space: normal; }
-.fusion-dispatch-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--fg-3); font-size: 12px; }
-.fusion-dispatch-head button { color: var(--accent-text); padding: 0; background: none; font-size: 12px; }
-.fusion-detail-title { margin: 4px 0 12px; font-size: 20px; line-height: 1.4; overflow-wrap: anywhere; }
-.fusion-tags { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--fg-3); }
-.fusion-tags > span { display: inline-block; padding: 3px 9px; background: var(--s2); border-radius: var(--r-pill); }
-.fusion-milestones { display: flex; padding: 0; margin: 20px 0; list-style: none; font-size: 12px; gap: 6px; }
-.fusion-milestones li { display: flex; align-items: center; gap: 6px; color: var(--fg-4); flex: 1; white-space: nowrap; }
-.fusion-milestones li:last-child { flex: none; }
-.fusion-milestones li:not(:last-child)::after { content: ''; height: 3px; flex: 1; background: var(--line-3); border-radius: var(--r-pill); }
-.fusion-milestones li.done, .fusion-milestones li.current { color: var(--fg-hi); font-weight: 600; }
-.fusion-milestones li.done::after { background: var(--accent); }
-.fusion-progress-card, .fusion-attention-card { padding: 14px; border: 1px solid var(--line-2); border-radius: var(--r-xl); background: var(--bg); margin: 14px 0; }
-.fusion-progress-card p, .fusion-attention-card p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
-.fusion-progress-heading { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fg-3); }
-.fusion-progress-heading .fusion-logo { width: 22px; height: 22px; }
-.fusion-progress-heading time { margin-left: auto; font-size: 10px; }
-.fusion-progress-card > .fusion-state { margin-top: 12px; }
-.fusion-attention-card { border: 2px solid var(--status-wait); }
-.fusion-attention-card > strong { font-size: 12px; color: var(--status-wait); }
-.fusion-attention-card button { margin: 6px 6px 0 0; }
-.fusion-fold { padding: 0; margin: 10px 0; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--bg); }
-.fusion-fold > summary { display: flex; gap: 10px; align-items: center; min-height: 48px; padding: 12px 14px; cursor: pointer; font-size: 13px; font-weight: 600; list-style: none; }
-.fusion-fold > summary::-webkit-details-marker { display: none; }
-.fusion-fold > summary small { margin-left: auto; font-size: 10px; font-weight: 400; color: var(--fg-4); }
-.fusion-fold[open] > summary small { display: none; }
-.fusion-fold > :not(summary) { padding: 0 14px 12px; }
-.fusion-fold .fusion-fold { margin: 8px; padding: 0; }
-.fusion-audit-content { font-size: 12px; overflow-wrap: anywhere; }
-.fusion-audit-content pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.fusion-detail-actions { position: sticky; bottom: -16px; display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 0; margin-top: 20px; background: var(--s1); border-top: 1px solid var(--line); }
-.fusion-detail-actions button { flex: 1; font-size: 12px; }
-.fusion-stop-task { background: var(--status-err-tint); color: var(--status-err); }
-body.fusion #sheet[data-kind="fusion-task"] { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
-
-body.split.fusion.conv.chatmode.fusionPanelVisible:not(.visual) { grid-template-columns: 272px minmax(0, 1fr) 340px; }
-body.split.fusion.conv.chatmode.fusionPanelVisible.railCollapsed:not(.visual) { grid-template-columns: 64px minmax(0, 1fr) 340px; }
-body.split.fusion.conv.chatmode:not(.visual) #headerSlot { grid-column: 2 / -1; }
-body.split.fusion.conv.chatmode #fusionPanel { position: static; grid-column: 3; grid-row: 2 / -1; width: 340px; height: 100%; max-height: none; min-height: 0; border: 0; border-left: 1px solid var(--line); border-radius: 0; box-shadow: none; }
-body.split.fusion #fusionPanelBody { height: 100%; max-height: 100%; padding: 18px; }
-body.split.fusion > header { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; }
-body.split.fusion #meters { grid-column: 3; grid-row: 1; }
-body.split.fusion #fusionHeader { grid-column: 4; display: flex; }
-body.split.fusion > header > .seg { grid-column: 5; }
-body.split.fusion #menuBtn { grid-column: 6; }
-body.split.fusion #fusionTaskStrip { display: none; }
-body.split.fusion .fusion-on-desktop { display: inline-flex !important; }
-body.split.fusion .fusion-on-phone { display: none; }
-body.split.fusion.chatmode #items { max-width: 760px; margin-inline: auto; }
-body.split.fusion #fusionPanelBody .fusion-detail-actions { bottom: -18px; }
-.fusion-run-row { display: flex; width: 100%; padding: 14px 2px; border-top: 1px solid var(--line); gap: 10px; align-items: center; text-align: left; }
-.fusion-run-row .lbl { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.fusion-run-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.fusion-run-row small { display: block; color: var(--fg-3); margin-top: 4px; overflow-wrap: anywhere; }
-.fusion-form { display: grid; gap: 12px; }
-.fusion-form label { display: grid; gap: 6px; color: var(--fg-3); }
-.fusion-form select, .fusion-form input { width: 100%; min-height: 42px; padding: 8px; background: var(--s2); border: 1px solid var(--line); border-radius: 8px; color: var(--fg-hi); }
-.fusion-form textarea { width: 100%; padding: 10px; background: var(--s2); border: 1px solid var(--line); border-radius: 8px; color: var(--fg-hi); font: inherit; resize: vertical; }
-.fusion-content { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.fusion-content pre { max-width: 100%; overflow-x: auto; }
-.fusion-content table { display: block; max-width: 100%; overflow-x: auto; }
-.fusion-content img, .fusion-content video { max-width: 100%; height: auto; }
-.fusion-content code[data-file] { color: var(--accent-text); cursor: pointer; text-decoration: underline dotted; overflow-wrap: anywhere; }
-#sheet.open[data-kind="fusion-task"] ~ #viewer.open { z-index: 32; }
-.fusion-form .primary { min-height: 44px; }
-.fusion-task { border-top: 1px solid var(--line); padding: 12px 0; }
-.fusion-task summary { cursor: pointer; overflow-wrap: anywhere; }
-.fusion-task pre, .fusion-evidence { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }
-.fusion-task button { margin: 4px 6px 4px 0; }
-.fusion-task .fusion-run-row { margin-inline: 0; }
-.fusion-error { color: var(--status-err); white-space: pre-wrap; overflow-wrap: anywhere; }
-.fusion-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.fusion-observer-computer { display: grid; gap: 8px; margin-block: 12px 18px; }
+.fusion-observer-computer h3 { margin: 0; color: var(--fg-3); font-size: 13px; }
+.fusion-observer-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--s1); color: var(--fg-hi); text-align: start; }
+.fusion-observer-card .lbl { min-width: 0; }
+.fusion-observer-card strong, .fusion-observer-card small, .fusion-observer-task small { display: block; white-space: normal; overflow-wrap: anywhere; }
+.fusion-observer-card small, .fusion-observer-task small { margin-top: 4px; color: var(--fg-3); font-size: 12px; }
+.fusion-observer-card .tag, .fusion-observer-work .tag { flex: none; }
+.fusion-observer-view { min-width: 0; overflow-wrap: anywhere; }
+#fusionWelcome { padding: 12px; }
+.fusion-observer-work { margin-block: 12px; padding: 12px; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--s1); }
+.fusion-observer-heading { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: baseline; gap: 8px; position: static; }
+.fusion-observer-work h4, .fusion-observer-work h5 { margin: 0; }
+.fusion-observer-task, .fusion-observer-delivery { padding-block: 8px 0; margin-top: 8px; border-top: 1px solid var(--line); font-size: 13px; }
+.fusion-observer-view p { white-space: pre-wrap; margin-block: 6px; }
 
 /* ---------- overview board: top level; the chat / terminal UI is the conversation layer ---------- */
 #overview {
@@ -205,7 +78,6 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
   #overview .ov-filter-buttons button { padding-inline: 6px; }
   #overview .ov-filter-buttons svg { display: none; }
 }
-#overview :is(.ov-session, .fusion-workbench) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 #overview .ov-session :is(input, textarea, [contenteditable], .ov-now, .ov-run-tools, .ov-attachments) { -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }
 #overview .ov-selected { outline: 2px solid var(--accent); outline-offset: -2px; }
 #overview .ov-selecting > .ov-title { padding-right: 18px; }
@@ -500,13 +372,6 @@ body.conv:not(.wide) #ovBack + #title { margin-left: -6px; padding-left: 0; }
 #overview .fusion-board .ov-computer-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #overview .fusion-board .ov-computer-row small { display: block; color: var(--fg-3); font-size: 11px; }
 #overview .fusion-board .ov-computer-action { padding: 6px 12px; }
-#overview .fusion-workbench.ov-st-wait { border: 2px solid var(--status-wait-emphasis); }
-#overview .fusion-workbench.ov-session.ov-compact { grid-template-rows: auto auto 1fr auto; grid-template-areas: "logo title" "logo badge" "context context" "foot foot"; }
-#overview .fusion-workbench.ov-compact > .ov-foot { display: flex; align-items: center; }
-#overview .fusion-workbench .ov-num { font-size: 16px; }
-#overview .fusion-workbench .ov-num small { font-size: 12px; }
-#overview .fusion-workbench .ov-seg { flex: 1; min-width: 0; max-width: 64%; }
-#overview .fusion-workbench .fusion-open-feedback:empty { display: none; }
 body.split #overview .fusion-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 body.split.fusion #titleText { font-size: 16px; font-weight: 650; color: var(--fg-hi); }
 body.split.fusion #titleProject { font-size: 12px; font-weight: 400; color: var(--fg-3); }
@@ -559,43 +424,6 @@ body.wide #sheet:not([data-placement="popover"]):is([data-kind="ov-scope"],[data
 body.wide #sheet.open:not([data-placement="popover"]):is([data-kind="ov-scope"],[data-kind="ov-diff"],[data-kind="ra-core-receipt"]) { transform: translateX(-50%); }
 #sheet:is([data-kind="ov-scope"],[data-kind="ov-diff"],[data-kind="ra-core-receipt"]) { overscroll-behavior: contain; }
 
-#overview[data-level="fusion"] .ra-section + .ra-section { margin: 0; padding: 0; border: 0; }
-#overview .fusion-board > .ov-computer, #overview .fusion-attention-card, #overview .fusion-workbench-item {
-  min-width: 0; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--s1);
-}
-#overview .fusion-board > .ov-computer { padding: 4px 8px 8px; }
-#overview .fusion-board .ov-computer-toggle { padding-inline: 6px; }
-#overview .ov-computer-fold { display: grid; place-items: center; flex: none; width: 30px; height: 38px; border-radius: var(--r-sm); }
-#overview .ov-computer-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
-#overview .fusion-computer-dot, .fusion-home-summary i { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-4); flex: none; }
-#overview .fusion-computer-dot.online { background: var(--status-done); }
-.fusion-attention-grid { display: grid; gap: 8px; }
-#overview .fusion-attention-card { padding: 12px; border-inline-start: 3px solid var(--status-wait); border-color: color-mix(in srgb, var(--status-wait) 40%, var(--line-2)); background: color-mix(in srgb, var(--status-wait) 8%, var(--s1)); }
-.fusion-attention-heading { display: flex; align-items: center; gap: 7px; font-size: 12px; }
-.fusion-home-summary i { background: var(--fusion-state, var(--fg-4)); }
-.fusion-attention-title { margin: 6px 0; font-weight: 650; overflow-wrap: anywhere; }
-.fusion-attention-context { margin: 4px 0 8px; color: var(--fg-3); font-size: 12px; overflow-wrap: anywhere; }
-#overview .fusion-attention-card button, #overview .fusion-workbench-details {
-  min-height: 36px; padding: 0 9px; border-radius: var(--r-sm); background: var(--s2); color: var(--accent-text); font-size: 12px; font-weight: 650;
-}
-#overview .fusion-workbench-item { display: flex; flex-direction: column; padding: 4px; }
-#overview .fusion-grid > .hint, #overview .fusion-grid > .fusion-error { grid-column: 1 / -1; }
-@media (max-width: 500px) {
-  #overview .fusion-grid { grid-template-columns: minmax(0, 1fr); }
-}
-#overview .fusion-workbench-item .fusion-workbench { flex: 1; }
-#overview .fusion-workbench-details { align-self: flex-end; margin: 4px 2px 2px; }
-.fusion-workbench-current { grid-area: current; margin: 0; color: var(--fg-3); font-size: 12px; white-space: pre-line; overflow-wrap: anywhere; }
-#overview .fusion-workbench:has(.fusion-workbench-current) { grid-template-areas: "logo title" "logo badge" "context context" "current current" "foot foot"; }
-.fusion-progress-card { padding: 12px; margin-block: 8px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--s2); }
-.fusion-progress-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 13px; }
-.fusion-progress-heading span { color: var(--fg-3); }
-.fusion-progress-card progress { width: 100%; accent-color: var(--accent); }
-.fusion-progress-card p { margin: 5px 0 0; font-size: 13px; overflow-wrap: anywhere; }
-#overview .fusion-tone-run { --fusion-state: var(--status-run); }
-#overview .fusion-tone-wait { --fusion-state: var(--status-wait); }
-#overview .fusion-tone-done { --fusion-state: var(--status-done); }
-#overview .fusion-tone-err { --fusion-state: var(--status-err); }
 #overview button:disabled { opacity: .5; cursor: default; }
 
 .ra-device-grid, .ra-receipts { grid-template-columns: minmax(0, 1fr); }
@@ -637,8 +465,6 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
   #overview .ov-computer > .ov-board { min-width: 0; }
   #overview .ov-computer > .ov-board > .ov-div:first-child { padding-top: 0; }
   #overview[data-level="fusion"] #ovBoard { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; }
-  #overview[data-level="fusion"] .fusion-home-summary { grid-row: 1; }
-  #overview[data-level="fusion"] .fusion-attention { grid-column: 1; grid-row: 2; }
   #overview[data-level="fusion"] .fusion-board { grid-column: 1; grid-row: 3; }
   #overview[data-level="fusion"] [data-ra-work] { grid-column: 2; grid-row: 2 / span 2; }
   .ra-device-grid, .ra-device-page { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -657,7 +483,6 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 
 #overview :is(.ov-ibtn, .ov-filter-buttons button, .ov-filters input, .ov-sum button, .ov-computer-agents button,
   .ov-computer-tool, .ov-computer-action, .ov-computer-info, .ov-computer-fold, .ov-inactive-toggle,
-  .ov-session-more, .ov-close, .ov-link, .ov-lane-item, .fusion-attention-card button, .fusion-workbench-details, .ra-control) {
   min-height: var(--touch-target);
 }
 #overview :is(.ov-ibtn, .ov-session-more, .ov-close, .ov-computer-info, .ov-computer-fold) { min-width: var(--touch-target); }
@@ -666,9 +491,6 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 }
 #overview .ov-div[data-ov-status-group="wait"] { color: var(--status-wait-text); }
 #overview .ov-tile.ov-st-unknown { --sc: var(--status-unknown); }
-#overview .fusion-home-summary { grid-column: 1 / -1; padding: 0; margin: 0; }
-#overview .fusion-attention .ra-section-head h2 { color: var(--status-wait-text); }
-#overview .fusion-workbench .ov-foot { justify-content: space-between; gap: 12px; }
 #overview .ra-section:has([data-ra-origin]) .ra-origin select { min-height: var(--touch-target); }
 #overview .ra-device-source { box-shadow: none; border-color: var(--accent-tint-2); }
 #overview .ra-device-capabilities { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 10px; }

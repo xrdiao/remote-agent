@@ -2,11 +2,11 @@
 
 ## 开发候选
 
-lihe 候选分支 `refactor/slim-architecture` 完成 Fusion 自主拆分提速与签名 Peer 实机闭环。候选产品指纹为 `dc6be9940f0daa5659910d8522c83887ca6c11c59db97579ce4d986aed30ee0d`。
+lihe 候选分支 `refactor/slim-architecture` 将 Fusion 收敛为 Agent 的目标提交、并行派工、自动回传和一次交付。调用方可直接执行提交回执里的 `next_call`，只用 `work_id` 读结果或继续原工作项。PWA v610 只订阅同一份工作流投影，移除了单独的创建、配置、问答、停止、删除等控制入口。候选产品指纹为 `0fdb894729c819e73a131c471afa9d2108c49d25870a93b803ad571a13859762`。
 
-纯目标任务使用真实 GPT-6.2-Sol low 主控与两个并行 low Worker，提交至持久交付 25.410 秒。low 另次为 29.507 秒，medium 复跑为 26.836、28.083、28.375 秒。跨节点在 lihe 的两个隔离 Relay 以真实 OpenCode 完成派工、远端只读、签名回读、主控独立核对与最终交付。OpenCode 的原生消息和 MCP 持久交付已存档。静态检查及 642 项回归通过。lihe 正式版仍为 `ba0b5e04`。
+隔离环境使用真实 Codex 完成两个 Worker 的原生并行、主控核对、持久交付和仅传工作项 ID 的同主线程续接。PWA 签名连接在同一工作项收到从拆分到交付的更新。lihe 的 Headless Chrome 连独立本机 HTTP 也超时，本轮浏览器验收保留协议和渲染回归证据。正式服务仍为 `ba0b5e04`。
 
-使用方式和计时口径见 [Fusion for Agents](docs/integrations/fusion-agent.md)。本轮原始证据位于 `_shots/fusion-followup-20261209/`，前两轮材料保留在 `_shots/fusion-fast-20261209/` 与 `_shots/fusion-agent-20261209/`。
+操作和验收口径见 [Fusion for Agents](docs/integrations/fusion-agent.md)。本轮证据位于 `_shots/fusion-observer-20261209/`；此前提速和跨节点记录位于 `_shots/fusion-followup-20261209/`。
 
 ## 三台 Linux 正式运行
 

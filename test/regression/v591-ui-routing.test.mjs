@@ -148,7 +148,6 @@ test('chat width rules constrain action buttons, text, images and tables and idl
   assert.match(tokens, /:root \{[\s\S]+--status-idle: #8DBBE3;/);
   assert.match(tokens, /:root\[data-theme="light"\] \{[\s\S]+--status-idle: #3973A3;/);
   assert.match(overview, /\.ov-st-idle \{ --sc: var\(--status-idle\)/);
-  assert.match(overview, /\.fusion-tone-idle \{ --fusion-state: var\(--status-idle\)/);
   assert.doesNotMatch(overview, /--ov-idle-edge/);
   assert.match(source('app/js/overview.js'), /\['idle', '空闲', 'var\(--status-idle\)'/);
 });

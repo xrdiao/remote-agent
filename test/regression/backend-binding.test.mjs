@@ -131,16 +131,14 @@ test('Fusion uses only App Server for Codex, and rejects old window bindings wit
   await assert.rejects(agent.openBinding(run, canonical), /原生会话身份或项目.*不一致/);
 });
 
-test('selecting a remote Codex Fusion project is rejected before a workbench is saved', () => {
-  fusionState.initialize();
-  const host = 'fixture-ssh', root = '/remote/project';
-  const folder = path.join(appUserDir('code'), 'workspaceStorage', 'remote-fusion-fixture');
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(path.join(folder, 'workspace.json'), JSON.stringify({ folder: `vscode-remote://ssh-remote+${host}${root}` }));
-  const owner = { deviceId: device, emit: () => assert.fail('remote workbench was created') };
-  assert.throws(() => FUSION_OWNER.fusionCreate.call(owner, {
-    computer: computerId(), requestId: 'remote-fusion-fixture', project: { root, host }, main: { app: 'codex' },
-  }), /目标机器的 Remote Agent/);
+test('Fusion PWA exposes observation routes with no orchestration mutations', async () => {
+  const { resolveRoute } = await import('../../server/routes.mjs');
+  const owner = { ...FUSION_OWNER, mode: 'chat', app: 'fusion', deviceId: device };
+  for (const name of ['fusionWorkspace', 'fusionRead']) assert.equal(typeof resolveRoute(owner, name)?.fastRun, 'function');
+  for (const name of ['fusionCreate', 'fusionProject', 'fusionPrepare', 'fusionConfigure', 'fusionConfirm', 'fusionInput',
+    'fusionStop', 'fusionResume', 'fusionNative', 'fusionContent', 'fusionQuota']) assert.equal(resolveRoute(owner, name), undefined);
+  const { manageOverviewSession } = await import('../../server/overview-actions.mjs');
+  await assert.rejects(manageOverviewSession(device, { win: 'fusion', computer: computerId(), action: 'remove' }), /只读/);
   assert.equal(savedFusion(device).runs.length, 0);
 });
 
