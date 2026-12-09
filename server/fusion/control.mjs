@@ -275,6 +275,7 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
 }
 function workView(work) {
   return { id: work.id, title: work.title, goal: work.goal, project: work.project, status: work.status,
+    ...(work.peerGrants && { peerComputers: work.peerGrants }),
     planId: work.planId, plan: work.plans.find(plan => plan.id === work.planId), lastDelivery: work.deliveries.at(-1)?.summary || '' };
 }
 function findWork(controller, id) {
@@ -521,6 +522,16 @@ export function dispatchFusionTasks(next, work, action, native, providers) {
   const specs = structuredClone(action.tasks);
   const tasks = specs.map(spec => {
     const task = taskSpec(next, work, { ...spec, acceptance: spec.acceptance ?? [spec.goal] });
+    if (spec.peerComputers !== undefined) {
+      if (spec.target || !Array.isArray(spec.peerComputers) || !spec.peerComputers.length
+          || new Set(spec.peerComputers).size !== spec.peerComputers.length)
+        throw Error('fusion_invalid_peer_grant');
+      task.peerGrants = spec.peerComputers.map(id => {
+        const grant = work.peerGrants?.find(row => row.computer_id === id);
+        if (!grant) throw Error('fusion_peer_not_authorized');
+        return grant;
+      });
+    }
     if (spec.target) {
       if (!Object.hasOwn(next.workerTargets ?? {}, spec.target)) throw Error('未授权的远端 Worker 目标');
       task.workerProject = next.workerTargets[spec.target].project;
@@ -551,6 +562,8 @@ export function dispatchFusionTasks(next, work, action, native, providers) {
       throw Error('请使用该目标已核验的原生默认设置');
     spec.execution = route ? { app: route.app, model: route.model, effort: route.effort, input: spec.prompt ?? '' }
       : taskExecution(next, spec.execution, spec.prompt, prior);
+    if (task.peerGrants && !providers.forProject(spec.execution.app, work.project, 'worker').peerTools)
+      throw Error('fusion_worker_peer_unsupported');
     spec.cost ??= taskCost(next, spec.execution);
     if (!selected) {
       const execution = spec.execution;
@@ -759,7 +772,10 @@ export function fusionTaskInput(controller, task, attempt) {
   const project = fusionWorkerProject(work, task);
   const fields = { project: { root: project.root, host: project.host || '' }, planId: assignment.planId,
     goal: task.goal, access: task.access, scope: task.scope, acceptance: task.acceptance,
-    review: review?.verdict === 'rework' ? review : null, dependencies };
+    review: review?.verdict === 'rework' ? review : null, dependencies,
+    ...(task.peerGrants && { peerComputers: task.peerGrants.map(row => ({
+      ...row, access: task.access === 'read' ? 'read' : row.access,
+    })), peerToolGuide: 'Use the ra-peer MCP tools for these computers. Use the caller-authorized target scope and the supplied goal. Preserve stable write IDs and report real receipts.' }) };
   const hashes = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, contextHash(value)]));
   const binding = controller.bindings.find(row => row.id === attempt.bindingId);
   const previous = binding && controller.attempts.findLast(row => row.id !== attempt.id && row.bindingId === binding.id

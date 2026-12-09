@@ -129,9 +129,9 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
   const latest = index('attempts', 'taskId');
   const assignments = index('assignments', 'taskId');
   const selected = run.tasks.filter(task => workIds.has(task.workId));
-  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait }) => ({
+  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait, peerCalls }) => ({
     id, status, submission, session_route: sessionRoute, binding_id: bindingId, native, accepted_at: acceptedAt,
-    ended_at: endedAt, duration_ms: durationMs, result, error, capacity_wait: capacityWait,
+    ended_at: endedAt, duration_ms: durationMs, result, error, capacity_wait: capacityWait, ...(peerCalls && { peer_calls: peerCalls }),
   });
   const tasks = (detail ? selected : selected.slice(-24)).map(task => {
     const attempt = latest.get(task.id), text = attempt?.result?.text;

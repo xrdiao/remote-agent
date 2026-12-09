@@ -26,6 +26,7 @@ import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
 import { stopPeerJobs } from './peer/jobs.mjs';
+import { agentPeerTransport } from './peer/agent.mjs';
 import { watchDispatchOccupancy } from './core/driver.mjs';
 import { startTaskDiagnosticRetention } from './agent/task-diagnostics.mjs';
 import { createRustHubAuthority, createRustMcpTaskPort } from './core/mcp.mjs';
@@ -57,10 +58,11 @@ const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   }));
 let remoteMcp, workWakeupSocket;
 const overviewEntries = [{ id: 'pwa', name: 'PWA' }];
-const getRemoteMcp = () => remoteMcp ??= Promise.all([import('./integrations/ra-mcp/server.mjs'), import('./peer/agent.mjs')])
-  .then(([{ createRemoteMcpServer, configuredMcpPhones }, { agentPeerTransport }]) => {
+const getAgentPeer = () => agentPeerTransport(pairedHubInstance);
+const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mjs')
+  .then(({ createRemoteMcpServer, configuredMcpPhones }) => {
     const mcp = createRemoteMcpServer(remoteMcpUrl, {
-      getPairedHub: () => agentPeerTransport(pairedHubInstance),
+      getPairedHub: getAgentPeer,
       phoneEnabled: configuredMcpPhones(CONFIG),
       ...(rustAuth && { auth: rustAuth, taskPort, taskEventPort: core.events }),
     });
@@ -175,7 +177,7 @@ server.listen(PORT, HOST, async () => {
   });
   attachFusionPresenter();
   const dispatchReady = remoteMcpUrl ? getRemoteMcp().catch(() => console.error('[ra-mcp] startup unavailable')) : undefined;
-  fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady, authorizeDispatch });
+  fusionRuntime.initialize({ adapterRegistry: AGENT_REGISTRY, dispatchReady, authorizeDispatch, getAgentPeer });
   for (const lifecycle of AGENT_LIFECYCLES) stopDriverLifecycles.push(lifecycle.start?.());
   if (fs.existsSync(path.join(DATA_DIR, 'hub-adapter', 'binding.json'))) {
     getPairedHub().catch(() => console.error('[hub-adapter] startup rejected'));

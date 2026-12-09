@@ -21,6 +21,7 @@ import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup } from '../../lib/session-library.mjs';
 import { markFusionSubmitting, nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
 import { confirmedFusionClose } from './provider-contract.mjs';
+import { fusionWorkerPeerTools } from './peer-tools.mjs';
 import { remotePeerProject, verifyRemotePeerProject, executeRemotePeer, stopRemotePeer, closeRemotePeer, readRemotePeer, answerRemotePeer } from './remote-peer.mjs';
 
 const executeFile = promisify(execFile);
@@ -68,12 +69,14 @@ export function fusionProviderFor(context, adapterRegistry, providers = fusionPr
 
 export class FusionAgent {
   constructor({ adapterRegistry, providers = fusionProviders, providerFor = context => fusionProviderFor(context, adapterRegistry, providers),
-    onEvent = () => {}, receiptTimeout = timing('fusion_receipt'),
+    authorizeDispatch, getAgentPeer, onEvent = () => {}, receiptTimeout = timing('fusion_receipt'),
     receiptGrace = timing('fusion_receipt_grace'), evidenceTimeout = timing('fusion_usage') } = {}) {
     this.providers = providers;
     this.contextProviders = new WeakMap();
     this.providerFor = context => this.contextProviders.get(context) || providerFor(context);
     this.adapterRegistry = adapterRegistry;
+    this.authorizeDispatch = authorizeDispatch;
+    this.getAgentPeer = getAgentPeer;
     this.receiptTimeout = receiptTimeout;
     this.receiptGrace = receiptGrace;
     this.evidenceTimeout = evidenceTimeout;
@@ -421,6 +424,19 @@ export class FusionAgent {
       const provider = this.providerFor(context);
       if (context.routingOnly) await provider.loadContext(context);
       Object.assign(runtime, { provider, binding, current, update, stopping });
+      if (!recovering && task?.peerGrants) {
+        validateSubmit();
+        const transport = this.getAgentPeer?.();
+        if (!transport || !provider.peerTools) throw Error('fusion_peer_transport_unavailable');
+        const peer = fusionWorkerPeerTools({
+          grants: task.peerGrants, access: task.access, transport, deviceId: run.deviceId,
+          clientId: run.externalAuthority?.principal_id,
+          authorized: () => Boolean(run.externalAuthority) && !abort.signal.aborted && !stopping() && !runtime.done
+            && this.authorizeDispatch?.(run.externalAuthority) === true,
+          audit: entry => update(attempt => { attempt.peerCalls = [...(attempt.peerCalls || []).slice(-63), entry]; }),
+        });
+        runtime.releasePeerTools = await provider.peerTools(context, run, attemptId, peer);
+      }
       const execute = async () => {
         checkCancelled();
         if (!recovering) {
@@ -530,7 +546,10 @@ export class FusionAgent {
       runtime.unsubscribe?.();
       if (this.active.get(attemptId) === runtime) this.active.delete(attemptId);
       if (this.live.delete(attemptId)) stateOfFusionRun(run).notify(run);
-      try { if (runtime.context) await this.close(runtime.context); }
+      try {
+        await runtime.releasePeerTools?.();
+        if (runtime.context) await this.close(runtime.context);
+      }
       catch (error) { stateOfFusionRun(run).report('close', error, run); }
     }
     return this.execute(run, attemptId, prompt, recovering, validateSubmit, redirect);

@@ -56,13 +56,13 @@ export function batchReviewReady(run, row) {
 }
 
 export class FusionRunner {
-  constructor(run, { scheduler = new FusionScheduler(), adapterRegistry, agent, controller, authorizeDispatch,
+  constructor(run, { scheduler = new FusionScheduler(), adapterRegistry, agent, controller, authorizeDispatch, getAgentPeer,
     onDispose = () => {} } = {}) {
     this.run = run;
     this.scheduler = scheduler;
     this.onDispose = onDispose;
     this.authorizeDispatch = authorizeDispatch;
-    this.agent = agent || new FusionAgent({ adapterRegistry, onEvent: () => this.wake() });
+    this.agent = agent || new FusionAgent({ adapterRegistry, authorizeDispatch, getAgentPeer, onEvent: () => this.wake() });
     this.controller = controller || new FusionController(this);
     this.jobs = new Map();
     this.stops = new Map();
@@ -112,7 +112,7 @@ export class FusionRunner {
     if (!this.controller.context || this.controller.profileReady === false)
       throw new Error('Fusion 主会话的原生工具尚未就绪，请在当前轮次结束后重试');
   }
-  async submitGoal({ workId, title, prompt, requestId, batch }) {
+  async submitGoal({ workId, title, prompt, requestId, batch, peerGrants }) {
     const run = this.run;
     const result = this.commit(next => {
       const prior = next.attempts.find(row => row.externalRequestId === requestId);
@@ -130,7 +130,7 @@ export class FusionRunner {
           confirmed: true, requiresConfirmation: false, created: Date.now() };
         work = { id: randomUUID(), title: title || Array.from(prompt.trim().split(/\r?\n/)[0]).slice(0, 80).join(''),
           goal: prompt, project: next.project, created: Date.now(), status: 'running', plans: [plan], planId: plan.id,
-          deliveries: [], candidate: null };
+          deliveries: [], candidate: null, ...(peerGrants && { peerGrants }) };
         next.works.push(work);
       } else {
         work.status = 'running';
@@ -149,6 +149,8 @@ export class FusionRunner {
         workExecutions: [{ workId: work.id, planId: work.planId, confirmed: true, at: Date.now() }],
         prompt: '直接执行用户目标。独立任务一次派发，已有资源如下。\n'
           + JSON.stringify({ workId: work.id, goal: prompt, requestId: attempt.id, project: next.project.root,
+            ...(work.peerGrants && { peerComputers: work.peerGrants,
+              peerInstruction: 'For direct cross-computer control, dispatch a local Worker with peerComputers listing these computer IDs and the appropriate access. Use target only when running the Worker itself remotely.' }),
             remoteTargets: Object.entries(next.workerTargets ?? {}).map(([target, value]) => ({
               target, computer: remotePeerProject(value.project)?.target, root: value.project.root, app: value.app, model: value.model,
             })),
@@ -995,16 +997,17 @@ export class FusionRuntime {
   runner(run) {
     if (!run || run.removedAt || stateOfFusionRun(run) !== this.state) throw new Error('Fusion 工作台不属于此运行时或已移除');
     if (!this.runners.has(run)) this.runners.set(run, this.createRunner(run, {
-      scheduler: this.scheduler, adapterRegistry: this.adapterRegistry, authorizeDispatch: this.authorizeDispatch,
+      scheduler: this.scheduler, adapterRegistry: this.adapterRegistry, authorizeDispatch: this.authorizeDispatch, getAgentPeer: this.getAgentPeer,
       onDispose: () => this.runners.delete(run),
     }));
     return this.runners.get(run);
   }
-  initialize({ adapterRegistry, dispatchReady, authorizeDispatch } = {}) {
+  initialize({ adapterRegistry, dispatchReady, authorizeDispatch, getAgentPeer } = {}) {
     if (this.initialized) return [];
     this.initialized = true;
     this.adapterRegistry = adapterRegistry;
     this.authorizeDispatch = authorizeDispatch;
+    this.getAgentPeer = getAgentPeer;
     this.state.initialize();
     registerDispatchWaiters('fusion', app => this.scheduler.dispatchWaiters(app));
     onDispatchQueueChanged(app => this.scheduler.drain(app));

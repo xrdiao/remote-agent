@@ -16,8 +16,8 @@ const codexThread = id => {
   return cached && !cached.disconnected ? cached : codexBackend.read(id);
 };
 const codexIdentity = thread => ({ app: 'codex', threadId: thread.id, host: '', cwd: thread.cwd, roots: [{ root: thread.cwd, host: '' }] });
-async function confirmFusionCatalog(client, threadId, channel, tools) {
-  const serverName = 'ra-fusion', generation = client.generation;
+async function confirmFusionCatalog(client, threadId, channel, tools, serverName = 'ra-fusion') {
+  const generation = client.generation;
   const deadline = Date.now() + timing('codex_rpc');
   let last = '未返回该会话的服务器注册';
   const failure = reason => Object.assign(new Error('Codex Fusion 工具发现失败：' + reason),
@@ -58,9 +58,11 @@ async function confirmFusionCatalog(client, threadId, channel, tools) {
     throw failure(last);
   } finally { client.off('notification', onStatus); }
 }
-function identifyBackendCall(context, { tool, arguments: args }) {
+function identifyBackendCall(context, { tool, arguments: args }, {
+  key: channelKey = 'fusionMcp', server = 'ra-fusion', requestId,
+} = {}) {
   const { threadId, cwd } = context.native;
-  const channel = context.fusionMcp, generation = codexBackend.client.generation;
+  const channel = context[channelKey], generation = codexBackend.client.generation;
   return new Promise((resolve, reject) => {
     const deadline = performance.now() + timing('fusion_tool_receipt');
     let finished = false, reading = false, turnId, poll;
@@ -72,14 +74,14 @@ function identifyBackendCall(context, { tool, arguments: args }) {
       unsubscribe();
       if (error) reject(error); else resolve(request);
     };
-    const bound = () => context.fusionMcp === channel && generation === codexBackend.client.generation
+    const bound = () => context[channelKey] === channel && generation === codexBackend.client.generation
       && codexBackend.hasWriter(threadId);
     const read = thread => {
       if (finished) return;
       if (!bound() || thread?.id !== threadId || !samePath(thread.cwd, cwd))
         return done(new Error('Codex 后台主控的原生会话归属已变化'));
       const turn = thread.turns.at(-1);
-      if (!turn) return;
+      if (!turn || requestId && !turn.items.some(row => row.type === 'userMessage' && row.clientId === requestId)) return;
       if (turn.status !== 'inProgress') {
         if (turn.id === turnId) done(new Error('Codex 主控原生轮次已结束'));
         return;
@@ -87,7 +89,7 @@ function identifyBackendCall(context, { tool, arguments: args }) {
       if (turnId && turn.id !== turnId) return done(new Error('Codex 主控原生轮次已切换'));
       turnId = turn.id;
       const items = turn.items.filter(row => row.type === 'mcpToolCall' && row.status === 'inProgress'
-        && row.server === 'ra-fusion' && row.tool === tool && isDeepStrictEqual(row.arguments, args));
+        && row.server === server && row.tool === tool && isDeepStrictEqual(row.arguments, args));
       if (items.length > 1) return done(new Error('Codex 主控当前有多个同参数原生调用'));
       if (items.length === 1 && items[0].id) done(null, { id: items[0].id, params: {
         threadId, turnId, callId: items[0].id, tool, arguments: args,
@@ -210,7 +212,41 @@ export const backgroundCodex = {
         }] });
     });
   },
-  observe(context, action) { return codexBackend.withWriter(context.native.threadId, action); },
+  observe(context, action) {
+    if (!context.peerCatalog) return codexBackend.withWriter(context.native.threadId, action);
+    return codexBackend.withWriter(context.native.threadId, async () => {
+      await context.peerCatalog();
+      return action();
+    }, { resumeProject: context.native.cwd });
+  },
+  async peerTools(context, run, requestId, spec) {
+    const { threadId } = context.native;
+    const key = 'peerMcp', server = 'ra-peer';
+    const channel = await fusionMcp.bind({}, {
+      ...spec, stdio: !IS_WIN, recordConfig: () => {},
+      identify: input => identifyBackendCall(context, input, { key, server, requestId }),
+    });
+    context[key] = channel;
+    try {
+      const config = IS_WIN ? { url: channel.config.url } : channel.config;
+      const approvals = run.main.approvalMode === 'ask' ? { ra_control: { approval_mode: 'prompt' } }
+        : Object.fromEntries(spec.tools.map(({ name }) => [name, { approval_mode: 'approve' }]));
+      const release = codexBackend.bindFusionProfile(threadId, { config: {
+        [`mcp_servers.${server}`]: { ...config, tools: approvals },
+      } }, run.deviceId);
+      context.peerCatalog = () => confirmFusionCatalog(codexBackend.client, threadId, channel, spec.tools, server);
+      return async () => {
+        delete context.peerCatalog;
+        delete context[key];
+        release();
+        await channel.close();
+      };
+    } catch (error) {
+      delete context[key];
+      await channel.close();
+      throw error;
+    }
+  },
   stop(agent, context, native) { return this.action(agent, context, 'stop', native.turnId); },
   sessionInteraction(action) {
     return action.kind === 'codexRequest' && !!asyncQuestionIdentity(action.id);

@@ -24,7 +24,7 @@ export const FUSION_STATUS_WAIT_MS = 35000;
 export function waitsInlineForFusionControl(run, action) {
   if (!run.projectScoped || !['dispatch', 'continue_task'].includes(action?.action)) return false;
   if (action.wake) return action.wake === 'inline';
-  const shortRead = task => task && !task.target && !task.workerProject?.host && task.access !== 'write' && !task.dependsOn?.length;
+  const shortRead = task => task && !task.target && !task.peerComputers && !task.peerGrants && !task.workerProject?.host && task.access !== 'write' && !task.dependsOn?.length;
   if (action.action === 'continue_task') return !!shortRead(run.tasks.find(task => task.id === action.taskId));
   return Array.isArray(action.tasks) && action.tasks.length > 0 && action.tasks.length <= 4 && action.tasks.every(shortRead);
 }
@@ -155,6 +155,7 @@ const cost = { type: 'object', additionalProperties: false, required: ['reason',
 } };
 const task = { type: 'object', additionalProperties: false, required: ['goal', 'scope', 'acceptance'], properties: {
   id: string, goal: string, scope, access: { type: 'string', enum: ['read', 'write'] },
+  peerComputers: { ...strings, description: 'For a local Worker, select computer IDs from the current work’s caller-authorized peerComputers. Separate from target (remote Worker placement).' },
   dependsOn: { ...strings, description: 'Main-selected predecessor task IDs. All must be accepted before execution; independent tasks may run concurrently regardless of app, project or write access.' },
   acceptance: { ...strings, minItems: 1, description: 'An array of plain criterion text, not objects. RA returns the resulting criterion IDs.' },
   required: { type: 'boolean' },

@@ -8,6 +8,7 @@ import { FUSION_STATUS_WAIT_MS } from './contract.mjs';
 import { FusionAgent } from './agent.mjs';
 import { validateExecution } from './cost.mjs';
 import { resolveWorkerTargets } from './remote-peer.mjs';
+import { resolveFusionPeerGrants } from './peer-tools.mjs';
 import { fusionRunner, fusionRuntime } from './runner.mjs';
 import { fusionWorkflowAttention, fusionWorkflowView } from './presenter.mjs';
 import { assertFusionReady, savedFusion, fusionProject, fusionState, flushFusion, newFusionRun, fusionAttemptWorkIds } from './state.mjs';
@@ -231,6 +232,10 @@ export async function submitFusion(device, args, options) {
   if ((run_id || work_id) && args.session_policy === 'new') throw Error('fusion_target_conflict');
   const authority = options.fusionAuthority?.();
   if (!authority) throw Error('durable_dispatch_not_authorized');
+  if (args.peer_computers !== undefined && (work_id || authority.authorization_ref === 'paired-hub-peer'))
+    throw Error('fusion_invalid_peer_grant');
+  const peerGrants = args.peer_computers === undefined ? undefined
+    : resolveFusionPeerGrants(args.peer_computers, fusionRuntime.getAgentPeer?.(), device);
   const sameCaller = value => value?.principal_id === authority.principal_id
     && value.authorization_ref === authority.authorization_ref && value.workspace_scope === authority.workspace_scope;
   const project = project_path && localProject(project_path);
@@ -266,13 +271,15 @@ export async function submitFusion(device, args, options) {
   if (runner.settingUp) await runner.settingUp;
   await prepare(run, runner, options.signal);
   if (!options.authorized()) throw Error('device_pairing_revoked');
-  const submitted = await runner.submitGoal({ workId: work_id, title: args.title, prompt, requestId: id, batch: args.batch });
+  const submitted = await runner.submitGoal({ workId: work_id, title: args.title, prompt, requestId: id, batch: args.batch, peerGrants });
   return { ...submitted, next_call: { name: 'ra_read',
     arguments: { action: 'fusion_status', params: { work_id: submitted.work_id, wait_ms: FUSION_STATUS_WAIT_MS } } } };
 }
 
-export async function updateFusion(device, args) {
+export async function updateFusion(device, args, options) {
   const run = ownedRun(device, args.run_id);
+  if (run.works.some(work => work.peerGrants) && options?.controllerClient !== run.externalAuthority?.principal_id)
+    throw Error('fusion_not_found');
   const runner = fusionRunner(run);
   const op = args.op ?? args.action;
   if (!op || args.op && args.action && args.op !== args.action) throw Error('fusion_invalid_update');

@@ -17,13 +17,14 @@
 
 rong 的发布范围是边缘和安卓测试环境。Android 验收覆盖模拟器，实体手机与手机原生控制权限待实机验证。lihe 正式同题的端到端耗时为 143.77 s。两项原生执行受两个历史 MCP 席位占用影响先后完成。隔离同题耗时 28.35 s，执行区间重叠 5.10 s。
 
-## Fusion Peer 候选
+## 本地 Fusion Worker 的 Peer MCP 候选
 
-同一 `v611` 工作树已修复 Git 根目录授权、原提交回执恢复、跨机写入的签名文件回读及审批路径展示。候选产品指纹为 `ec19fbfe3226ab3c18f462952af6460e3bca68e23a93c41897abd40dc09c7f65`。正式服务仍使用上表提交。
+同一 `v611` 工作树新增工作项授权 `peer_computers`，主控用任务的 `peerComputers` 选目标。lihe 本地 Codex Worker 的原生轮次挂载 `ra-peer`，与普通 RA MCP 共用参数核验、调用方请求键和签名直连／Hub 路由。有效写权限取任务、工作项和当前 Peer 授权的交集。候选产品指纹 `5597a2c50e8b805dc7d44d15390e3b1d7e87c69b0557b90c80f5332e6bdf6f14`，正式服务仍使用上表提交。
 
-- lihe 隔离 Relay 的 Codex 主控经签名 Peer 派出 sysu 上的 OpenCode。测试丢弃一次有效提交回执。在原 Attempt 上用 `op=reconcile` 恢复，经单次审批后执行一次编辑。主控用签名回读核对内容和 SHA-256，34.76 s 内完成派工到交付，控制动作是 `dispatch`、`deliver`。lihe 的同名对照文件保持原值。
-- 实机拒绝未授权工作区与越界 scope。原生消息缺失或输入摘要不符时，回归验证保留 `UNKNOWN`。
-- lihe 证据目录 `_shots/v611-fusion-peer/`，含 `second-result.json`、`second-signed-evidence.json`、`second-sysu-native-evidence.json` 及 `rejected-scope.json`。sysu 原始签名链路日志与 OpenCode 轮次在 `~/atest/ra-agent-workspace/v611/fusion-peer-qa/`。隔离服务已停止。扩大范围前逐台核对 Peer 工作区授权和目标原生支持。
+- lihe 隔离 Relay 中两个真实本地 Codex Worker 完成发现、目录与文件读取、创建、哈希补丁、远端命令及主控核对交付。最终文件用例 101.52 s，两个 Worker 共 13 次 Peer 工具调用。创建回执丢失后出现 `UNKNOWN`，按原键查回成功，目标只收到一次创建。只读写入、未授权目标及越界路径均被拒绝。显式 `ask` 实测先进入 Codex 原生审批，目标未收到写请求。
+- 补测覆盖真实终端、三个隔离 Relay 的签名直连传输、及由 Worker 提交并读回的普通远端原生任务。Hub 使用已有已授权路由。本轮隔离闭环走签名直连。
+- 证据在 `_shots/v611-fusion-peer-mcp/`，包含 `final-live/`、`extended/`、`ask/` 下的 Fusion 状态和签名 Peer 轨迹，以及普通 MCP、签名 PWA、原生会话和本机 Fusion 的复验输出。
+- `worker_targets` 的目标机 OpenCode 派工仍可独立使用。上一轮的隔离证据在 `_shots/v611-fusion-peer/`。
 
 ## 证据与维护
 

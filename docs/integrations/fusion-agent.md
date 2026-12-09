@@ -32,6 +32,17 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 本地原生工作流使用现有模型、席位和权限。已授权工作台的 Fusion 工具按原生方式绑定，显式 `ask` 和原生沙箱继续生效。
 
+### 本地 Codex Worker 直接调用 Peer MCP
+
+新建工作项时用 `fusion_submit.peer_computers` 指定授权，例如 `{"<配对电脑ID>":"write"}`。主 Agent 派工或调用方预置 `batch.tasks` 时，在本地 Codex 任务的 `peerComputers` 中选择授权电脑 ID。该工作项的授权随原工作续做，新的工作项需要单独授权。此工作台的 MCP 控制沿用发起授权的调用方。普通本机任务无需这些字段。用 `worker_targets` 和 `target` 可另外选择在目标机启动原生 Worker 的流程。
+
+本地 Codex Worker 的原生会话临时挂载 `ra-peer`。它可用 `list_peer_computers` 看名称、路线和有效权限。调用 `ra_read` 或 `ra_control` 时把 `computer_id` 放在顶层。Relay 复用已配对的签名直连或带授权的 Hub Peer，并核对当前原生线程和 Attempt。工作结束后撤下工具通道。
+
+- `access: "read"` 只允许发现和读取。`access: "write"` 还要求调用方对同一电脑授予 `write`，而且当前 Peer 路由允许控制。签名直连的目标 Relay 继续核对指纹、`agentControlDevice` 和 `agentWorkspaceRoot`，Hub 路由继续检查 `peer-grant`。每次调用都会复核源端工作项授权与当前配对。
+- 读取、创建、哈希补丁、命令、终端、文件传输及普通远端任务控制使用同一 RA MCP 契约。文件传输的源端也须列入任务授权，并满足双端传输校验。`run_command` 与终端的起始目录受目标授权校验，命令仍以目标机宿主账号权限运行。只给确需控制的任务授予写权限。
+- 默认模式可在本轮 Worker 会话中直接使用已授权工具。显式 `ask` 保留原生审批，目标机上的原生任务审批继续生效。拒绝、丢失回执及目标机原始终态应分别处理。
+- 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，在同一个 `computer_id` 上调用 `ra_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `ra_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
+
 ### 签名 Peer Worker
 
 在目标 Relay 核对发起机指纹并明确授权工作目录，在源 Relay 登记该 Peer 工作区。向 `fusion_submit` 传 `worker_targets`，将别名映射到已登记的工作区 ID，例如 `{"lab":"<工作区 ID>"}`。主 Agent 派工时为子任务设置 `target: "lab"`，并用目标工作区的相对路径填写 `scope`。目标 Relay 只开放已确认默认模型的 OpenCode Worker，原生运行在目标机。普通 Hub 配对与 Peer 工作区授权分别核验。

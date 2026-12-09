@@ -37,7 +37,7 @@ export class FusionMcpServer {
     });
     return entry;
   }
-  async bind(binding, { tools, instructions, identify, changed, recordConfig, stdio = false }) {
+  async bind(binding, { tools, instructions, identify, changed = () => {}, recordConfig, invoke, stdio = false }) {
     const directory = stdio ? await mkdtemp(path.join(os.tmpdir(), 'ra-fusion-')) : null;
     const socketPath = directory && path.join(directory, 's');
     const port = binding.mcp?.port;
@@ -58,7 +58,7 @@ export class FusionMcpServer {
       const mcp = (!stdio && binding.mcp) || { token: crypto.randomBytes(24).toString('hex'), port: entry.port };
       if (entry.channels.has(mcp.token)) throw new Error('这个 Fusion 原生工具通道已被占用');
       if (!stdio && !binding.mcp) recordConfig(mcp);
-      const channel = { tools, instructions, identify, changed, pending: new Map(), claimed: new Set(), closed: false };
+      const channel = { tools, instructions, identify, changed, invoke, pending: new Map(), claimed: new Set(), closed: false };
       entry.channels.set(mcp.token, channel);
       return {
         config: stdio ? { command: process.execPath, args: [stdioEntry],
@@ -70,7 +70,7 @@ export class FusionMcpServer {
         close: async () => {
           if (channel.closed) return;
           channel.closed = true;
-          for (const pending of channel.pending.values()) pending.response.destroy();
+          for (const pending of channel.pending.values()) { pending.abort?.abort(); pending.response.destroy(); }
           channel.pending.clear(); entry.channels.delete(mcp.token);
           await release();
         },
@@ -98,7 +98,7 @@ export class FusionMcpServer {
       const { id, method, params } = message;
       if (method === 'notifications/cancelled') {
         for (const [key, pending] of channel.pending) if (pending.id === params.requestId) {
-          pending.response.destroy(); channel.pending.delete(key); channel.changed();
+          pending.abort?.abort(); pending.response.destroy(); channel.pending.delete(key); channel.changed();
         }
         response.writeHead(202); response.end(); return;
       }
@@ -122,11 +122,18 @@ export class FusionMcpServer {
       const key = String(native.id), claim = JSON.stringify([native.params.threadId, native.params.turnId, native.params.callId, native.id]);
       if (channel.pending.has(key) || channel.claimed.has(claim)) throw new Error('这个原生工具请求已经认领，不会重复执行');
       channel.claimed.add(claim);
-      channel.pending.set(key, { id, response, native });
+      const abort = channel.invoke && new AbortController();
+      channel.pending.set(key, { id, response, native, abort });
       response.once('close', () => {
-        if (channel.pending.get(key)?.response === response) { channel.pending.delete(key); channel.changed(); }
+        if (channel.pending.get(key)?.response === response) {
+          abort?.abort(); channel.pending.delete(key); channel.changed();
+        }
       });
-      channel.changed();
+      if (!channel.invoke) { channel.changed(); return; }
+      try {
+        const result = await channel.invoke(native.params, abort.signal);
+        if (!abort.signal.aborted) await this.send(response, id, result);
+      } finally { channel.pending.delete(key); }
     } catch (error) {
       if (!response.destroyed) await this.send(response, message?.id ?? null, null, { code: -32603, message: error.message });
     }

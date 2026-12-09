@@ -3,7 +3,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { listPeerTasks, newPeerJobId, peerSettings, sendPeerTask } from '../server/peer/access.mjs';
 import { sendPeerWorkspace } from '../server/peer/workspace.mjs';
 import { directPeerDirectory, invokeDirectPeer } from '../server/peer/agent.mjs';
-import { forwardedToolDefinitions } from '../server/integrations/ra-mcp/compact.mjs';
+import { listPeerComputersTool, peerAgentTools as agentTools } from '../server/peer/mcp-tools.mjs';
 
 const target = { type: 'string', description: 'The target computer ID returned by list_peer_tasks.' };
 const grant = { type: 'string', description: 'The grant ID returned for the requested task; the grant identifies the preset.' };
@@ -29,14 +29,8 @@ const workspaceTools = [
   ['close_peer_terminal', 'close-terminal', 'Close this workspace’s terminal on the target computer.', mutate, {}, []],
 ].map(([name, action, description, annotations, properties, required]) => ({ action,
   definition: { name, description, annotations, inputSchema: schema({ workspace, ...properties }, ['workspace', ...required]) } }));
-const agentTools = forwardedToolDefinitions.map(tool => ({ ...tool, inputSchema: {
-  ...tool.inputSchema, properties: { ...tool.inputSchema.properties,
-    computer_id: { type: 'string', description: 'Already paired target computer, from list_peer_computers.' } },
-  required: [...tool.inputSchema.required, 'computer_id'],
-} }));
 const tools = [
-  { name: 'list_peer_computers', description: 'List already paired computers registered for direct control.',
-    annotations: readOnly, inputSchema: schema({}) },
+  listPeerComputersTool,
   ...agentTools,
   { name: 'list_peer_tasks', description: 'List tasks the target computers have actually granted to this computer. Omit target to list all configured peers. Targets can run these presets without an agent installed.',
     annotations: readOnly, inputSchema: schema({ target }) },
