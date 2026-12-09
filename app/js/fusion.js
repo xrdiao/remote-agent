@@ -26,27 +26,44 @@ function fusionAttentionCount() {
     total + (fusionWorkspaces.get(entry.id)?.runs || []).filter(run => run.overview.state === 'wait').length, 0);
 }
 function fusionWorkbenchTile(entry, run) {
-  const { html } = globalThis.RaBridge.overviewViews;
+  const { html, Markup } = globalThis.RaBridge.overviewViews;
   const offline = ovComputerStatus(entry) !== 'online';
   const state = run.overview.state;
-  return html`<button type="button" key=${run.id} class=${'fusion-observer-card ov-st-' + state}
-    disabled=${offline} data-fusion-observe=${run.id} data-computer=${entry.id}>
-    <span class="lbl"><strong class="ovRaw">${run.title}</strong><small>${run.project.name} · ${OV_AGENT[run.main.app] || run.main.app}</small>
-      ${run.overview.current && html`<small class="ovRaw">${run.overview.current.text}</small>`}</span>
-    <span class="tag">${offline ? I18N.tr('未连接') : state === 'done' ? fusionStatus('delivered') : fusionStatus(run.status)}</span>
-  </button>`;
+  const label = offline ? I18N.tr('未连接') : state === 'done' ? fusionStatus('delivered') : fusionStatus(run.status);
+  const target = run.main?.target || { computer: entry.id, win: 'fusion', windowId: 'fusion', threadId: run.id };
+  const progress = run.tasks?.total ? run.tasks : run.works;
+  const context = [entry.name, run.project.name, OV_AGENT[run.main.app]].filter(Boolean).join(' · ');
+  return html`<article key=${run.id} class="fusion-workbench-item">
+    <button type="button" class=${'ov-tile ov-session ov-compact fusion-workbench ov-st-' + state}
+      style=${'--p:' + (progress?.total ? progress.done / progress.total * 100 : 0) + '%'}
+      data-ov="open" data-t=${JSON.stringify(target)} disabled=${offline}>
+      <span class="ov-card-surface" aria-hidden="true"></span>
+      <${Markup} class="ov-logo" content=${ovAg('fusion')}/>
+      <span class="ov-state"><span class="ov-badge">${label}</span></span>
+      <span class="ov-title ovRaw">${run.title}</span>
+      <span class="ov-context ovRaw" title=${context}>${context}</span>
+      ${run.overview.current && html`<span class="fusion-workbench-current ovRaw">${run.overview.current.text}</span>`}
+      <span class="ov-foot">${ovSeg(run.overview.counts || {})}<span class="ov-num">${progress?.done || 0}<small>/${progress?.total || 0}</small></span></span>
+    </button>
+    <button type="button" class="fusion-workbench-details" data-fusion-observe=${run.id}
+      data-computer=${entry.id} aria-haspopup="dialog" disabled=${offline}>${I18N.tr('任务与进度')} ›</button>
+  </article>`;
 }
 function fusionBoard() {
   const { html } = globalThis.RaBridge.overviewViews;
   const computers = ovList.filter(entry => !ovS.comp || entry.id === ovS.comp);
   return html`<section key="fusion-board" class="fusion-board ra-section">
-    <div class="ra-section-head"><h2>Fusion</h2></div>
+    <div class="ra-section-head"><h2>${I18N.tr('自主编排')}</h2></div>
     ${computers.map(entry => {
       const workspace = fusionWorkspaces.get(entry.id), runs = workspace?.runs || [];
-      return html`<section key=${entry.id} class="fusion-observer-computer">
-        <h3 class="ovRaw">${entry.name}</h3>
-        ${runs.length ? runs.map(run => fusionWorkbenchTile(entry, run)) : html`<p class="hint">${I18N.tr(workspace?.error
-          || (ovComputerStatus(entry) !== 'online' ? '电脑尚未连接' : workspace ? '暂无工作台' : '正在读取工作台…'))}</p>`}
+      const group = 'fusion:' + entry.id;
+      const open = (ovComputerStatus(entry) === 'online') !== ovExpanded.has(group);
+      return html`<section key=${entry.id} class="ov-computer">
+        <div class="ov-computer-row"><button type="button" class="ov-computer-toggle" data-ov="group" data-id=${group} aria-expanded=${open}>
+          <span class="lbl"><strong class="ovRaw">${entry.name}</strong><small>${runs.length} ${I18N.tr('个工作台')}</small></span>
+        </button></div>
+        ${open && html`<div class="ov-board fusion-grid">${runs.length ? runs.map(run => fusionWorkbenchTile(entry, run))
+          : html`<p class="hint">${I18N.tr(workspace?.error || (workspace ? '暂无工作台' : '正在读取工作台…'))}</p>`}</div>`}
       </section>`;
     })}
     ${!computers.length && html`<p class="hint">${I18N.tr('还没有配对的电脑')}</p>`}
