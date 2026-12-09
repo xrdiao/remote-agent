@@ -277,9 +277,11 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-usage:empty { display: none; }
 #overview .ov-usage svg { width: 26px; height: 26px; fill: none; stroke-width: 2.5; stroke-linecap: round; }
 #overview .ov-usage text { fill: var(--fg-hi); font-size: 10px; font-weight: 700; }
-#overview .ov-meter-track { stroke: var(--line-2); }
-#overview .ov-meter-context { stroke: var(--accent); }
+#overview .ov-meter-track { stroke: var(--line-3); }
+#overview .ov-meter-context { stroke: var(--status-run); }
 #overview .ov-meter-quota { stroke: var(--status-done); }
+#overview .ov-usage circle.warm { stroke: var(--status-wait); }
+#overview .ov-usage circle.hot { stroke: var(--status-err); }
 #overview .ov-card-controls { grid-area: close; display: flex; align-items: center; }
 #overview .ov-tile.ov-open .ov-close { display: grid; }
 #overview .ov-tile.ov-open > .ov-card { display: block; grid-area: card; margin-top: 12px; }

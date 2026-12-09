@@ -184,6 +184,14 @@ test('an unbound overview card renders quota rings only from the target computer
 
     overview.quotaCache.set(scope, { ...value, buckets: [{ label: '5h', pct: 0, basis: 'remaining' }] });
     assert.deepEqual(display(paint()), ['56', '0']);
+    assert.match(paint(), /class="ov-meter-quota hot"/);
+    overview.ovPreviews.set(row.key, { value: { context: { pct: 25, basis: 'remaining' } } });
+    overview.quotaCache.set(scope, { ...value, buckets: [{ label: '5h', pct: 25, basis: 'remaining' }] });
+    assert.match(paint(), /class="ov-meter-context warm"/);
+    assert.match(paint(), /class="ov-meter-quota warm"/);
+    overview.ovPreviews.set(row.key, { value: { context: { pct: 90, basis: 'used' } } });
+    assert.match(paint(), /class="ov-meter-context hot"/);
+    overview.ovPreviews.set(row.key, { value: { context: { pct: 56.08252631578947 } } });
     overview.quotaCache.delete(scope);
     assert.deepEqual(display(paint()), ['56']);
   } finally {
