@@ -9,14 +9,44 @@ const exec = promisify(execFile);
 const ttl = 15_000;
 const validCount = value => Number.isSafeInteger(value) && value >= 0;
 
-async function catalogLimit(home, model, maxMode) {
-  const cached = JSON.parse(await readFile(path.join(home, '.grok', 'agent-host', 'models_cache.json'), 'utf8'));
-  const models = Object.values(cached.models ?? {});
-  const direct = models.find(row => row?.name === model || row?.serverModelName === model);
-  const aliases = direct ? [] : models.filter(row => Array.isArray(row?.idAliases) && row.idAliases.includes(model));
-  const entry = direct ?? (aliases.length === 1 ? aliases[0] : null);
-  const limit = entry?.[maxMode ? 'contextTokenLimitForMaxMode' : 'contextTokenLimit'];
+async function readModelsCache(home) {
+  for (const file of [
+    path.join(home, '.grok', 'agent-host', 'models_cache.json'),
+    path.join(home, '.grok', 'models_cache.json'),
+  ]) {
+    try { return JSON.parse(await readFile(file, 'utf8')); }
+    catch {}
+  }
+  return null;
+}
+
+function modelLimit(entry, maxMode) {
+  if (!entry) return null;
+  if (maxMode) {
+    if (validCount(entry.contextTokenLimitForMaxMode) && entry.contextTokenLimitForMaxMode > 0)
+      return entry.contextTokenLimitForMaxMode;
+    const windows = Array.isArray(entry.context_windows)
+      ? entry.context_windows.filter(value => validCount(value) && value > 0) : [];
+    return windows.length ? Math.max(...windows) : null;
+  }
+  const limit = entry.contextTokenLimit ?? entry.context_window;
   return validCount(limit) && limit > 0 ? limit : null;
+}
+
+async function catalogLimit(home, model, maxMode) {
+  const cached = await readModelsCache(home);
+  if (!cached) return null;
+  const entries = Object.entries(cached.models ?? {}).map(([key, row]) => ({
+    key, wrapped: Boolean(row?.info && typeof row.info === 'object'),
+    info: row?.info && typeof row.info === 'object' ? row.info : row,
+  }));
+  const direct = entries.find(({ key, wrapped, info }) =>
+    info?.name === model || info?.serverModelName === model || info?.id === model || info?.model === model
+    || (wrapped && key === model));
+  const aliases = direct ? [] : entries.filter(({ info }) =>
+    Array.isArray(info?.idAliases) && info.idAliases.includes(model));
+  const entry = direct?.info ?? (aliases.length === 1 ? aliases[0].info : null);
+  return modelLimit(entry, maxMode);
 }
 
 export function createGrokContextReader({ executable = grokExecutable, run = exec, home = homedir(), now = Date.now } = {}) {

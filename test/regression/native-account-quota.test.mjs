@@ -293,6 +293,20 @@ test('Grok context uses the latest exact turn, inclusive input accounting and na
   newest.modelUsage = { default: { modelCalls: 1, inputTokens: 24000 } };
   now += 15001;
   assert.equal(await read('acp/grok/' + sessionId), null);
+
+  // Grok 1.x / Windows stores models_cache.json directly under ~/.grok/ with wrapped info.context_window(s).
+  const flatHome = path.join(homedir(), 'grok-context-flat');
+  await mkdir(path.join(flatHome, '.grok'), { recursive: true });
+  await writeFile(path.join(flatHome, '.grok', 'models_cache.json'), JSON.stringify({ models: { 'grok-4.7': {
+    info: { id: 'grok-4.7', model: 'grok-4.7', name: 'Grok 4.7', context_window: 256_000, context_windows: [256_000, 500_000] },
+  } } }));
+  const flatRead = createGrokContextReader({ home: flatHome, now: () => now, executable: async () => ({ file: '/native/grok' }),
+    run: async () => ({ stdout: JSON.stringify({ sessionId, turns: [{
+      turnNumber: 1, inputTokens: 25000, outputTokens: 600, modelCalls: 1, primaryModelId: 'grok-4.7',
+    }] }) }) });
+  const flatNormal = await flatRead('acp/grok/' + sessionId);
+  assert.deepEqual([flatNormal.used, flatNormal.limit, flatNormal.pct], [25600, 256000, 10]);
+  assert.equal((await flatRead('acp/grok/' + sessionId, { maxMode: true })).limit, 500000);
 });
 
 test('Devin context reads only the latest token metadata for the exact session', async () => {
