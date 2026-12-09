@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { nativeConversationKey, sameNativeConversation } from '../session/identity.mjs';
 import { withSessionMutation } from '../core/driver.mjs';
+import { settingFailureDetails } from '../agent/setting-feedback.mjs';
 import { coordinateDispatchSeat } from '../core/driver.mjs';
 import { dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchCapacity,
   registerDispatchWaiters, dispatchRecovery } from '../core/driver.mjs';
@@ -154,7 +155,9 @@ export class FusionRunner {
             executors: next.capabilities.filter(row => row.available).slice(0, 6).map(row => {
               const model = row.models.find(value => value.model === next.main.model)
                 || row.models.find(value => value.isDefault) || row.models[0];
-              return { app: row.app, model: model?.model, effort: row.app === next.main.app ? next.main.effort : model?.defaultEffort };
+              return { app: row.app, model: model?.model, effort: row.app === next.main.app ? next.main.effort : model?.defaultEffort,
+                efforts: model && settingFailureDetails('effort', model.efforts.map(value =>
+                  typeof value === 'string' ? { id: value } : value))?.available_values };
             }),
             workers: next.agents.filter(row => row.status === 'idle').slice(-12).map(({ id, label }) => {
               const assignment = next.assignments.findLast(row => row.agentId === id);
@@ -222,7 +225,9 @@ export class FusionRunner {
     if (run.projectScoped && ['dispatch', 'continue_task', 'deliver'].includes(action.action)) {
       await stateOfFusionRun(run).flush();
       this.wake();
-      if (action.action === 'dispatch' && action.wake === 'inline') {
+      const shortBatch = action.action === 'dispatch' && action.tasks.length <= 4
+        && action.tasks.every(task => !task.target && task.access !== 'write' && !task.dependsOn?.length);
+      if (action.action === 'dispatch' && (action.wake === 'inline' || !action.wake && shortBatch)) {
         const ids = new Set(result.tasks.map(row => row.attemptId));
         const attempts = () => run.attempts.filter(row => ids.has(row.id));
         const ready = () => run.stopRequested || attempts().every(row => row.endedAt)

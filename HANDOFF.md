@@ -2,11 +2,11 @@
 
 ## 开发候选
 
-lihe 候选分支 `refactor/slim-architecture` 已实现 Fusion 批次派工、结果聚合唤醒和单步交付，开放 `fusion_update.op` 与待处理交互的 `next_call`。历史 PWA 工作台沿用既有流程。产品指纹为 `8fabd33843aff6b52ffacf7a196d352c0bae1c87c5daa985a2b9ad75993515f8`。
+lihe 候选分支 `refactor/slim-architecture` 完成 Fusion 自主拆分提速与签名 Peer 实机闭环。候选产品指纹为 `dc6be9940f0daa5659910d8522c83887ca6c11c59db97579ce4d986aed30ee0d`。
 
-同题真实 Codex 验收从 `ee585c26` 的 53.05 秒降至自主拆分 31.64 秒。调用方有现成拆分时，使用 MCP `batch.tasks` 得到 20.84 和 24.01 秒，两次都独立核对后由一次 `deliver` 交付。真实续接使用同一主线程、原工作项和原 alpha Worker 线程。回归 642 项通过。跨节点验证仅在 lihe 的隔离 Relay，已读回 OpenCode 原生线程，跨节点成功交付与 Claude 支持待后续验证。正式服务仍运行原版本。
+纯目标任务使用真实 GPT-6.2-Sol low 主控与两个并行 low Worker，提交至持久交付 25.410 秒。low 另次为 29.507 秒，medium 复跑为 26.836、28.083、28.375 秒。跨节点在 lihe 的两个隔离 Relay 以真实 OpenCode 完成派工、远端只读、签名回读、主控独立核对与最终交付。OpenCode 的原生消息和 MCP 持久交付已存档。静态检查及 642 项回归通过。lihe 正式版仍为 `ba0b5e04`。
 
-使用方式、计时口径和证据索引见 [Fusion for Agents](docs/integrations/fusion-agent.md)。本轮原始证据在 `_shots/fusion-fast-20261209/`。
+使用方式和计时口径见 [Fusion for Agents](docs/integrations/fusion-agent.md)。本轮原始证据位于 `_shots/fusion-followup-20261209/`，前两轮材料保留在 `_shots/fusion-fast-20261209/` 与 `_shots/fusion-agent-20261209/`。
 
 ## 三台 Linux 正式运行
 

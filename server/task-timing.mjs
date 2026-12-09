@@ -84,6 +84,7 @@ const defaults = Object.freeze({
   fusion_routing: 5000,
   fusion_peer_deadline: 600000,
   fusion_peer_poll: 600,
+  fusion_peer_observation_grace: 30000,
   cursor_queue_send_attempts: 80,
   cursor_submit_yield: 50,
   cursor_submit_attempts: 120,

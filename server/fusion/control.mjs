@@ -736,10 +736,9 @@ export function applyFusionControl(controller, action, native, { providers = fus
 
 export function fusionControllerPrompt(controller) {
   if (controller.projectScoped)
-    return '你是 Fusion 主控。当前输入已给出项目、原生执行器和空闲 Worker。直接做事。'
-      + '独立子任务一次 dispatch，使用指定 workId。只读为默认，明确授权后才写。'
-      + '默认派工后结束本轮，批次结果送达原会话。短任务需要本轮等待时用 wake=inline。独立核对真实输出后一次 deliver，填写各待审 attemptId 的核对结论及最终摘要。'
-      + '已有已验收成果可复用。补做用 continue_task，待验收结果需提供修订理由。遇用户决策调用 ask_user。';
+    return '独立子任务用一次 dispatch。沿用已给的 workId 和执行器，用户指定的 effort 直接写入 execution，无需查目录。只读为默认。'
+      + '小批只读任务直接返回结果；要结束本轮等结果时用 wake=batch。若结果附有独立读取的原始文件片段，直接在上下文核对；只有证据不足才另开工具。核对后一次 deliver，每个新结论只填 attemptId 和 summary。'
+      + '复用已有成果；补做用 continue_task，用户决策用 ask_user。';
   return `你是 Fusion 主 Agent，负责整合、验收和交付。简单或紧耦合的工作直接执行。当前档位 ${controller.tier}。\n`
     + RA_WORK_GUIDANCE + '\n'
     + (controller.projectScoped

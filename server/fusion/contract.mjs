@@ -178,9 +178,14 @@ export function validateFusionSnapshot(action) {
   return query;
 }
 
+const fastExecution = { type: 'object', additionalProperties: false, properties: {
+  app: { ...string, description: 'Optional executor from the supplied context.' },
+  model: { ...string, description: 'Optional model. Defaults to the matching Worker or executor.' },
+  effort: { ...string, description: 'Optional effort from the supplied executor. Include it if the user specifies it.' },
+} };
 const fastTask = {
   ...task, required: ['goal', 'scope'],
-  properties: { ...task.properties, workerId: string, target: string, execution, prompt: string },
+  properties: { ...task.properties, workerId: string, target: string, execution: fastExecution, prompt: string },
 };
 const conclusion = {
   type: 'object', additionalProperties: false, required: ['attemptId', 'summary'],
@@ -192,8 +197,8 @@ export const FUSION_FAST_TOOLS = [{ ...FUSION_TOOLS[0],
     action: { type: 'string', enum: ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task'] },
     workId: string, taskId: string, attemptId: string,
     tasks: { type: 'array', minItems: 1, maxItems: 24, items: fastTask },
-    wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'Default batch wakes the thread when peers settle. Inline waits briefly in this turn for short batches.' },
-    execution, prompt: string, summary: string,
+    wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'Small independent read-only local batches can return in this turn by default. Use batch to detach or each for immediate individual wakeups.' },
+    execution: fastExecution, prompt: string, summary: string,
     conclusions: { type: 'array', maxItems: 96, items: conclusion, description: 'Verified native results. To release dependent jobs before final delivery, submit conclusions without a summary.' },
     reason: string, question: string, options: strings,
   } },
