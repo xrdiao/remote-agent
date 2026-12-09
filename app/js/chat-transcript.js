@@ -24,7 +24,7 @@ function transcriptProtected(item, row, busy) {
     || item.k === 'opencodeQuestion' || item.k === 'notice' || item.keep || item.childId
     || item.b?.length || item.actions?.length || item.agents?.length || item.children?.length
     || item.images?.length || item.imageSources?.length || item.attachments?.length
-    || row.querySelector(transcriptContent);
+    || row.classList.contains('fs-native-row') || row.querySelector(transcriptContent);
 }
 
 function transcriptEsc(s) {

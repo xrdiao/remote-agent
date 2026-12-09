@@ -870,6 +870,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   if (codexBar) $('pickPlan').textContent = codexBar.plan ? 'Plan：开' : 'Plan：关';
   $('pickChat').hidden = true;
   paintFusionObservation(chat?.fusionRun);
+  paintFusionSession(chat);
   chatBusy = !!chat?.busy;
   updateSendMode();
   currentSurface = chat?.surface || null;
@@ -917,11 +918,13 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   const visibleIds = new Set(visibleItems.map(it => String(it.i)));
   for (const id of readingExecutionRows) if (!visibleIds.has(id)) readingExecutionRows.delete(id);
   const els = visibleItems.map(it => {
-    const key = JSON.stringify(it);
+    const variant = fusionSessionVariant(it);
+    const fusionHtml = variant ? fusionSessionItem(it, variant) : null;
+    const key = variant ? JSON.stringify([it, fusionHtml, variant.type]) : JSON.stringify(it);
     const hit = cache.get(it.i);
     if (hit && hit.key === key) return hit.el;
     const { b, actions, btnItem, live, agents, ...body } = it;
-    const bodyKey = JSON.stringify([body, thoughtFull.get(it.i)]);
+    const bodyKey = JSON.stringify(variant ? [body, thoughtFull.get(it.i), fusionHtml, variant.type] : [body, thoughtFull.get(it.i)]);
     if (hit?.bodyKey === bodyKey && hit.key !== null) {
       paintItemActions(hit.el, it);
       if (it.k === 'tool') hit.el.classList.toggle('tool-live', transcriptToolStatus(it) === 'live');
@@ -934,7 +937,11 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
       cache.set(it.i, { key, bodyKey, el: hit.el });
       return hit.el;
     }
-    const el = renderItem(it);
+    const el = fusionHtml ? document.createElement('div') : renderItem(variant?.type === 'goal' ? { ...it, t: variant.data.goal } : it);
+    if (fusionHtml) {
+      el.className = 'fs-native-row';
+      el.innerHTML = fusionHtml;
+    }
     if (it.k === 'tool' && (it.kind === 'command' || it.lazy && it.kind !== 'edit') && hit?.el.classList.contains('toolrow') && patchToolRow(hit.el, el)) {
       cache.set(it.i, { key, bodyKey, el: hit.el });
       return hit.el;
@@ -982,6 +989,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
     });
   }
   syncChildren(itemsEl, [...decorateTranscript(displayItems, visibleItems, els, chat.busy), ...pendingEchoEls()]);
+  if (fusionSession.role) measureFusionMessages(itemsEl);
   paintTranscriptMatches();
   itemsEl.classList.toggle('stale', chatStale);
   latestTasks = (chat.items || []).filter(it => it.k === 'tasks').pop() || null;

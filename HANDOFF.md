@@ -1,16 +1,14 @@
 # Remote Agent 当前交接
 
-## Fusion v612 正式基线与新候选
+## Fusion PWA v614 候选
 
-lihe 正式服务运行 v612，Git `7986d392`，冻结目录 `/home/lihe/atest/ra-agent-workspace/v612/cut-fusion-open-7986d392/source`。开工核对 Node PID 229808，`NRestarts=0`。
-
-集中调度与分布式协作候选位于 `/home/lihe/atest/ra-fusion-distributed-v612`，分支 `fusion/distributed-v612`，PWA 资产版本 v613。详见 [候选变更及验证](docs/repair/fusion-distributed.md)，原始证据位于 `_shots/distributed/`。等待人工审核，正式服务继续运行 v612。
+lihe 正式服务为 v613，Git `f24bfc19`。Fusion PWA 会话内容区候选位于 `/home/lihe/atest/ra-fusion-pwa-v614`，分支 `fusion/pwa-session-v614`。静态检查、回归及真实会话记录的双视口回放见 [v614 验收记录](docs/repair/fusion-pwa-v614.md)。候选等待人工审核。
 
 ## 正式运行
 
 | 设备 | 版本 | Node / Rust PID | 2026-12-09（UTC+8） | 核对 |
 | --- | --- | --- | --- | --- |
-| lihe | v612 / `7986d392` | 229808 / 见正式服务 | 本轮复核 | `NRestarts=0`，3939 由 `ra-kernel.service` 在冻结路径提供 |
+| lihe | v613 / `f24bfc19` | 1394 / 见正式服务 | 本轮复核 | `NRestarts=0`，`ra-kernel.service` 使用 v613 冻结路径 |
 | NUC | v611 / `ae24bde0` | 2113955 / 2113978 | 14:15:44 | `NRestarts=0`，MCP 写入、读回和回执通过，保护摘要 4/4 |
 | sysu | v611 / `ae24bde0` | 93765 / 93788 | 14:16:56 | `NRestarts=0`，MCP 写入、读回和回执通过，OpenCode 独立用户单元 |
 | Windows DXR | v611 / `ae24bde0` | 25540 / 53596 | 14:18:48 就绪，14:19:44 确认 | Rust stdio，MCP 创建、哈希补丁、读回、回执通过 |

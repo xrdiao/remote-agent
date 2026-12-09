@@ -132,6 +132,7 @@ function receiveFusion(message, link) {
     if (message.t === 'fusionError')
       openSheet('fusion-observer', `<h3>Fusion</h3><p role="status" class="hint">${esc(message.message)}</p>`);
   }
+  updateFusionSession(message);
   if (['fusionWorkspace', 'fusionUpdate', 'fusionError'].includes(message.t)) document.dispatchEvent(new Event('ra-ui:fusion'));
   return true;
 }
