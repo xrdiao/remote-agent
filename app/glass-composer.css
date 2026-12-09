@@ -28,7 +28,7 @@ body.conv.chatmode:is(.split, :not(.land, .wide)) > footer {
   pointer-events: none;
 }
 body.conv.chatmode:is(.split, :not(.land, .wide)) > footer > .composerBox { pointer-events: auto; }
-body.conv.chatmode:is(.split, :not(.land, .wide)):not(:has(:is(#qnBar, #queueBar, #actionBar).show)) #list {
+body.conv.chatmode:is(.split, :not(.land, .wide)):not(:has(:is(#qnBar, #queueBar, #actionBar).show)) #list:not(.fs-active) {
   margin-bottom: calc(-1 * var(--composer-overlap, 0px));
   padding-bottom: calc(20px + var(--composer-overlap, 0px));
   scroll-padding-bottom: var(--composer-overlap, 0px);

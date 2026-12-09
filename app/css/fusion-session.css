@@ -7,6 +7,7 @@
   --fs-green: #34d399;
   --fs-amber: #fbbf24;
   --fs-teal: #2dd4bf;
+  padding-top: 0;
   container-type: inline-size;
 }
 #list.fs-active::before { display: none; }
