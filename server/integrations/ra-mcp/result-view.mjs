@@ -12,7 +12,7 @@ const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== u
 const taskKeys = ['task_id', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
   'recovery', 'setting_feedback', 'archived'];
 const statusKeys = [...taskKeys, 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
-  'cancel_requested', 'cancel_waiting', 'fresh', 'freshness_reason', 'suggested_wait_ms', 'timed_out', 'output_preview', 'kernel_available'];
+  'cancel_requested', 'cancel_waiting', 'next_call', 'fresh', 'freshness_reason', 'suggested_wait_ms', 'timed_out', 'output_preview', 'kernel_available'];
 const taskSummaryKeys = statusKeys.filter(key => key !== 'state_source' && key !== 'state_observed_at');
 const receiptKeys = [...taskKeys, 'project_scope', 'sessionRoute', 'reason', 'approval_initialization',
   'approval_response', 'cancel_requested'];

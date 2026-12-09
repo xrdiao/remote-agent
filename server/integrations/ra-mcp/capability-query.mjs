@@ -1,3 +1,4 @@
+import { appApprovalModes } from '../../agent/new-task-approval.mjs';
 import { resolveAgentCapabilities } from '../../agents/capabilities.mjs';
 
 function effectiveActions(capabilities, actions) {
@@ -71,6 +72,7 @@ export function hostAgentsView({ agents, unavailable_agent_count = 0 }, detail) 
     app: agent.app, state: 'ready', dispatchable: agent.dispatchable,
     in_use: agent.in_use, available: agent.remaining_slots ?? agent.available,
     limit: agent.limit, caller_in_use: agent.caller_in_use,
+    capacity_scope: agent.capacity_scope, limit_scope: agent.limit_scope,
     ...(agent.caller_complete === false || agent.complete === false || agent.capacity_unconfirmed === true
       ? { capacity_unconfirmed: true } : {}),
   })), ...(omitted > 0 && { unavailable_agent_count: omitted }) };
@@ -92,7 +94,7 @@ export function appDecisionView(row) {
     dispatch, sessions } = row;
   const { state, authentication, next_action } = runtime_availability ?? {};
   const slots = dispatch && omitObservationDetails(dispatch);
-  return { app, name, available, task_submission_modes, ...(state && { runtime_availability: { state, authentication, next_action } }),
+  return { app, name, available, task_submission_modes, approval_modes: appApprovalModes(app), ...(state && { runtime_availability: { state, authentication, next_action } }),
     session_count, sendable_session_count, ...(slots && { dispatch: slots }),
     ...(sessions && { sessions: sessions.map(omitObservationDetails) }) };
 }
@@ -128,7 +130,7 @@ export function capabilityRow({ definition, name }, report, { view, includeSessi
       ...extra, actions, static_capabilities: capabilities, effective_actions: effectiveActions(capabilities, actions),
       compatibility,
     }),
-    app, name: name ?? definition.name, available, service_available, can_create_session, can_create_task, task_submission_modes,
+    app, name: name ?? definition.name, approval_modes: appApprovalModes(app), available, service_available, can_create_session, can_create_task, task_submission_modes,
     runtime_availability: view === 'summary' ? runtime : {
       ...runtime, sdk_version: report.sdkVersion, bundled_cli_version: report.bundledCliVersion,
     },
@@ -148,7 +150,7 @@ export function capabilityRow({ definition, name }, report, { view, includeSessi
 export function unavailableCapabilityRow({ definition, name }, reason, { view, includeSessions }) {
   const { id: app, task: { capabilities, submissionModes = ['idle'] } } = definition;
   return {
-    app, name: name ?? definition.name, available: null, service_available: null, can_create_session: null, can_create_task: null,
+    app, name: name ?? definition.name, approval_modes: appApprovalModes(app), available: null, service_available: null, can_create_session: null, can_create_task: null,
     task_submission_modes: submissionModes, runtime_availability: { state: 'unknown', reason, next_action: 'inspect_app_capabilities' },
     session_count: null, sendable_session_count: null,
     ...(view === 'detail' && { static_capabilities: capabilities, effective_actions: effectiveActions(capabilities) }),

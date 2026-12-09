@@ -1,8 +1,8 @@
-import { toolPayload } from '../../../lib/mcp-tool-result.mjs';
+import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
 import WebSocket from 'ws';
 import { computerId } from '../../../lib/auth.mjs';
 import { forwardedToolDefinitions, dispatchCompact, hasControl, isReceiptAction, forwardedParameterFailure,
-  forwardedControlIdentity, forwardedSessionFailure, resolveForwardedSessionAddress } from './compact.mjs';
+  forwardedControlIdentity, forwardedSessionFailure, persistForwardedRejection, resolveForwardedSessionAddress } from './compact.mjs';
 import { validHubRequestId } from '../../hub/protocol.mjs';
 
 const protocolVersion = 1;
@@ -56,8 +56,16 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
   if (frame.type === 'canonical_write') {
     const { action, params } = args ?? {};
     if (!hasControl(access.scope) || !controlActions.has(action)) return reject('unsupported_tool_action');
+    const rejected = async failure => {
+      try {
+        const result = await persistForwardedRejection(access, action, params, failure, {
+          authorized, signal, operationOwner, pairedAuthority, taskPort, source: 'hub',
+        });
+        return { ...reply, result, preflight_rejected: !toolPayload(result)?.operation_id };
+      } catch { return reject('journal_unavailable'); }
+    };
     const failure = forwardedParameterFailure(action, params);
-    if (failure) return { ...reply, result: failure, preflight_rejected: true };
+    if (failure) return rejected(failure);
     try {
       const session = await resolveForwardedSessionAddress(action, params, access);
       let transfer;
@@ -71,9 +79,9 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     } catch (error) {
       if (!authorized()) return reject('authentication_required');
       const sessionFailure = forwardedSessionFailure(action, params, error);
-      if (sessionFailure) return { ...reply, result: sessionFailure, preflight_rejected: true };
+      if (sessionFailure) return rejected(sessionFailure);
       const { publicErrorCode } = await import('./errors.mjs');
-      return reject(publicErrorCode(error));
+      return rejected(toolResult({ error: publicErrorCode(error) }, true));
     }
   } else if (frame.type === 'receipt') {
     tool = 'ra_read';

@@ -198,7 +198,7 @@ test('run_command isolates stdout and stderr, preserves exit code, and never rep
   assert.equal(fs.readFileSync(path.join(cwd, 'marker'), 'utf8'), 'x');
   assert.equal((await rpc('control', 'run_command', { ...args, command: 'exit 0' })).result.error, 'operation_id_conflict');
   assert.equal((await rpc('control', 'run_command', args, 'ra:read')).result.error, 'scope_required');
-  assert.equal((await rpc('control', 'run_command', { cwd: '..', command: 'exit 0' })).result.error, 'invalid_terminal_directory');
+  assert.equal((await rpc('control', 'run_command', { cwd: '..', command: 'exit 0' })).result.error, 'workspace_escape');
 });
 
 test('a globbed source hit past the line preview cap retains the match in a single search call', async () => {
@@ -358,6 +358,34 @@ test('list_files honors limit and create_file distinguishes a missing parent', a
   assert.match(missing.result.hint, /parent directory is missing/i);
   const outside = await rpc('control', 'create_file', { path: '../outside/forbidden.txt', content: 'proof' });
   assert.equal(outside.result.error, 'relative_path_required');
+});
+
+test('run_command and file paths share the paired starting root and create_parents preserves exclusivity', async () => {
+  const file = dir + '/first-missing/also-missing/proof.txt';
+  const input = { path: file, content: 'fixture proof', client_request_id: 'with-missing-parent' };
+  const missing = (await rpc('control', 'create_file', input)).result;
+  assert.equal(missing.error, 'parent_not_found');
+  assert(missing.next_call.arguments.params.create_parents);
+  assert.equal(missing.next_call.arguments.params.content, input.content);
+  const created = await good('control', 'create_file', missing.next_call.arguments.params);
+  assert.equal(created.state, 'SUCCEEDED');
+  assert.equal((await good('control', 'create_file', missing.next_call.arguments.params)).operation_id, created.operation_id);
+  assert.equal((await rpc('control', 'create_file', { ...input, create_parents: true,
+    client_request_id: 'already-created-parents' })).result.error, 'file_already_exists');
+  const grep = (await rpc('read', 'grep_files', { path: file, pattern: 'fixture' })).result;
+  assert.equal(grep.error, 'path_not_directory');
+  assert.match(grep.hint, /directory/);
+  const rejected = (await rpc('control', 'run_command', { cwd: path.dirname(os.homedir()), command: 'pwd',
+    client_request_id: 'reject-cwd-outside' })).result;
+  assert.equal(rejected.error, 'workspace_escape');
+  assert.match(rejected.hint, /authorize/);
+  assert.equal((await good('read', 'operation_status', { operation_id: rejected.operation_id })).state, 'FAILED');
+  const link = dir + '/cwd-link';
+  fs.symlinkSync(path.dirname(os.homedir()), path.join(os.homedir(), link), 'dir');
+  assert.equal((await rpc('control', 'run_command', { cwd: link, command: 'pwd' })).result.error, 'workspace_escape');
+  assert.equal((await rpc('control', 'create_file', { path: link + '/forbidden-parent/never.txt',
+    content: 'must not escape', create_parents: true })).result.error, 'symlink_or_invalid_path');
+  assert.equal((await good('control', 'run_command', { cwd: '.', command: 'pwd' })).state, 'SUCCEEDED');
 });
 
 test('conditional file reads keep range semantics and still authorize and read the file', async () => {

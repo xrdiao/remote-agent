@@ -4,6 +4,7 @@ import { timing } from '../../task-timing.mjs';
 import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { insidePath } from '../../../lib/platform.mjs';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { diagnosticEvent } from '../../agent/task-diagnostics.mjs';
 import { TaskAdapterError } from '../../agent/task-adapter.mjs';
@@ -86,6 +87,31 @@ export async function claudeDirectory(value) {
     if (root && (await fs.stat(root).catch(() => null))?.isDirectory()) return root;
   }
   throw new TaskAdapterError('binding_mismatch', 'native_project_context_mismatch');
+}
+
+export async function ordinaryProjectEdit(root, name, input, options) {
+  const file = input?.file_path;
+  if (!['Write', 'Edit'].includes(name) || typeof file !== 'string' || !path.isAbsolute(file)
+      || file.includes('\0') || options?.defaultToNo || options?.blockedPath || options?.agentID
+      || (process.platform === 'win32' && file.slice(2).includes(':'))) return false;
+  const relative = path.relative(root, file);
+  if (!relative || !insidePath(root, file) || path.normalize(file) !== file) return false;
+  const parts = relative.split(path.sep);
+  if (parts.some(part => part.startsWith('.'))) return false;
+  try {
+    if (await fs.realpath(root) !== root) return false;
+    let directory = root;
+    for (const [index, part] of parts.entries()) {
+      directory = path.join(directory, part);
+      const leaf = index === parts.length - 1;
+      const info = await fs.lstat(directory).catch(error => {
+        if (leaf && name === 'Write' && error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (info && (info.isSymbolicLink() || (leaf ? !info.isFile() || info.nlink !== 1 : !info.isDirectory()))) return false;
+    }
+    return true;
+  } catch { return false; }
 }
 
 class ClaudeTurn {
@@ -760,7 +786,7 @@ export class ClaudeState {
     return turn && sameBinding(binding, turn.binding) && turn.taskId === taskId ? turn : null;
   }
 
-  async start(binding, { requestId, messageId, taskId, prompt, content, model, mode, effort, fast, sessionDefaultModel, created, beforeSubmit, worker, controller }) {
+  async start(binding, { requestId, messageId, taskId, prompt, content, model, mode, effort, fast, sessionDefaultModel, created, authorizeProjectEdit, beforeSubmit, worker, controller }) {
     const report = await this.runtime();
     // Let this project's metadata process close before checking its native writer.
     await this.#metadataIdle(binding.projectPath);
@@ -801,11 +827,22 @@ export class ClaudeState {
         ...(controller && { strictMcpConfig: true, mcpServers: controller.servers,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: controller.instructions } }),
         ...(worker && { strictMcpConfig: true, ...(worker.readOnly && { tools: ['Read', 'Grep', 'Glob'] }) }),
-        canUseTool: (name, input, options) => {
+        canUseTool: async (name, input, options) => {
           if (worker?.readOnly && !['Read', 'Grep', 'Glob'].includes(name)) return denial('Fusion worker is read-only');
           const current = this.#active.get(binding.threadId);
           if (current && (current === turn || current.query === turn.query)) {
             this.#compatibility.request(name);
+            // The SDK's default mode keeps native denies and hooks in force. Only this
+            // exact opted-in RA turn can grant one ordinary in-project Write or Edit.
+            if (authorizeProjectEdit && current === turn && turn.yielded && !turn.finished && !turn.cancelRequested &&
+                !options?.signal?.aborted && await ordinaryProjectEdit(binding.projectPath, name, input, options)) {
+              try {
+                if (this.#active.get(binding.threadId) === turn && !turn.finished && !turn.cancelRequested &&
+                    !options?.signal?.aborted && authorizeProjectEdit())
+                  return { behavior: 'allow', updatedInput: input };
+                return denial('Claude project edit is no longer authorized');
+              } catch { return denial('Claude project edit is no longer authorized'); }
+            }
             return current.request(name, input, options);
           }
           return denial('Claude request is stale');

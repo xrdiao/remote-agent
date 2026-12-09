@@ -6,7 +6,7 @@ import { insidePath as inside } from '../../../lib/platform.mjs';
 import { fail } from './errors.mjs';
 
 export const MAX_TEXT = 256 * 1024;
-function resolve(root, input, create = false, list = false) {
+function resolve(root, input, create = false, list = false, createParents = false) {
   if (fs.realpathSync(root) !== root || !fs.statSync(root).isDirectory()) throw fail('workspace_root_changed',409);
   if (input === '.' && list) return root;
   if (!input || path.isAbsolute(input) || input.includes('\\') || input.includes('\0') ||
@@ -16,11 +16,24 @@ function resolve(root, input, create = false, list = false) {
   for (let i=0;i<parts.length;i++) {
     result = path.join(result,parts[i]);
     if (create && i===parts.length-1) break;
+    if (createParents && i < parts.length - 1) ensureDirectory(root, path.dirname(result), parts[i]);
     const st = fs.lstatSync(result);
     if (st.isSymbolicLink() || (i<parts.length-1 && !st.isDirectory())) throw fail('symlink_or_invalid_path',403);
   }
   if (!inside(root,result) || fs.realpathSync(path.dirname(result)) !== path.dirname(result)) throw fail('workspace_escape',403);
   return result;
+}
+function ensureDirectory(root, parent, name) {
+  if (fs.existsSync(path.join(parent, name))) return;
+  if (fs.realpathSync(parent) !== parent || !inside(root, parent)) throw fail('workspace_escape', 403);
+  // Resolve each missing component relative to its already opened parent on Linux.
+  const fd = fs.openSync(parent, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  try {
+    const anchor = process.platform === 'linux' ? '/proc/self/fd/' + fd : parent;
+    if (fs.realpathSync(anchor) !== parent) throw fail('workspace_escape', 403);
+    try { fs.mkdirSync(path.join(anchor, name), { mode: 0o700 }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  } finally { fs.closeSync(fd); }
 }
 export function listFiles(root,input,limit=128) {
   const dir=fs.opendirSync(resolve(root,input,false,true));
@@ -33,8 +46,13 @@ export function readFile(root,input,max=MAX_TEXT) {
   const r=readTextBytes(resolve(root,input),max);
   return {path:input,text:r.text,size:r.bytes.length,sha256:r.sha256};
 }
-export function writeFile(root, input, text, expected, publishFile, max = MAX_TEXT) {
+export function writeFile(root, input, text, expected, publishFile, max = MAX_TEXT, createParents = false) {
   const creating = expected === undefined;
-  return { path: input, ...writeVersionedText(() => resolve(root, input, creating), text,
+  let ensureParents = creating && createParents;
+  return { path: input, ...writeVersionedText(() => {
+    const file = resolve(root, input, creating, false, ensureParents);
+    ensureParents = false;
+    return file;
+  }, text,
     { expected, max, creating, publishFile }) };
 }

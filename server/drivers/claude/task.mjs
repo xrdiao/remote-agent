@@ -8,6 +8,7 @@ import { beginNativeAppend, readMcpNativeAppend,
   updateNativeAppend } from './queue.mjs';
 import { CLAUDE_AUTH_FAILURE, contentText, matchesUser, UUID } from './protocol.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../agent/task-adapter.mjs';
+import { CLAUDE_PROJECT_EDITS, appApprovalModes } from '../../agent/new-task-approval.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 
 const transport = 'claude:agent-sdk';
@@ -183,7 +184,9 @@ export function createClaudeTaskAdapter(definition, {
   }
 
   function validate({ model, when, effort, fast, approval_mode: approvalMode }) {
-    if (when && !definition.task.submissionModes.includes(when) || approvalMode && approvalMode !== 'ask')
+    if (approvalMode && !appApprovalModes(definition.id).includes(approvalMode))
+      throw new TaskAdapterError('unsupported', 'native_approval_mode_unsupported');
+    if (when && !definition.task.submissionModes.includes(when))
       throw new TaskAdapterError('unsupported', 'native_operation_unsupported');
     if (model && !/^[A-Za-z\d._:-]{1,180}$/.test(model))
       throw new TaskAdapterError('definitely_not_applied', 'invalid_task_model');
@@ -378,6 +381,14 @@ export function createClaudeTaskAdapter(definition, {
       if (created && (created.thread_id !== exact.threadId || (created.window_id || undefined) !== exact.windowId ||
           created.project !== exact.projectPath || created.app !== exact.app || created.transport !== transport ||
           created.task_id !== context.taskId)) throw new TaskAdapterError('binding_mismatch', 'native_creation_identity_mismatch');
+      const projectEdits = args.new_task_approval_mode === CLAUDE_PROJECT_EDITS;
+      if (projectEdits && (!created || !context.auth?.authorizeDispatch))
+        throw new TaskAdapterError('definitely_not_applied', 'native_approval_mode_unsupported');
+      const authorizeProjectEdit = projectEdits ? () => {
+        scope(context, true);
+        context.auth.authorizeDispatch();
+        return permitted(context, exact.projectPath, exact.threadId);
+      } : undefined;
       const content = await driver.files.prepareContent(exact, args.message, args);
       const stored = claudeSettings.get(exact.threadId);
       const model = args.model || stored.model;
@@ -388,7 +399,7 @@ export function createClaudeTaskAdapter(definition, {
         mode: 'start',
         native: {
           requestId, messageId, taskId: context.taskId, prompt: args.message, content, model, effort, fast,
-          sessionDefaultModel: stored.model, created: Boolean(created), beforeSubmit: () => {
+          sessionDefaultModel: stored.model, created: Boolean(created), authorizeProjectEdit, beforeSubmit: () => {
             scope(context, true);
             context.auth?.authorizeDispatch?.();
             context.auth?.beforeAction?.();

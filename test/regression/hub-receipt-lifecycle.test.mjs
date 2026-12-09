@@ -160,7 +160,13 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       omitNext = undefined;
       return;
     }
-    if (hidePreflightProof && frame.preflight_rejected) {
+    if (hidePreflightProof && frame.type === 'result' && toolPayload(frame.result)?.error === 'invalid_content') {
+      // Simulate the older Relay whose validation reply carries no receipt.
+      if (frame.result.isError) frame.result.content[0].text = JSON.stringify({ error: 'invalid_content' });
+      else {
+        delete frame.result;
+        frame.error = 'operation_not_found';
+      }
       delete frame.preflight_rejected;
       return send.call(this, JSON.stringify(frame), ...args);
     }
@@ -253,19 +259,26 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     }
   });
 
-  await t.test('known preflight rejection can be corrected on the same ID', async () => {
+  await t.test('known preflight rejection is recoverable and corrected input uses a new ID', async () => {
     for (const [label, invoke] of [['https', call], ['peer', viaPeer]]) {
       const params = { content: 'isolated preflight', client_request_id: label + '-missing-path' };
       const invalid = toolPayload(await invoke('ra_control', 'create_file', params));
       assert.deepEqual([invalid.error, invalid.fields], ['missing_required_argument', ['path']]);
-      const corrected = { ...params, path: label + '-corrected.txt' };
+      assert.equal(invalid.state, 'FAILED');
+      assert.equal((await status(invoke, { action: 'create_file', client_request_id: params.client_request_id })).operation_id, invalid.operation_id);
+      const path = label + '-corrected.txt';
+      assert.equal(toolPayload(await invoke('ra_control', 'create_file', { ...params, path })).error, 'operation_id_conflict');
+      const corrected = { ...params, path, client_request_id: label + '-corrected-path' };
       const result = toolPayload(await invoke('ra_control', 'create_file', corrected));
       assert.equal(result.state, 'SUCCEEDED');
       assert.equal(toolPayload(await invoke('ra_control', 'create_file', corrected)).operation_id, result.operation_id);
       const invalidType = { ...corrected, path: label + '-corrected-native.txt',
         client_request_id: label + '-bad-type', content: 42 };
-      assert.equal(toolPayload(await invoke('ra_control', 'create_file', invalidType)).error, 'invalid_content');
-      const repaired = await invoke('ra_control', 'create_file', { ...invalidType, content: 'corrected at target' });
+      const badType = toolPayload(await invoke('ra_control', 'create_file', invalidType));
+      assert.equal(badType.error, 'invalid_content');
+      assert.equal((await status(invoke, { action: 'create_file', client_request_id: invalidType.client_request_id })).state, 'FAILED');
+      const repaired = await invoke('ra_control', 'create_file',
+        { ...invalidType, client_request_id: label + '-corrected-type', content: 'corrected at target' });
       assert.equal(toolPayload(repaired).state, 'SUCCEEDED');
     }
   });
@@ -276,10 +289,10 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     try {
       const response = await call('ra_control', 'create_file', input);
       assert.equal(toolPayload(response).error, 'invalid_content');
+      const corrected = await call('ra_control', 'create_file', { ...input, content: 'corrected' });
+      assert.equal(toolPayload(corrected).error, 'operation_id_conflict');
+      assert.equal((await status(call, { action: 'create_file', client_request_id: input.client_request_id })).state, 'UNKNOWN');
     } finally { hidePreflightProof = false; }
-    const corrected = await call('ra_control', 'create_file', { ...input, content: 'corrected' });
-    assert.equal(toolPayload(corrected).error, 'operation_id_conflict');
-    assert.equal((await status(call, { action: 'create_file', client_request_id: input.client_request_id })).state, 'UNKNOWN');
   });
 
   await t.test('target owns canonical scope and source still rejects conflicting reuse', async () => {

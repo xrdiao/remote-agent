@@ -9,6 +9,7 @@ import { windowsFileOperation, windowsFileRoot } from '../integrations/ra-mcp/pl
 import { workspaceIsRestricted, workspaceRoot } from '../integrations/ra-mcp/workspace.mjs';
 import { acceptsClientRequestId, checkArgs, definitionForAction, hostActions } from '../integrations/ra-mcp/schemas.mjs';
 import { patchWorkspaceFile } from '../integrations/ra-mcp/file-patch.mjs';
+import { checkCommandDirectory } from '../integrations/ra-mcp/workspace.mjs';
 import { grepWorkspaceFiles, readWorkspaceFile } from '../integrations/ra-mcp/file-reads.mjs';
 import { publicErrorCode } from '../integrations/ra-mcp/errors.mjs';
 import { controlLogEntry, controlLogOutcome } from '../control-log.mjs';
@@ -21,8 +22,11 @@ const hasHostReceipt = action => hostActions.has(action) && acceptsClientRequest
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
 
-export function terminalDirectory(cwd) {
-  const root = workspaceRoot(), directory = fs.realpathSync(path.resolve(root, cwd));
+export function terminalDirectory(cwd, workspaceOnly = false) {
+  const root = workspaceRoot();
+  const startingPath = path.resolve(root, cwd);
+  if (workspaceOnly) return checkCommandDirectory(root, startingPath);
+  const directory = fs.realpathSync(startingPath);
   if (!fs.statSync(directory).isDirectory() || workspaceIsRestricted() && !inside(root, directory))
     throw Error('invalid_terminal_directory');
   return directory;
@@ -192,8 +196,9 @@ async function exec(device, name, args, options, runCommand) {
     const expected = creating ? undefined : args.expected_sha256;
     try {
       return await (process.platform === 'win32'
-        ? windowsFileOperation(creating ? 'create' : 'save', windowsFileRoot(), filePath(args.path), args.content, expected)
-        : local.writeFile(workspaceRoot(), filePath(args.path), args.content, expected, publishFile));
+        ? windowsFileOperation(creating ? 'create' : 'save', windowsFileRoot(), filePath(args.path), args.content, expected,
+          creating && args.create_parents ? { create_parents: true } : undefined)
+        : local.writeFile(workspaceRoot(), filePath(args.path), args.content, expected, publishFile, undefined, args.create_parents));
     } catch (error) {
       if (creating && !error.outcomeUnknown && (error.code === 'ENOENT' || error.message === 'path_not_found'))
         throw Error('parent_not_found');
@@ -204,7 +209,7 @@ async function exec(device, name, args, options, runCommand) {
     options?.signal?.throwIfAborted();
     if (options?.authorized && !options.authorized()) throw Error('device_pairing_revoked');
     getValidDevice(device.id);
-    return runCommand({ cwd: terminalDirectory(args.cwd), command: args.command,
+    return runCommand({ cwd: terminalDirectory(args.cwd, options?.publicCall), command: args.command,
       timeoutMs: args.timeout_ms, signal: options?.signal });
   });
   throw Error('tool_not_found');

@@ -10,7 +10,7 @@ assert.equal(homedir(), process.env.RA_MCP_TEST_ROOT);
 const candidate = process.env.RA_QA_CANDIDATE;
 const load = relative => import(pathToFileURL(path.join(candidate, relative)));
 const { createSdkLoader, cliOption, readClaudeAgents } = await load('server/drivers/claude/sdk.mjs');
-const { ClaudeState } = await load('server/drivers/claude/state.mjs');
+const { ClaudeState, ordinaryProjectEdit } = await load('server/drivers/claude/state.mjs');
 const { createClaudeReceiptStore } = await load('server/drivers/claude/receipts.mjs');
 const { createClaudeTaskAdapter } = await load('server/drivers/claude/task.mjs');
 const { agentDefinitions } = await load('server/agents/definitions.mjs');
@@ -383,4 +383,22 @@ test('Claude list and read honor the requester ACL and do not read a denied tran
   await assert.rejects(adapter.readSession({ ...ref(id), deviceId: device.id }, {}, blocked),
     { code: 'native_project_context_mismatch' });
   assert(calls.every(([kind]) => kind !== 'read'));
+});
+
+test('the Claude edit opt-in covers ordinary project files only', async () => {
+  const filename = path.join(project, 'ra-new-edit.txt');
+  assert.equal(await ordinaryProjectEdit(project, 'Write', { file_path: filename }), true);
+  assert.equal(await ordinaryProjectEdit(project, 'Edit', { file_path: filename }), false);
+  await fs.writeFile(filename, 'fixture');
+  assert.equal(await ordinaryProjectEdit(project, 'Edit', { file_path: filename }), true);
+  assert.equal(await ordinaryProjectEdit(project, 'Bash', { file_path: filename }), false);
+  assert.equal(await ordinaryProjectEdit(project, 'Write', { file_path: filename }, { defaultToNo: true }), false);
+  assert.equal(await ordinaryProjectEdit(project, 'Write', { file_path: path.join(project, '.claude', 'settings.json') }), false);
+  assert.equal(await ordinaryProjectEdit(project, 'Write', { file_path: path.join(foreign, 'write.txt') }), false);
+  const symlink = path.join(project, 'ra-outside-link');
+  await fs.symlink(foreign, symlink, 'dir');
+  assert.equal(await ordinaryProjectEdit(project, 'Write', { file_path: path.join(symlink, 'write.txt') }), false);
+  const hardlink = path.join(foreign, 'ra-hardlink-target');
+  await fs.link(filename, hardlink);
+  assert.equal(await ordinaryProjectEdit(project, 'Edit', { file_path: filename }), false);
 });

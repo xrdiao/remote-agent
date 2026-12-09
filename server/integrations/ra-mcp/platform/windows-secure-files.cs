@@ -48,6 +48,7 @@ internal static class WindowsSecureFiles {
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int type, ref byte data, uint length);
 
     static ToolError WinError(uint error) {
+        if (error == 267) return new ToolError("path_not_directory");
         if (error == 2 || error == 3) return new ToolError("path_not_found");
         if (error == 80 || error == 183) return new ToolError("file_already_exists");
         if (error == 5) return new ToolError("permission_denied");
@@ -78,7 +79,7 @@ internal static class WindowsSecureFiles {
         if (Info(h).Volume != RootInfo.Volume || !(p.Equals(RootPath, StringComparison.OrdinalIgnoreCase)
             || p.StartsWith(RootPath + "\\", StringComparison.OrdinalIgnoreCase))) throw new ToolError("workspace_escape");
     }
-    static SafeFileHandle Relative(SafeFileHandle parent, string name, bool directory, bool create = false, uint extraAccess = 0) {
+    static SafeFileHandle Relative(SafeFileHandle parent, string name, bool directory, bool create = false, uint extraAccess = 0, bool ensureDirectory = false) {
         IntPtr text = Marshal.StringToHGlobalUni(name), pointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
         try {
             var u = new UnicodeString { Length = (ushort)(name.Length * 2), MaximumLength = (ushort)(name.Length * 2 + 2), Buffer = text };
@@ -88,7 +89,7 @@ internal static class WindowsSecureFiles {
             // No FILE_SHARE_DELETE: ancestors cannot move. Directory WRITE sharing is required by NT rename.
             // Reparse changes on a pinned directory make relative opens fail, rather than follow its new target.
             int status = NtCreateFile(out h, (directory ? DirectoryAccess : create ? TempAccess : FileReadAccess) | extraAccess,
-                ref oa, out io, IntPtr.Zero, 0, directory ? 3u : create ? 0u : 1u, create ? 2u : 1u,
+                ref oa, out io, IntPtr.Zero, 0, directory ? 3u : create ? 0u : 1u, ensureDirectory ? 3u : create ? 2u : 1u,
                 0x200020u | (directory ? 1u : 0x40u), IntPtr.Zero, 0);
             if (status < 0) { if (h != null) h.Dispose(); throw WinError(RtlNtStatusToDosError(status)); }
             try { Validate(h, directory); return h; } catch { h.Dispose(); throw; }
@@ -121,10 +122,11 @@ internal static class WindowsSecureFiles {
     sealed class Walk : IDisposable {
         readonly List<SafeFileHandle> handles = new List<SafeFileHandle>();
         public SafeFileHandle Parent;
-        public Walk(string[] parts, bool list) {
+        public Walk(string[] parts, bool list, bool createParents = false) {
             Parent = Root;
             try { for (int i = 0; i < parts.Length - (list ? 0 : 1); i++) {
-                Parent = Relative(Parent, parts[i], true); handles.Add(Parent); WithinRoot(Parent);
+                Parent = Relative(Parent, parts[i], true, ensureDirectory: createParents);
+                handles.Add(Parent); WithinRoot(Parent);
             } } catch { Dispose(); throw; }
         }
         public void Dispose() { for (int i = handles.Count - 1; i >= 0; i--) handles[i].Dispose(); handles.Clear(); }
@@ -263,7 +265,7 @@ internal static class WindowsSecureFiles {
         command.TryGetValue("options", out rawOptions);
         var options = rawOptions as Dictionary<string, object>;
         string input = (string)command["path"]; var parts = Parts(input, action == "list");
-        using (var walk = new Walk(parts, action == "list")) {
+        using (var walk = new Walk(parts, action == "list", action == "create" && Option(options, "create_parents", 0) == 1)) {
             if (action == "list") return List(walk.Parent, input, Math.Min(512, Math.Max(1, Option(options, "limit", 128))));
             if (action == "read_range") using (var h = Relative(walk.Parent, parts[parts.Length - 1], false)) {
                 return Slice(input, Read(h, 8 * 1024 * 1024), options);

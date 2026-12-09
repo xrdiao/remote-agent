@@ -92,6 +92,9 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
       const { capacity } = await request(access, 'capacity_snapshot', { app, host_view: true }, options);
       return capacity.map(publicDispatchSlots);
     },
+    rejectPublicWrite(access, args, options) {
+      return request(access, 'reject_public_write', args, options);
+    },
     receiptBinding(access, action, clientRequestId, options) {
       return request(access, 'receipt_binding', { action, client_request_id: clientRequestId }, options);
     },
@@ -166,6 +169,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         args.native_request_id = request_id;
         if (answers_json !== undefined) args.answers = JSON.parse(answers_json);
       }
+      options.beforeKernelWrite?.();
       const response = await request(access, action, { ...args, client_request_id: options.clientRequestId,
         ...(options.routedIntent && { routed_intent: options.routedIntent }) }, options);
       return receipt(access, { operation_id: response.operation.operation_id }, options, true);

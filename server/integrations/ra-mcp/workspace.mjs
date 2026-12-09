@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, insidePath } from '../../../lib/platform.mjs';
 import { workspaceRoot } from '../../agent/task-workspace.mjs';
@@ -39,11 +40,20 @@ export function normalizeMcpPaths(action, args) {
   if (terminalActions.has(action)) {
     const root = workspaceRoot();
     const resolved = path.resolve(root, args.cwd);
-    // Preserve the existing unrestricted terminal scope, when configured.
+    if (action === 'run_command' && !insidePath(root, resolved)) throw Error('workspace_escape');
+    // Preserve the existing interactive terminal scope.
     return { ...args, cwd: insidePath(root, resolved) ? path.relative(root, resolved) || '.' : resolved };
   }
   if (args.project_path !== undefined) return { ...args, project_path: directoryPath(args.project_path, workspaceRoot()) };
   if (action === 'list_sessions' && args.workspace !== undefined)
     return { ...args, workspace: directoryPath(args.workspace, workspaceRoot()) };
   return args;
+}
+
+export function checkCommandDirectory(root, directory) {
+  if (!insidePath(root, directory)) throw Error('workspace_escape');
+  const resolved = fs.realpathSync(directory);
+  if (!insidePath(fs.realpathSync(root), resolved)) throw Error('workspace_escape');
+  if (!fs.statSync(resolved).isDirectory()) throw Error('path_not_directory');
+  return resolved;
 }

@@ -9,7 +9,7 @@ import test from 'node:test';
 import { addDevice, computerId, DATA_DIR } from '../../lib/auth.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { catalogActionDescriptions, dispatchCompact, eventToolDefinitions, forwardedToolDefinitions,
-  hubToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
+  hostToolSurface, hubToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
 import { dispatchHubFrame } from '../../server/integrations/ra-mcp/hub-adapter.mjs';
 import { REQUEST_BINDING_DIR } from '../../server/core/operation-archive.mjs';
 import { matchingTaskOutputPreview, storedTaskOutput, storedTaskView } from '../../server/core/task-projection.mjs';
@@ -57,11 +57,14 @@ for (const [key, fields] of Object.entries({
 }
 
 test('the public catalog and detailed describe share the exact callable action boundary', async () => {
-  for (const tools of [eventToolDefinitions, hubToolDefinitions, forwardedToolDefinitions]) {
+  for (const tools of [eventToolDefinitions, hubToolDefinitions, forwardedToolDefinitions,
+      hostToolSurface(new Set(['read_file', 'run_command']))]) {
     assert.deepEqual(tools.map(tool => tool.name), ['ra_read', 'ra_control']);
     const records = catalogActionDescriptions(tools);
     for (const tool of tools) {
       const actions = tool.inputSchema.properties.action.enum;
+      for (const [signature, action] of tool.description.matchAll(/\b([a-z]+(?:_[a-z]+)+|describe)\(/g))
+        assert(actions.includes(action), signature);
       assert.deepEqual(actions.filter(action => removed[tool.name].includes(action)), []);
       for (const action of actions) {
         const schema = records.find(row => row.action === action)?.inputSchema;
@@ -130,9 +133,10 @@ test('public writes require caller request identity and removed parameter aliase
   const file = { path: 'identity.txt', content: 'one write' };
   const missing = await write('create_file', file);
   assert.equal(missing.error, 'client_request_id_required');
-  const explicit = await write('create_file', { ...file, operation_id: randomUUID(), client_request_id: 'public-identity' });
+  const explicit = await write('create_file', { ...file, operation_id: randomUUID(), client_request_id: 'public-identity-rejected' });
   assert.deepEqual([explicit.error, explicit.fields], ['invalid_args', ['operation_id']]);
   assert(!fs.existsSync(path.join(home, file.path)));
+  assert.equal((await read('operation_status', { action: 'create_file', client_request_id: 'public-identity-rejected' })).state, 'FAILED');
   const params = { ...file, client_request_id: 'public-identity' };
   const accepted = await write('create_file', params);
   assert.equal(accepted.state, 'SUCCEEDED');
@@ -170,7 +174,7 @@ test('phone and event control take caller request IDs while receipts keep server
   }}).then(toolPayload);
   assert.equal((await event(params)).error, 'client_request_id_required');
   const withIdentity = { ...params, client_request_id: 'subscribe-once' };
-  assert.deepEqual((await event({ ...withIdentity, operation_id: randomUUID() })).fields, ['operation_id']);
+  assert.deepEqual((await event({ ...withIdentity, client_request_id: 'subscribe-rejected', operation_id: randomUUID() })).fields, ['operation_id']);
   assert.equal(updates, 0);
   const original = await event(withIdentity);
   assert.equal(original.state, 'SUCCEEDED', JSON.stringify(original));
@@ -239,6 +243,24 @@ async function historicalPort() {
 const readRust = async (action, params) => toolPayload(await local('ra_read', action, params,
   { taskPort: await historicalPort() }));
 
+test('Rust validation failures reserve the original request key without creating a task', async () => {
+  const taskPort = await historicalPort();
+  const action = 'submit_task';
+  const params = { app: 'claude', project_path: home, prompt: 'must not be sent',
+    approval_mode: 'approve_for_me', client_request_id: 'fixture-rejected-rust-write' };
+  const invoke = async input => toolPayload(await local('ra_control', action, input, { taskPort }));
+  const rejected = await invoke(params);
+  assert.equal(rejected.error, 'native_approval_mode_unsupported');
+  assert.equal(rejected.state, 'FAILED');
+  assert.equal((await invoke(params)).operation_id, rejected.operation_id);
+  const stored = await readRust('operation_status', { action, client_request_id: params.client_request_id });
+  assert.equal(stored.operation_id, rejected.operation_id);
+  assert.equal(stored.error, rejected.error);
+  assert.equal(stored.task_id, undefined);
+  assert.equal((await invoke({ ...params, approval_mode: 'ask' })).error, 'operation_id_conflict');
+  assert.equal((await readRust('operation_status', { operation_id: rejected.operation_id })).state, 'FAILED');
+});
+
 test('Rust reads a historical create-only action through both original receipt selectors', async () => {
   const taskPort = await historicalPort();
   const releaseHost = installRustHostJournal({ request: historicalCore.call });
@@ -291,6 +313,21 @@ test('retry watches original terminal proof and creates just one attempt on its 
 test('waiting and unknown retain their original identities and public suggestions, and terminal output is conditional', async () => {
   const { tasks } = await readRust('list_tasks', { app: 'agy' });
   const pending = tasks.find(row => row.task_id === ids.wait);
+  const single = await readRust('get_task', { task_id: ids.wait });
+  assert.equal(single.next_call.name, 'ra_control');
+  assert.deepEqual(single.next_call.arguments, { action: 'approve_task', params: {
+    task_id: ids.wait, request_id: 'fixture-approval', kind: 'permission', decision: 'once',
+    client_request_id: single.next_call.arguments.params.client_request_id,
+  } });
+  assert.match(single.next_call.arguments.params.client_request_id, /^approve-once-[a-f0-9]{64}$/);
+  let decision;
+  const approval = { handles: () => true, run(_access, action, args) {
+    assert.equal(action, 'approve_task');
+    decision = args.decision;
+    return { id: randomUUID(), name: action, state: 'SUCCEEDED' };
+  } };
+  await local('ra_control', 'approve_task', { ...single.next_call.arguments.params, decision: 'allow' }, { taskPort: approval });
+  assert.equal(decision, 'once');
   assert.deepEqual([pending.state, pending.pending.kind, pending.pending.id], ['WAITING', 'permission', 'fixture-approval']);
   const unknown = await readRust('get_task', { task_id: ids.unknown, detail: true });
   assert.equal(unknown.state, 'UNKNOWN');
@@ -372,4 +409,28 @@ test('peer forwarding rejects Relay-wide reads before sending and keeps read err
   assert.match(failed.hint, /retry the read/i);
   assert.doesNotMatch(failed.hint, /write|request.?id/i);
   assert.equal(invoked, 1);
+});
+
+test('Fusion update uses its advertised operations and canonicalizes the legacy action alias', async () => {
+  const run_id = randomUUID();
+  const action = 'fusion_update';
+  const seen = [];
+  const loadTools = async () => ({
+    runTool(_device, _scope, name, args) {
+      assert.equal(name, action);
+      seen.push(args);
+      return { id: args.operation_id, state: 'SUCCEEDED', result: { run_id } };
+    },
+  });
+  const update = async fields => toolPayload(await dispatchCompact(access, 'ra_control', { action, params: {
+    run_id, client_request_id: 'fusion-stop-via-compact', ...fields,
+  } }, { loadTools }));
+  const first = await update({ op: 'stop' });
+  assert.equal(first.state, 'SUCCEEDED');
+  const legacy = await update({ action: 'stop' });
+  assert.equal(legacy.state, 'SUCCEEDED');
+  assert.equal(legacy.operation_id, first.operation_id);
+  assert.deepEqual(seen, Array(2).fill({ run_id, op: 'stop', operation_id: first.operation_id }));
+  const conflict = await update({ op: 'stop', action: 'resume', client_request_id: 'fusion-conflicting-aliases' });
+  assert.equal(conflict.error, 'fusion_invalid_update');
 });

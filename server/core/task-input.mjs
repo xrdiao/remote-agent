@@ -1,5 +1,6 @@
 import { agentDefinitions, isTaskCreationAddress, taskTransport, taskTransports,
   validTaskAddress, waitsForIdleQueue } from '../agents/definitions.mjs';
+import { appApprovalModes, CLAUDE_PROJECT_EDITS } from '../agent/new-task-approval.mjs';
 import { assertTaskQueue, validateTaskInput } from './task-projection.mjs';
 
 export function prepareTaskInput(args, options) {
@@ -27,6 +28,11 @@ export function prepareTaskInput(args, options) {
   if (forced && explicit) throw Error('invalid_session_policy');
   if (forced && options?.continuation) throw Error('task_continuation_mismatch');
   if (forced && waitsForIdleQueue(args)) throw Error('invalid_when');
+  if (options?.publicCall && args.approval_mode !== undefined) {
+    if (!appApprovalModes(args.app).includes(args.approval_mode) || explicit || options.continuation)
+      throw Error('native_approval_mode_unsupported');
+    if (args.approval_mode === CLAUDE_PROJECT_EDITS && !forced) throw Error('invalid_session_policy');
+  }
   if (args.exclusive_approval && (!definition?.exclusiveNewApproval || !forced || args.approval_mode !== 'ask'
       || args.when && args.when !== 'idle' || !options?.compact || options.source !== 'mcp' || !options.controllerClient))
     throw Error('invalid_exclusive_approval');

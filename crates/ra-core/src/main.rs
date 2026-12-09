@@ -162,6 +162,7 @@ impl Core {
             }
             "operation_status" => ledger.operation_status(access, params),
             "receipt_binding" => ledger.receipt_binding(access,params),
+            "reject_public_write" => ledger.reject_public_write(access, params),
             "event_read" => ledger.events(&self.generation, access, params),
             _ => Err(Error::invalid("method_not_found")),
         }

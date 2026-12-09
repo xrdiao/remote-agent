@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { writeTicketReference } from './receipt-tickets.mjs';
-import { getValidDevice, operationReceipt, readOwnedOperation } from '../../core/receipts.mjs';
+import { getValidDevice, operationFence, operationReceipt, readOwnedOperation, writeCurrentOperation } from '../../core/receipts.mjs';
 import { getCurrentRequestKey, archiveRequestKey, requestConflict, requestFingerprint, requestKeyDigest, reserveRequestId } from '../../core/receipts.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { actionPolicy, definitions, definitionForAction, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema,
@@ -13,7 +13,7 @@ import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
-import { actionCatalogMetadata } from './protocol.mjs';
+import { actionCatalogMetadata, canonicalObject } from './protocol.mjs';
 import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
 import { conditionalResult, presentReceipt, presentResult } from './result-view.mjs';
 import { normalizeMcpPaths, withPeerWorkspace, workspaceAllowsSession, workspaceRoot } from './workspace.mjs';
@@ -31,6 +31,11 @@ if (read.length + control.length !== publicDefinitions.length || new Set([...rea
 const policy = { type: 'string', enum: ['reuse', 'new'], default: 'reuse' };
 const wait = { type: 'integer', minimum: 0, maximum: timing('task_long_poll'), default: 0 };
 
+const eventUpdate = 'update_event_subscription';
+const eventOps = ['subscribe', 'unsubscribe', 'ack'];
+const approvalAliases = new Map([['allow', 'once'], ['approve', 'once'], ['yes', 'once'], ['deny', 'reject'], ['no', 'reject']]);
+const newRequestId = '<new stable request ID>';
+
 function schemaFor(def) {
   const input = def.inputSchema, rules = actionPolicy(def.name);
   const properties = { ...input.properties };
@@ -39,6 +44,16 @@ function schemaFor(def) {
     required = [...required.filter(key => key !== 'operation_id'), 'client_request_id'];
     delete properties.operation_id;
     properties.client_request_id = clientRequestIdSchema;
+  }
+  if (def.name === 'approve_task')
+    properties.decision = { ...properties.decision, enum: [...properties.decision.enum, ...approvalAliases.keys()] };
+  if (def.name === eventUpdate) {
+    properties.op = properties.action;
+    properties.action = { ...properties.action, deprecated: true, description: 'Legacy alias for op.' };
+    return { ...input, properties, required: required.filter(key => key !== 'action'),
+      oneOf: input.oneOf.map((rule, index) => ({ ...rule,
+        properties: { op: { const: eventOps[index] }, action: { const: eventOps[index] } },
+        allOf: [{ anyOf: [{ required: ['op'] }, { required: ['action'] }] }] })) };
   }
   if (rules.projection === 'session') delete properties.summary;
   if (rules.newTask) {
@@ -78,6 +93,24 @@ const addressing = {
 const relayWideReads = new Set(['list_cluster_overview']);
 const forwardableAction = action => isDesktopAction(action) && !eventActions.has(action) && !relayWideReads.has(action);
 
+const signatures = {
+  read_file: 'read_file(path) returns sha256.', grep_files: 'grep_files(path,pattern) searches a directory.',
+  get_task: 'get_task(task_id) returns status and output preview.',
+  operation_status: 'operation_status(operation_id or action+client_request_id) recovers the original receipt.',
+  list_tasks: 'list_tasks(limit,cursor) pages tasks.', list_sessions: 'list_sessions(limit,cursor) pages sessions.',
+  list_files: 'list_files(path,limit) lists a directory.', list_app_capabilities: 'list_app_capabilities(app) checks readiness and slots.',
+  pull_events: 'pull_events(id) reads a subscription.',
+  update_event_subscription: 'update_event_subscription(op:subscribe|unsubscribe|ack, project_path|task_id for subscribe).',
+  create_file: 'create_file(path,content,create_parents?) creates exclusively.',
+  patch_file: 'patch_file(path,old_text,new_text,expected_sha256) edits a matching version.',
+  save_file: 'save_file(path,content,expected_sha256) saves a matching version.',
+  run_command: 'run_command(cwd,command) starts in the paired root or a directory inside it.',
+  open_terminal: 'open_terminal(cwd) opens a terminal.', send_terminal: 'send_terminal(terminal_id,command) writes to a terminal.',
+  submit_task: 'submit_task(prompt,app,project_path) or submit_task(prompt,continue_task_id) submits work.',
+  approve_task: 'approve_task(task_id,request_id,kind,decision:once|reject or answers_json).',
+  transfer_file: 'transfer_file(source_computer_id,source_path,destination_path) copies to this target.',
+};
+
 function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay', hostActions) {
   return [true, false].map(readOnlyHint => {
     const actions = (readOnlyHint ? read : control).filter(action => (!hostActions || hostActions.has(action))
@@ -85,15 +118,12 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       && (includeEvents || !eventActions.has(action)) && (includePhones || !phoneNames.has(action))
       && (topology === 'hub' || process.platform === 'linux' || !actionPolicy(action).transfer));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
-    const summary = readOnlyHint
-      ? 'read_file(path) returns sha256; grep_files(path,pattern); get_task(task_id) returns status and output preview. operation_status(operation_id or action+client_request_id) recovers a receipt. list_tasks and list_sessions use limit and cursor. list_files(path,limit) lists a directory. Query list_app_capabilities(app) for readiness and slots. describe(action) for details.'
-      : 'Writes require client_request_id. patch_file(path,old_text,new_text,expected_sha256) and save_file use the hash from read_file. create_file(path,content) is exclusive. run_command(cwd,command) gets output. open_terminal(cwd) and send_terminal(terminal_id,command) use an interactive shell. submit_task(prompt,app,project_path) submits, or use continue_task_id in place of app and project_path. approve_task(task_id,request_id,kind,decision or answers_json). transfer_file(source_computer_id,source_path,destination_path) copies to this target. Recover uncertain writes by original ID.';
+    const summary = [!readOnlyHint && 'Writes require a stable client_request_id.',
+      ...actions.map(action => signatures[action]).filter(Boolean), readOnlyHint && 'describe(action) shows exact fields.']
+      .filter(Boolean).join(' ');
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
-      description: addressing[topology].guidance + ' ' + (hostActions
-        ? readOnlyHint ? 'Read files and host resources. Recover original receipts with operation_status. Describe supported actions.'
-          : 'Create, patch and save files, run a short command, or transfer bytes to this computer. Writes require a stable client_request_id.'
-        : summary),
+      description: addressing[topology].guidance + ' ' + summary,
       securitySchemes,
       _meta: { securitySchemes },
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: true },
@@ -166,7 +196,7 @@ const quickCalls = [
   ['Recover an existing event subscription', 'list_event_subscriptions'],
   ['Pull without acknowledging. Omit cursor to replay unhandled events', 'pull_events', { id: '<subscription id>' }],
   ['Subscribe by project or task. For ACK and unsubscribe see the action guide', 'update_event_subscription',
-    { action: 'subscribe', project_path: '<project path>' }],
+    { op: 'subscribe', task_id: '<task_id>', client_request_id: newRequestId }],
   ['Read task state and terminal output or pending native approval', 'get_task', { task_id: '<task_id>' }],
   ['Read bounded output. Repeat with if_version to skip unchanged text', 'read_task_output', { task_id: '<task_id>' }],
   ['Read a native session view. Settings takes kind. For older history, use next_before', 'read_session',
@@ -186,9 +216,9 @@ const quickExamples = {
       prompt: '<next goal>', client_request_id: '<new stable request ID>' } },
   ],
   update_event_subscription: [
-    { goal: 'Subscribe to project task events', params: { action: 'subscribe', project_path: '<project path>' } },
-    { goal: 'Confirm handling after verifying the result', params: { action: 'ack', id: '<subscription id>', event_id: '<event_id>',
-      verification: { ack_ref: '<from pull_events>', evidence: '<what you checked or recorded>' } } },
+    { goal: 'Subscribe to one task', params: { op: 'subscribe', task_id: '<task_id>', replay: 'retained', client_request_id: newRequestId } },
+    { goal: 'Confirm handling after verifying the result', params: { op: 'ack', id: '<subscription id>', event_id: '<event_id>',
+      verification: { ack_ref: '<from pull_events>', evidence: '<what you checked or recorded>' }, client_request_id: newRequestId } },
   ],
   fusion_status: [
     { goal: 'Wait for a delivery or pending decision', params: { work_id: '<work ID>', wait_ms: FUSION_STATUS_WAIT_MS } },
@@ -198,6 +228,9 @@ const quickExamples = {
     { goal: 'Iterate on the same work and main session', params: { run_id: '<run ID>', work_id: '<work ID>',
       prompt: '<revision>', client_request_id: '<new stable request ID>' } },
   ],
+
+  approve_task: [{ goal: 'Approve this permission request once after checking it',
+    params: { task_id: '<task_id>', request_id: '<pending.id>', kind: 'permission', decision: 'once', client_request_id: newRequestId } }],
   manage_session: [
     { goal: 'Rename a Codex backend session if advertised by read_session(view=actions)',
       params: { action: 'rename', app: 'codex', window_id: 'backend', thread_id: '<thread_id>',
@@ -259,7 +292,7 @@ export function describeActions(params, tools, allowed, extra = {}) {
   const { guidance, quick_start, ...describe } = describeContract(actions, tools);
   const { inputSchema } = describe;
   try {
-    parameterError(inputSchema, params);
+    parameterError('describe', inputSchema, params);
     validateDetail(params);
     if (!Object.hasOwn(params, 'action')) {
       if (params.detail) fail('missing_required_argument', ['action']);
@@ -360,7 +393,7 @@ async function settingRequestBinding(access, action, clientRequestId) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-function parameterError(input, params) {
+function parameterError(action, input, params) {
   if (!obj(params)) fail('invalid_args', ['params'], { field_scope: 'arguments' });
   const unknown = unexpectedFields(params, input.properties);
   if (unknown.length) fail('invalid_args', undefined, fieldFeedback(unknown, 'params'));
@@ -368,6 +401,17 @@ function parameterError(input, params) {
     if (!Object.hasOwn(params, 'client_request_id')) fail('client_request_id_required', ['client_request_id']);
     if (typeof params.client_request_id !== 'string' || !requestIdPattern.test(params.client_request_id))
       fail('invalid_client_request_id', ['client_request_id']);
+  }
+  if (action === eventUpdate) {
+    if (!Object.hasOwn(params, 'op') && !Object.hasOwn(params, 'action')) fail('missing_required_argument', ['op']);
+    if (params.op !== undefined && params.action !== undefined && params.op !== params.action) fail('invalid_op', ['op']);
+    const op = params.op ?? params.action;
+    if (!eventOps.includes(op)) fail('invalid_op', ['op']);
+    if (op === 'subscribe' && params.project_path === undefined && params.task_id === undefined)
+      fail('missing_required_argument', ['project_path', 'task_id']);
+    const required = op === 'ack' ? ['id', 'event_id', 'verification'] : op === 'unsubscribe' ? ['id'] : [];
+    const missing = required.filter(key => params[key] === undefined);
+    if (missing.length) fail('missing_required_argument', missing);
   }
   const missing = input.required.filter(key => !Object.hasOwn(params, key));
   if (missing.length) fail('missing_required_argument', missing);
@@ -417,7 +461,8 @@ function parameterFeedback(error, code, action, inputSchema, params) {
   const parameterProblem = code.startsWith('invalid_') || code === 'missing_required_argument' || code === 'client_request_id_required';
   const session = (parameterProblem || sessionAddressErrors.has(code) || code === 'native_setting_not_available')
     && inputSchema && sessionParameterFeedback(action, params, code, inputSchema);
-  const recipe = parameterProblem && inputSchema && !session?.example && quickCalls.find(([, candidate]) => candidate === action);
+  const recipe = parameterProblem && inputSchema && !session?.example
+    && (quickExamples[action]?.[0]?.params ?? quickCalls.find(([, candidate]) => candidate === action)?.[2]);
   const rules = inputSchema && fieldRules(inputSchema, [...new Set([...fields, ...inputSchema.required.filter(key => !Object.hasOwn(params ?? {}, key))])]);
   return {
     ...(fields.length ? { fields } : {}),
@@ -426,7 +471,7 @@ function parameterFeedback(error, code, action, inputSchema, params) {
     ...(inputSchema && parameterProblem && { ...(action && { action }),
       required_fields: inputSchema.required, allowed_fields: Object.keys(inputSchema.properties),
       ...(Object.keys(rules).length && { field_rules: rules }) }),
-    ...(recipe?.[2] && { example: { action, params: recipe[2] } }),
+    ...(recipe && { example: { action, params: recipe } }),
     ...session,
   };
 }
@@ -435,7 +480,7 @@ function parameterFeedback(error, code, action, inputSchema, params) {
 export function forwardedParameterFailure(action, params) {
   const inputSchema = describedByAction.get(action).inputSchema;
   try {
-    parameterError(inputSchema, params);
+    parameterError(action, inputSchema, params);
     validateDetail(params);
     if (usesImplicitSessionAddress(action)) {
       const def = publicActionDefinition(action);
@@ -458,12 +503,18 @@ export function forwardedParameterFailure(action, params) {
     }
   } catch (error) {
     const code = publicErrorCode(error);
-    return toolResult({ error: code, ...parameterFeedback(error, code, action, inputSchema, params) }, true);
+    return toolResult({ error: code, ...actionHint(action, code, params), ...parameterFeedback(error, code, action, inputSchema, params) }, true);
   }
 }
 
-const definitionArgs = (def, input) => Object.fromEntries(Object.keys(def.inputSchema.properties)
-  .filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
+function definitionArgs(def, input) {
+  const args = Object.fromEntries(Object.keys(def.inputSchema.properties)
+    .filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
+  if (def.name === eventUpdate) args.action = input.op ?? input.action;
+  if (def.name === 'approve_task' && args.decision !== undefined)
+    args.decision = approvalAliases.get(args.decision) ?? args.decision;
+  return args;
+}
 
 async function normalizeCallArgs(action, args, device, settingBinding) {
   const def = publicActionDefinition(action);
@@ -542,6 +593,30 @@ function candidateReferences(code, candidates) {
 }
 
 const filePathErrors = new Set(['invalid_path', 'relative_path_required', 'workspace_escape', 'path_not_found']);
+function nextRequestId(purpose, ...identity) {
+  return purpose + '-' + createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+function actionHint(action, code, params) {
+  if (action === 'create_file' && code === 'parent_not_found') return {
+    hint: 'The parent directory is missing. Set create_parents=true and use a new client_request_id, or select an existing directory.',
+    ...(typeof params?.path === 'string' && { next_call: { name: 'ra_control', arguments: {
+      action, params: { path: params.path, content: params.content, create_parents: true,
+        client_request_id: nextRequestId('create-parents', params.client_request_id) },
+    } } }),
+  };
+  if (action === eventUpdate && code === 'invalid_replay')
+    return { hint: 'Pass replay="retained" or replay="from_now", or omit it for retained events.' };
+  if (action === eventUpdate && code === 'invalid_op')
+    return { hint: 'Pass op="subscribe", "unsubscribe", or "ack". A legacy action alias must agree with op.' };
+  if (action === 'run_command' && code === 'workspace_escape')
+    return { hint: 'Choose cwd inside the paired root from list_devices. For a different root, ask the host owner to authorize it.' };
+  if (code === 'path_not_directory') return { hint: action === 'grep_files'
+    ? 'Pass a directory in path. To target a file, use read_file or search its parent directory with a glob.'
+    : 'Pass an existing directory in the paired root.' };
+  return {};
+}
+
 function workspaceHint(action, code) {
   if (action === 'create_file' && code === 'parent_not_found')
     return { hint: 'The parent directory is missing. Use an existing directory or create the parent before retrying with a new client_request_id.' };
@@ -554,6 +629,17 @@ function workspaceHint(action, code) {
 
 function recoveryHint(code) {
   if (code === 'fusion_response_expired') return 'Read fusion_status and use the current pending response after checking the user decision.';
+
+  if (code === 'operation_failed') return 'Verify the target and input. If this write has a request ID, recover its receipt before retrying.';
+  if (code === 'event_access_denied') return 'Use an owned task or a project inside the paired workspace. For an existing subscription, use its original connection.';
+  if (code === 'invalid_event_parameters') return 'Use op=subscribe with task_id or project_path, op=unsubscribe with id, or op=ack with id, event_id and verification.';
+  if (code === 'event_subscription_limit') return 'Reuse a live subscription or unsubscribe from a subscription you no longer need.';
+  if (code === 'event_store_unavailable') return 'Check the event service and recover the original receipt before issuing a new request.';
+  if (code === 'disk_space_required') return 'The host reports insufficient disk space. Free space before issuing a new write.';
+  if (code === 'native_approval_mode_unsupported')
+    return 'Check the app’s approval_modes in list_app_capabilities. Use an advertised mode on a new session.';
+  if (['windows_file_operation_failed', 'workspace_root_changed', 'root_unavailable'].includes(code))
+    return 'Check the paired workspace root and its availability on the target.';
   if (code === 'expected_sha256_mismatch' || code === 'file_changed_before_write')
     return 'Read the current file and compare it with your intended edit. A new write requires a reviewed version.';
   if (code === 'patch_text_not_found') return 'Read the current lines and copy old_text exactly, including line endings.';
@@ -573,11 +659,11 @@ function recoveryHint(code) {
 }
 
 function safeReceipt(row) {
-  const { candidates, ...receipt } = row;
+  const { candidates, preflight_rejected, ...receipt } = row;
   const code = row.error && publicErrorCode(Error(row.error));
-  const hint = recoveryHint(code);
+  const hint = actionHint(row.name, code).hint ?? recoveryHint(code);
   return { ...receipt, ...(code ? { error: code } : {}), ...candidateReferences(code, candidates),
-    ...(hint && { hint }), ...workspaceHint(row.name, code),
+    ...(!receipt.hint && hint && { hint }), ...workspaceHint(row.name, code),
     ...(code === 'native_workspace_untrusted' && { hint: '请在 Devin 编辑器中信任此工作区目录后重试。' }),
     ...(obj(row.result) && row.result.error ? { result: safeReceipt(row.result) } : {}) };
 }
@@ -589,7 +675,7 @@ export const delegatedWrite = (action, params) => action === 'cancel_task' && pa
 
 function preparedIntent(action, params) {
   const { write_ticket, recovery_ticket, detail, ...intent } = params;
-  parameterError(describedByAction.get(action).inputSchema, intent);
+  parameterError(action, describedByAction.get(action).inputSchema, intent);
   validateDetail(params);
   return forwardedControlIdentity(action, intent);
 }
@@ -601,7 +687,8 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
   const forwarded = forwardedToolDefinitions.find(def => def.name === tool);
   if (!forwarded?.inputSchema.properties.action.enum.includes(action)) fail('unknown_action', ['action']);
   const invalid = (tool === 'ra_control' || action === 'operation_status') && forwardedParameterFailure(action, params);
-  if (invalid) return invalid;
+  if (invalid && (tool !== 'ra_control' || !requestIdPattern.test(params?.client_request_id ?? '')
+      || delegatedWrite(action, params))) return invalid;
   if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
   if (!pairedHub) fail('hub_unavailable');
   if (params !== undefined && !obj(params)) fail('invalid_args', ['params']);
@@ -630,27 +717,84 @@ async function dispatchPairedPeer(access, tool, { action, params, computer_id },
   fail('device_pairing_revoked');
 }
 
+const noFailureReceipt = new Set(['scope_required', 'write_scope_required', 'invalid_authority', 'device_pairing_revoked',
+  'transfer_authorization_lost', 'durable_dispatch_not_authorized', 'workspace_authorization_changed', 'invalid_receipt_reference',
+  'kernel_unavailable', 'journal_unavailable', 'operation_receipt_unconfirmed', 'request_cancelled', 'operation_in_progress']);
+
+async function rejectedWriteReceipt(access, action, params, code, hint, options) {
+  const { client_request_id } = params ?? {};
+  if (!access.client || typeof client_request_id !== 'string' || !requestIdPattern.test(client_request_id)
+      || noFailureReceipt.has(code) || !options.authorized() || options.signal?.aborted || delegatedWrite(action, params))
+    return null;
+  const fingerprint = createHash('sha256').update(JSON.stringify(['mcp rejected write', params], canonicalObject)).digest('hex');
+  if (options.taskPort?.handles(action)) {
+    return options.taskPort.rejectPublicWrite?.(access, { action, client_request_id, fingerprint, error: code, hint }, options);
+  }
+  const args = { operation_id: options.id || randomUUID(), rejected_input_sha256: fingerprint };
+  let id = options.id;
+  if (!id) {
+    try { id = await reserveRequestId(access, action, client_request_id, args, {}); }
+    catch (error) {
+      if (error.message !== 'operation_id_conflict') throw error;
+      return { id: error.operationId, conflict: true };
+    }
+  }
+  try {
+    const previous = await readOwnedOperation(access.device, id, options.operationOwner, access.client, action);
+    if (previous) return { id, conflict: previous.hash !== fingerprint };
+  } catch (error) { if (error.message !== 'operation_not_found') throw error; }
+  if (!options.authorized() || options.signal?.aborted) return null;
+  const owner = action === eventUpdate ? 'event-client:' + access.client : options.operationOwner;
+  const row = operationFence(access.device, action, { operation_id: id },
+    { ...options, publicCall: true, controllerClient: access.client, operationOwner: owner }, fingerprint);
+  try {
+    await writeCurrentOperation(id, { ...row, state: 'FAILED', preflight_rejected: true, error: code, hint, completedAt: row.at }, true);
+  } catch (error) {
+    const saved = await readOwnedOperation(access.device, id, options.operationOwner, access.client, action).catch(() => null);
+    if (saved?.hash !== fingerprint) throw error;
+  }
+  return { id };
+}
+
+export async function persistForwardedRejection(access, action, params, result, options) {
+  const payload = toolPayload(result);
+  if (!payload?.error) return result;
+  const hint = payload.hint ?? recoveryHint(payload.error)
+    ?? 'Correct the reported input or target and use a new client_request_id for a different request.';
+  const outcome = await rejectedWriteReceipt(access, action, params, payload.error, hint, options);
+  if (!outcome) return result;
+  if (outcome.conflict) return toolResult({ error: 'operation_id_conflict', operation: action, operation_id: outcome.id,
+    hint: recoveryHint('operation_id_conflict') }, true);
+  return toolResult({ ...payload, hint, state: 'FAILED', operation: action, operation_id: outcome.id }, true);
+}
+
 export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall, authorizeBackground, canonicalInput,
   allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions,
   loadTools = () => import('../../core/mcp.mjs'), onPreflightRejected, receiptTickets, taskPort, pairedAuthority } = {}) {
-  let def, inputSchema, id, mayHaveReserved = false;
+  let def, inputSchema, id, mayHaveReserved = false, kernelWriteStarted = false;
   try {
     const reading = name === 'ra_read';
     if (!reading && name !== 'ra_control') fail('tool_not_found');
     if (reading ? !hasRead(access.scope) : !hasControl(access.scope)) fail('scope_required');
     if (!obj(envelope)) fail('invalid_args');
     const unknown = unexpectedFields(envelope, { action: true, params: true, ...(source === 'mcp' && { computer_id: true }) });
-    if (unknown.length) fail('invalid_args', undefined, fieldFeedback(unknown, 'arguments'));
+    const rejectUnknown = () => {
+      if (unknown.length) fail('invalid_args', undefined, fieldFeedback(unknown, 'arguments'));
+    };
     const { action } = envelope;
     if (!Object.hasOwn(envelope, 'action')) fail('missing_required_argument', ['action']);
     if (Object.hasOwn(envelope, 'computer_id')) {
+      rejectUnknown();
       if (!allowAction(action)) fail('unknown_action', ['action']);
       return await dispatchPairedPeer(access, name, envelope, { signal, authorized, pairedHub });
     }
     const available = action => describedTools.some(tool => tool.inputSchema.properties.action.enum.includes(action))
       && allowAction(action) && (eventCall || !eventActions.has(action));
-    if (reading && action === 'describe') return describeActions(Object.hasOwn(envelope, 'params') ? envelope.params : {},
-      describedTools, action => available(action) && (hasControl(access.scope) || read.includes(action)));
+    if (reading && action === 'describe') {
+      rejectUnknown();
+      return describeActions(Object.hasOwn(envelope, 'params') ? envelope.params : {},
+        describedTools, action => available(action) && (hasControl(access.scope) || read.includes(action)));
+    }
     const selected = publicActionDefinition(action);
     if (!available(action) || !selected && action !== 'describe') fail('unknown_action', ['action']);
     if (!selected || selected.annotations.readOnlyHint !== reading) {
@@ -659,9 +803,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     def = selected;
     inputSchema = describedByAction.get(action).inputSchema;
+    rejectUnknown();
     if (!reading && !Object.hasOwn(envelope, 'params')) fail('missing_required_argument', ['params']);
     const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
-    parameterError(inputSchema, params);
+    parameterError(action, inputSchema, params);
     validateDetail(params);
     if (params.recovery_ticket !== undefined && params.write_ticket === undefined) fail('invalid_receipt_reference');
     if (delegatedWrite(action, params)) {
@@ -826,7 +971,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     args = await normalizeCallArgs(action, args, access.device, settingBinding);
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, publicCall: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground, pairedAuthority };
+      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground, pairedAuthority,
+      beforeKernelWrite: () => { kernelWriteStarted = true; } };
     if (action === 'fusion_submit' && taskPort?.fusionAuthority)
       options.fusionAuthority = () => taskPort.fusionAuthority(access, options);
     if (taskPort?.dispatchSlots && ['get_host_resources', 'list_cluster_overview', 'list_app_capabilities'].includes(action))
@@ -869,7 +1015,16 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     if (reading) {
       if (action === 'operation_status') return toolResult(presentReceipt(safeReceipt(result), params.detail));
-      if (['get_task', 'read_task_output'].includes(action)) return respond(safeReceipt(result));
+      if (['get_task', 'read_task_output'].includes(action)) {
+        const view = safeReceipt(result);
+        if (action === 'get_task' && view.state === 'WAITING' && view.pending?.kind === 'permission'
+            && view.pending.id && hasControl(access.scope) && available('approve_task'))
+          view.next_call = { name: 'ra_control', arguments: { action: 'approve_task', params: {
+            task_id: view.task_id, request_id: view.pending.id, kind: 'permission', decision: 'once',
+            client_request_id: nextRequestId('approve-once', view.task_id, view.pending.id),
+          } } };
+        return respond(view);
+      }
       if (action === 'list_tasks') return respond({ ...result, tasks: result.tasks.map(safeReceipt) });
       if (action === 'phone_screenshot' && result.image) {
         return toolResult({ screen: result.screen }, false, [{ type: 'image', mimeType: 'image/jpeg', data: result.image }]);
@@ -882,6 +1037,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     const failed = ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(result.state);
     const response = presentReceipt(safeReceipt(result), params.detail);
+    if (result.error) {
+      const hint = recoveryHint(response.error);
+      Object.assign(response, hint && { hint }, workspaceHint(action, result.error), actionHint(action, result.error, params));
+    }
     if (['save_file', 'patch_file'].includes(action) && ['expected_sha256_mismatch', 'file_changed_before_write'].includes(result.error))
       response.next_call = { name: 'ra_read', arguments: { action: 'read_file', params: { path: args.path } } };
     if (action === 'set_session_setting' && result.state === 'FAILED') {
@@ -897,11 +1056,29 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       response.next_call = { name: 'ra_read', arguments: { action: 'operation_status', params: { action, client_request_id: clientRequestId } } };
     return toolResult(response, failed);
   } catch (error) {
-    const code = signal?.aborted ? 'request_cancelled' : publicErrorCode(error);
+    let code = signal?.aborted ? 'request_cancelled' : publicErrorCode(error);
     const topLevel = !inputSchema || error[feedback]?.field_scope === 'arguments';
     const envelopeSchema = describedTools.find(tool => tool.name === name)?.inputSchema;
-    if (name === 'ra_control' && !mayHaveReserved && !signal?.aborted) onPreflightRejected?.();
-    const operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
+    let operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
+    let recorded = false;
+    if (def && name === 'ra_control' && isReceiptAction(def.name)
+        && (!kernelWriteStarted || error.retry === 'none') && (code !== 'operation_id_conflict' || !operationId)) {
+      const hint = actionHint(def.name, code, envelope.params).hint ?? workspaceHint(def.name, code).hint ?? recoveryHint(code)
+        ?? 'Correct the reported input or target and use a new client_request_id for a different request.';
+      try {
+        const outcome = await rejectedWriteReceipt(access, def.name, envelope.params, code, hint, {
+          signal, authorized, source, operationOwner, taskPort, pairedAuthority, id,
+        });
+        if (outcome) {
+          operationId = outcome.id;
+          if (outcome.conflict) code = 'operation_id_conflict';
+          else recorded = true;
+        }
+      } catch (journalError) {
+        console.error('[ra-mcp] rejected write receipt:', journalError.code || journalError.message);
+      }
+    }
+    if (name === 'ra_control' && !mayHaveReserved && !recorded && !signal?.aborted) onPreflightRejected?.();
     const lostBinding = envelope?.action === 'operation_status' && code === 'operation_not_found';
     const hint = name === 'ra_read'
       ? code === 'unsupported_peer_action' ? 'Use this read without computer_id on the connected Relay, or describe the reads available for the target.'
@@ -924,13 +1101,15 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     return toolResult({ error: code, ...(code === 'kernel_unavailable' && { retry: error.retry || 'same_request' }),
       ...(phoneBlockReasons.has(code) ? { state: 'BLOCKED' } : {}),
       ...(lostBinding && { state: 'UNKNOWN', next_action: 'review_unconfirmed_operation',
-        hint: 'Recover the original receipt on the original connection and target.' }),
-      ...(operationId ? { operation_id: operationId } : {}),
+        hint: 'Check the original connection and request ID, then verify the outcome before issuing another write.' }),
+      ...(operationId ? { operation_id: operationId, ...(def && { operation: def.name }) } : {}),
+      ...(recorded && { state: 'FAILED', hint: 'Correct the reported input or target and use a new client_request_id for a different request.' }),
       ...(hint && { hint }),
       ...(next_call && { next_call }),
       ...(code === 'unknown_action' && { catalog: catalogForTools(describedTools) }),
       ...candidateReferences(code, error.candidates),
       ...workspaceHint(def?.name, code),
+      ...actionHint(def?.name, code, envelope?.params),
       ...(code === 'task_cursor_stale' || code === 'session_cursor_stale'
         ? { hint: 'Restart from the first page without cursor; keep the intended filters.' } : {}),
       ...(code === 'session_not_found_or_remote' && def?.name === 'read_session'

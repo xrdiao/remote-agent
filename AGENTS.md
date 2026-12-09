@@ -3,8 +3,9 @@
 ## 协作与范围
 - RA 统一控制已配对设备上的 Codex、Claude、Cursor/Grok、Devin、OpenCode、Antigravity，支持 PWA/原生壳、文件、终端、Fusion、MCP。单机独立运行，自建 Hub 可选。动作通过 `ra_read` / `ra_control` 暴露，按 describe 获取契约；事件通过 `events/list` 和宿主原生订阅入口发现。
 - 接手先读本文件、HANDOFF、实际 Git/运行状态和相关证据；小批仅查依赖。AGENTS 是长期规则，HANDOFF 是唯一当前状态，专项方案放 `docs/`，原始结果在 `_shots`。
-- 开发在 HANDOFF 指定的候选工作树进行，每个修复一个提交，补丁与指纹从 Git 生成。正式运行目录 `~/adxr_ws/src/remote-agent` 只通过补丁上线和回滚修改，不在其中直接开发。rong、NUC 等其他电脑仅用于必要的跨机验收，未经授权不改。RA 修改、加载与验收使用 RA，不用 DC。Windows/Linux 特有逻辑隔离，未实测平台不记 PASS。
-- 获批范围内连续执行，不重复请示；保护 page-exports、原生权限、项目/会话归属、身份、OAuth、隧道和配对。未经明确授权不 push、发布、重配对或修改其他电脑。优先根因修复，不靠加限制、吞事件、重复等待或无关重构掩盖问题。
+- 开发在 lihe 的 `/home/lihe/atest/ra-core-unify`，只沿当前唯一主分支（`vNNN`）串行推进。新版本按递增编号在同一工作树接续；历史分支和发布快照用于追溯。测试使用 `_shots/` 或隔离工作区。正式目录通过冻结补丁部署或回滚。RA 修改、加载与验收使用 RA。Windows/Linux 特有逻辑隔离，未实测平台按实际状态记录。
+- rong 仅用于 Linux 边缘与安卓设备测试。NUC 保留现有账号、代理、网络隔离和断网保护。
+- 获批范围内连续执行，不重复请示；保护 PWA 契约、原生权限、项目/会话归属、身份、OAuth、隧道和配对。未经明确授权不 push、发布、重配对或修改其他电脑。优先根因修复，不靠加限制、吞事件、重复等待或无关重构掩盖问题。
 
 ## 功能基准
 - Codex、Claude 与 OpenCode 的原生会话走各自后台传输。Devin 默认 ACP，桌面仅按已核对的所有者或显式窗口请求附着。Cursor/Grok 与 Antigravity 默认走 ACP，后台和桌面会话按传输隔离。Fusion 使用后台传输，远端项目请切换到对应机器的 Remote Agent。
@@ -37,7 +38,7 @@
 ## 修改、冻结、上线、验收
 1. 先定位真实失败和最小改动范围。静态检查按变化使用增量入口（`--only`、`--changed`）。同一对象/问题最多检查三次（跨工具和轮次累计），第三次仍无进展立即换方法、隔离问题或交 Codex 修复。已确认的事实直接复用。
 2. 正式版本号使用递增 vNNN，不附后缀。前端有改动时冻结前一次同步 APP_VERSION、查询串与 SW precache；仅服务端、工具或文档变更不升前端版本。变更记录写入 `docs/repair/` 或对应方案的进度文档，并附指纹（`scripts/source-fingerprint.mjs`）。
-3. 每次提交前跑 `npm run test:regression` 与 `node scripts/check.mjs --only syntax,imports,page-exports,protocol,app-shell,arch`。回归用例锁住各入口现有行为，迁移代码时不改断言；确需改变行为时单独提交并写明依据。
+3. 每次提交前跑 `npm run test:regression` 与 `node scripts/check.mjs --only syntax,imports,protocol,app-shell,app-globals,arch`。回归用例锁住各入口现有行为，迁移代码时不改断言；确需改变行为时单独提交并写明依据。
 4. 实机验收在已上线版本上进行，按受影响软件从 PWA、MCP、Fusion 各入口覆盖新建、发送、插话/排队、取消、审批、设置、历史，核对真实原生结果。测试只用 `_shots/` 下的隔离项目，稳定 client_request_id，结束后归档或关闭本轮会话与窗口。未变化的 PASS 沿用；FAIL 定向定位；BLOCKED 写清前置；未验证不宣称通过。执行环境受限（沙箱 EPERM、CDP 不可达）时先申请所需权限或改由已授权的宿主机终端执行，不误判为产品失败。原生软件未运行时记 BLOCKED，不当作 RA 缺陷。配对浏览器验收用独立身份/profile/registry；lihe 上串行单 worker，rong 按可用资源调节。
 5. 回调核验沿原 event/task/project/thread/native message/turn ID，区分原生完成、业务验收、HTTP 投递、Work 唤醒与已处理；对重复、遗漏、乱序、错误归属去重并记录恢复动作。只有发布或明确要求才跑全量。
 

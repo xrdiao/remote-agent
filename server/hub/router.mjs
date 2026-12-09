@@ -1,9 +1,9 @@
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
-import { hubToolDefinitions, describeActions, delegatedWrite, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
+import { hubToolDefinitions, describeActions, delegatedWrite, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, isReceiptAction, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { declaredSessionAddress, needsSessionWindow } from '../integrations/ra-mcp/schemas.mjs';
 import { collectClusterNodes, RESOURCE_QUERY_TIMEOUT_MS, unpackResourcePacket } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { allowsPeerTool, hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, matchRoutedSubmitReceipt, routedSubmitLookup,
-  validComputerId, validOperationId, validPeerInvocation } from './protocol.mjs';
+  validComputerId, validHubRequestId, validOperationId, validPeerInvocation } from './protocol.mjs';
 
 export { hubToolDefinitions };
 
@@ -74,10 +74,14 @@ export function createHubRouter(store, connection) {
     const isDelegated = delegatedWrite(action, params);
     if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined || params.issue_cancel_ticket !== undefined || params.prepare_write !== undefined))
       return packet({ error: 'invalid_receipt_reference' });
-    let prior, reservation;
+    let prior, reservation, invalidWrite;
     if (!reading || action === 'operation_status') {
       const failure = forwardedParameterFailure(action, params);
-      if (failure) return withRecoveryTarget(failure, computer);
+      if (failure) {
+        if (reading || isDelegated || !isReceiptAction(action) || !validHubRequestId(request))
+          return withRecoveryTarget(failure, computer);
+        invalidWrite = failure;
+      }
       if (reading && !ticketLookup) {
         prior = store.findOperation(computer, receiptClient, params.action, operation, request);
         if (!prior) return unconfirmed(operation);
@@ -91,9 +95,9 @@ export function createHubRouter(store, connection) {
       return packet({ error: 'unsupported_tool_action' });
     const actor = { client, scope: access.scope, ...(fromPeer ? { kind: 'peer', computer_id: fromComputer } : { oauth_client: access.client }) };
     let canonicalInput;
-    const pathIdentity = !reading && !isDelegated && needsPathIdentity(action, params);
+    const pathIdentity = !reading && !isDelegated && !invalidWrite && needsPathIdentity(action, params);
     if (!reading) params = declaredSessionAddress(action, params);
-    const windowLookup = !reading && !isDelegated && needsSessionWindow(action, params);
+    const windowLookup = !reading && !isDelegated && !invalidWrite && needsSessionWindow(action, params);
     const existing = pathIdentity || windowLookup ? store.findOperation(computer, receiptClient, action, undefined, request) : undefined;
     if (existing && pathIdentity && action === 'set_session_setting' && input.window_id) {
       // MCP v2 journaled the full explicit-window request before canonical_write existed.
@@ -108,7 +112,17 @@ export function createHubRouter(store, connection) {
       const preflight = await peer.request({ type: 'canonical_write', tool: name, arguments: { action, params } }, actor, 'invoke', signal);
       if (!authorized() || !preflight || connection(computer) !== peer)
         return existing ? unconfirmed(existing.op) : packet({ error: 'device_disconnected' });
-      if (preflight.result?.isError) return withRecoveryTarget(preflight.result, computer);
+      if (preflight.result?.isError) {
+        const result = preflight.result;
+        const id = generatedOperationId(result, action);
+        if (id && validHubRequestId(request) && toolPayload(result)?.state === 'FAILED') {
+          try {
+            const rejected = store.reserve(computer, receiptClient, action, undefined, request, { rejected: input }, true);
+            if (!store.bindOperation(rejected.row, id)) return unconfirmed(id);
+          } catch { return unconfirmed(id); }
+        }
+        return withRecoveryTarget(result, computer);
+      }
       if (preflight.error) return existing ? unconfirmed(existing.op) : packet({ error: preflight.error });
       canonicalInput = preflight.canonical_input;
       if (typeof canonicalInput !== 'string' || !/^[a-f0-9]{64}$/.test(canonicalInput))
@@ -131,6 +145,7 @@ export function createHubRouter(store, connection) {
         return packet({ error: error.message === 'operation_id_conflict' ? error.message : 'hub_journal_unavailable' });
       }
     }
+    if (invalidWrite && (!peer || peer.busy())) return withRecoveryTarget(invalidWrite, computer);
     if (!peer) return prior || ticketLookup || isDelegated ? unconfirmed(operation) : packet({ error: 'device_offline' });
     if (peer.busy()) return prior || ticketLookup || isDelegated ? unconfirmed(operation) : packet({ error: 'device_busy' });
     if (!prior && !peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });

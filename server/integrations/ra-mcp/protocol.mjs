@@ -6,7 +6,7 @@ import packageInfo from '../../../package.json' with { type: 'json' };
 
 export const DISCOVERY_META = 'remote-agent/discovery';
 
-function canonicalObject(_key, value) {
+export function canonicalObject(_key, value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
 }

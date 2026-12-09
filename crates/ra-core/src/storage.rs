@@ -257,6 +257,41 @@ impl Ledger {
         }))
     }
 
+    pub fn reject_public_write(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
+        let action = required(args, "action")?;
+        if !matches!(action, "submit_task" | "approve_task" | "cancel_task" | "retry_task") {
+            return Err(Error::invalid("invalid_args"));
+        }
+        let fingerprint = required(args, "fingerprint")?;
+        let error = required(args, "error")?;
+        if fingerprint.len() != 64 || !fingerprint.bytes().all(|c| c.is_ascii_hexdigit())
+            || error.len() > 100 || !error.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+        {
+            return Err(Error::invalid("invalid_args"));
+        }
+        let client = request_key(args)?;
+        let key = binding_id(auth, action, client);
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(saved) = binding(&tx, &key)? {
+            let id = required(&saved, "id")?;
+            let row = row_operation(&tx, auth, id)?;
+            if let Some(task) = string(&row, "task_id") { row_task(&tx, auth, task)?; }
+            return Ok(json!({"id": id, "conflict": saved["fingerprint"] != fingerprint}));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = timestamp();
+        let mut row = json!({
+            "id": id, "name": action, "device": auth.device_id, "controller_client": auth.principal_id,
+            "state": "FAILED", "error": error, "at": now, "completedAt": now, "hash": fingerprint,
+        });
+        if let Some(owner) = auth.operation_owner() { row["operation_owner"] = json!(owner); }
+        if let Some(hint) = string(args, "hint") { row["hint"] = json!(hint); }
+        tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![key,request_binding(&id,fingerprint,args).to_string()])?;
+        tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp','FAILED',?3)", params![id,auth.device_id,row.to_string()])?;
+        tx.commit()?;
+        Ok(json!({"id": id, "conflict": false}))
+    }
+
     pub fn receipt_binding(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
         let action = required(args,"action")?;
         let key = request_key(args)?;

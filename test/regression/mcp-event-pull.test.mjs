@@ -530,6 +530,26 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   f.continuations.push(continuation, { ...continuation, task_id: 'other-project', project: blocked },
     { ...continuation, task_id: 'other-owner', owner: 'another-device' });
   const emit = (kind, suffix, extra) => f.emit(kind, suffix, { owner: device.id, ...extra });
+  emit('completed', 'exact-task', { project: blocked });
+  const taskSelector = { op: 'subscribe', task_id: 'synthetic-exact-task', client_request_id: 'exact-task-events' };
+  const invalid = { ...taskSelector, client_request_id: 'invalid-task-replay', replay: true };
+  const rejected = toolPayload(await control(invalid));
+  assert.equal(rejected.error, 'invalid_replay');
+  assert.deepEqual(rejected.field_rules.replay.enum, ['retained', 'from_now']);
+  assert.match(rejected.hint, /from_now/);
+  for (const params of [{ operation_id: rejected.operation_id }, { action: lookup.action, client_request_id: invalid.client_request_id }]) {
+    const receipt = await read('operation_status', params);
+    assert.equal(receipt.operation_id, rejected.operation_id);
+    assert.equal(receipt.error, 'invalid_replay');
+    assert.equal(receipt.state, 'FAILED');
+  }
+  assert.equal(toolPayload(await control(invalid)).operation_id, rejected.operation_id);
+  assert.equal(toolPayload(await control({ ...invalid, replay: 'retained' })).error, 'operation_id_conflict');
+  const exact = toolPayload(await control({ ...taskSelector, replay: 'retained' }));
+  assert.equal(exact.state, 'SUCCEEDED');
+  assert.equal(toolPayload(await control({ ...taskSelector, op: undefined, action: 'subscribe', replay: 'retained' })).operation_id, exact.operation_id);
+  assert.equal(toolPayload(await control({ op: 'unsubscribe', id: exact.result.id })).state, 'SUCCEEDED');
+
   const pending = read('pull_events', { id, cursor: '0', wait_ms: 1000 }, 'tool-read-only');
   await delay(25);
   emit('approval_required', 'first');

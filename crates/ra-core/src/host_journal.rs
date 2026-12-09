@@ -35,7 +35,11 @@ impl Ledger {
                 required(proposed,"name")?;
                 if input["create"] == true {
                     if existing.is_some() { return Err(Error::invalid("operation_id_conflict")); }
-                    if state != "STARTED" { return Err(Error::invalid("ledger_identity_changed")); }
+                    let rejected = state == "FAILED" && proposed["preflight_rejected"] == true
+                        && string(proposed, "controller_client").is_some() && string(proposed, "error").is_some()
+                        && proposed["completedAt"] == proposed["at"] && proposed["at"].is_u64()
+                        && proposed.get("result").is_none() && proposed.get("task_id").is_none();
+                    if state != "STARTED" && !rejected { return Err(Error::invalid("ledger_identity_changed")); }
                     tx.execute("INSERT INTO operations VALUES (?1,?2,?3,?4,?5)",
                         params![id,device,source,state,proposed.to_string()])?;
                 } else {

@@ -296,7 +296,11 @@ test('Hub journal and target binding use the same canonical session address', as
     window_id: 'window-41', kind: 'fast', value: 'Standard', client_request_id: 'hub-retired-window' });
   assert(retired.error, JSON.stringify(retired));
   assert.equal(updates.length, count);
-  assert.equal(store.findOperation(computer_id, device.id, 'set_session_setting', undefined, 'hub-retired-window'), undefined);
+  const rejected = store.findOperation(computer_id, device.id, 'set_session_setting', undefined, 'hub-retired-window');
+  assert.equal(rejected.op, retired.operation_id);
+  const receipt = await invoke('operation_status', { action: 'set_session_setting', client_request_id: 'hub-retired-window' }, 'ra_read');
+  assert.deepEqual([receipt.operation_id, receipt.state, receipt.error], [retired.operation_id, 'FAILED', retired.error]);
+  assert.equal(updates.length, count);
 });
 
 async function replayBoundSetting(invoke, args) {
