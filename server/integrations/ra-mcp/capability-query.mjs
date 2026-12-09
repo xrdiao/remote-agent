@@ -73,6 +73,7 @@ export function hostAgentsView({ agents, unavailable_agent_count = 0 }, detail) 
     in_use: agent.in_use, available: agent.remaining_slots ?? agent.available,
     limit: agent.limit, caller_in_use: agent.caller_in_use,
     capacity_scope: agent.capacity_scope, limit_scope: agent.limit_scope,
+    ...(agent.fusion_workers && { fusion_workers: agent.fusion_workers }),
     ...(agent.caller_complete === false || agent.complete === false || agent.capacity_unconfirmed === true
       ? { capacity_unconfirmed: true } : {}),
   })), ...(omitted > 0 && { unavailable_agent_count: omitted }) };

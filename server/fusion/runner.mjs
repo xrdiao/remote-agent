@@ -8,7 +8,6 @@ import { dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchC
 import { fusionOutboxEvent, publishFusionTaskEvent, saveFusionTerminalEvent } from './task-events.mjs';
 import { publishTaskEvent } from '../core/driver.mjs';
 import { FusionAgent } from './agent.mjs';
-import { sharesFusionMainCapacity } from '../agents/definitions.mjs';
 import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
@@ -472,8 +471,8 @@ export class FusionRunner {
     };
     // A persisted preparing attempt already owns its seat. Continue it under
     // the original attempt and creation IDs even if the app is full.
-    const local = main ? sharesFusionMainCapacity(row.app, run.main.windowId) : !remotePeerProject(fusionWorkerProject(work(), task()));
-    const dispatch = !recovering && local && row.status !== 'preparing'
+    const localWorker = !main && !remotePeerProject(fusionWorkerProject(work(), task()));
+    const dispatch = !recovering && localWorker && row.status !== 'preparing'
       ? { id: attemptId, app: row.app, project: main ? run.project.id : work().project.id, order: row.created, owner: run.deviceId }
       : undefined;
     let capacityChecked = false;
@@ -500,7 +499,7 @@ export class FusionRunner {
         if (dispatchRecovery(row.app)) return false;
         const binding = run.bindings.find(value => value.id === attempt().bindingId);
         const admission = coordinateDispatchSeat({ app: row.app, source: 'fusion', id: attemptId,
-          device: run.deviceId, binding }, occupy);
+          device: run.deviceId, binding, pool: 'fusion' }, occupy);
         if (admission.admitted) return true;
         if (admission.reason === 'dispatch_capacity_full') {
           if (!capacityChecked) {
@@ -512,7 +511,7 @@ export class FusionRunner {
             });
             capacityChecked = true;
             publishFusionTaskEvent(run, attempt(), 'blocked', 'dispatch_capacity_full', 'dispatch_capacity_full');
-            reconcileDispatchCapacity({ app: row.app }).catch(error => this.report('capacity', error));
+            reconcileDispatchCapacity({ app: row.app, pool: 'fusion' }).catch(error => this.report('capacity', error));
           }
           return false;
         }
@@ -1009,7 +1008,7 @@ export class FusionRuntime {
     this.authorizeDispatch = authorizeDispatch;
     this.getAgentPeer = getAgentPeer;
     this.state.initialize();
-    registerDispatchWaiters('fusion', app => this.scheduler.dispatchWaiters(app));
+    registerDispatchWaiters('fusion', app => this.scheduler.dispatchWaiters(app), 'fusion');
     onDispatchQueueChanged(app => this.scheduler.drain(app));
     // Register both consumers before persisted jobs compete for a released seat.
     const ready = Promise.resolve(dispatchReady);

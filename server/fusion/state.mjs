@@ -1,4 +1,3 @@
-import { sharesFusionMainCapacity } from '../agents/definitions.mjs';
 import { nativeConversationKey, sameNativeConversation } from '../session/identity.mjs';
 import { dispatchQueueChanged, registerDispatchActivity } from '../core/driver.mjs';
 import { assertNativeSessionUnclaimedByTask } from '../core/driver.mjs';
@@ -222,9 +221,8 @@ function localDispatchActivity(run) {
       nativeObservedAt: attempt.nativeObservedAt, nativeTurnId: attempt.native?.turnId,
       nativeMessageId: attempt.native?.messageId, occupies: attempt.status !== 'unknown' };
     const binding = run.bindings.find(row => row.id === attempt.bindingId);
-    if (attempt.kind === 'main') return (binding || attempt.status === 'preparing')
-      && sharesFusionMainCapacity(binding?.app || attempt.app, binding?.windowId || run.main.windowId)
-      ? [{ ...identity, ...observation, id: attempt.id, app: binding?.app || attempt.app, threadId: binding?.threadId,
+    if (attempt.kind === 'main') return (binding && !binding.remote && !binding.host || !binding && attempt.status === 'preparing' && !run.main.target)
+      ? [{ ...identity, ...observation, pool: 'main', id: attempt.id, app: binding?.app || attempt.app, threadId: binding?.threadId,
         windowId: binding?.windowId || run.main.windowId, project: binding?.project.root || run.project.root,
         status: attempt.status, bindingId: binding?.id, reason: attempt.error }]
       : [];
@@ -232,7 +230,7 @@ function localDispatchActivity(run) {
     const task = run.tasks.find(row => row.id === attempt.taskId);
     const work = run.works.find(row => row.id === attempt.workId);
     if (!task || task.executor === 'main' || !work || binding?.remote || work.project.host?.startsWith('ra-peer:')) return [];
-    return [{ ...identity, ...observation, id: attempt.id, app: attempt.app, threadId: binding?.threadId, windowId: binding?.windowId,
+    return [{ ...identity, ...observation, pool: 'fusion', id: attempt.id, app: attempt.app, threadId: binding?.threadId, windowId: binding?.windowId,
       project: work.project.root, taskId: task.id, status: attempt.status,
       reason: attempt.error || attempt.reason, bindingId: binding?.id }];
   });
@@ -243,7 +241,7 @@ function localDispatchActivity(run) {
       attempt.threadId ||= creation.nativeThreadId;
       attempt.creationId = creation.id;
       attempt.creationStatus = creation.status;
-    } else byId.set(creation.id, { ...identity, id: creation.id, app: creation.app, threadId: creation.nativeThreadId,
+    } else byId.set(creation.id, { ...identity, pool: 'fusion', id: creation.id, app: creation.app, threadId: creation.nativeThreadId,
       windowId: creation.windowId, boundAt: creation.created || creation.startedAt,
       project: run.project.id === creation.projectId ? run.project.root
         : run.works.find(work => work.project.id === creation.projectId)?.project.root,

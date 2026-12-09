@@ -445,15 +445,21 @@ impl Ledger {
     }
 
     pub fn record_observation(&mut self, auth: Authority<'_>, expected: &Value, observed: &Value) -> Result<()> {
-        let id = required(observed,"task_id")?;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (mut task, archived) = row_task(&tx,auth,id)?;
+        Self::record_observation_tx(&tx, auth, expected, observed)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn record_observation_tx(tx: &rusqlite::Transaction<'_>, auth: Authority<'_>, expected: &Value, observed: &Value) -> Result<()> {
+        let id = required(observed,"task_id")?;
+        let (mut task, archived) = row_task(tx,auth,id)?;
         if archived || matches!(string(&task,"state"), Some("COMPLETED" | "FAILED" | "CANCELLED")) {
             return Ok(());
         }
         if &task != expected { return Ok(()); }
         let startup = task["rust_recovery_pending"] == true;
-        let operation = row_operation(&tx,auth,required(&task,"operation_id")?)?;
+        let operation = row_operation(tx,auth,required(&task,"operation_id")?)?;
         if observed["exact"] != true {
             let same_binding = observed["attempt_id"] == operation["dispatch_attempt_id"]
                 && observed["operation_id"] == operation["id"] && observed["thread_id"] == task["thread_id"]
@@ -486,7 +492,6 @@ impl Ledger {
             } else if !startup { return Ok(()); }
             if let Some(row) = task.as_object_mut() { row.remove("rust_recovery_pending"); }
             tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",params![id,task["state"].as_str(),task.to_string()])?;
-            tx.commit()?;
             return Ok(());
         }
         let recovering_send = task["rust_native_checkpoint"] == true && string(&task,"native_message_id").is_none()
@@ -582,7 +587,6 @@ impl Ledger {
             tx.execute("UPDATE operations SET state='ACKNOWLEDGED',payload=?2 WHERE id=?1",
                 params![required(&receipt,"id")?, receipt.to_string()])?;
         }
-        tx.commit()?;
         Ok(())
     }
 }

@@ -134,7 +134,6 @@
       "acp": {
         "transport": "cursor:acp",
         "windowId": "backend",
-        "sharedMainCapacity": true,
         "controller": true,
         "worker": true
       }

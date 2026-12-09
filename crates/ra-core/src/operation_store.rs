@@ -1,4 +1,4 @@
-use super::{Ledger, client_seats::task_has_session, parse};
+use super::{Ledger, client_seats::{shared_has_session, task_has_session}, parse};
 use crate::{error::{Error, Result}, wire::required};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -46,7 +46,9 @@ impl Ledger {
                 return Err(Error::invalid("external_operation_revision_conflict"));
             }
             if let Some(guard) = change.get("unoccupied_session") {
-                if task_has_session(&tx, required(guard, "app")?, required(guard, "thread_id")?)? {
+                let app = required(guard,"app")?;
+                let thread = required(guard,"thread_id")?;
+                if task_has_session(&tx,app,thread)? || shared_has_session(&tx,app,thread)? {
                     return Err(Error::invalid("native_session_claimed"));
                 }
             }

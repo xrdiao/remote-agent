@@ -40,7 +40,7 @@ const { codexBackend } = await importRoot('server/drivers/codex/app-server/state
 const { openCode } = await importRoot('server/drivers/opencode/state.mjs');
 const { dispatchCapacity, listDispatchCapacity } = await importRoot('server/core/dispatch-capacity.mjs');
 const { subscribeTaskEvents } = await importRoot('server/core/task-events.mjs');
-const { addDevice, saveConfig } = await importRoot('lib/auth.mjs');
+const { addDevice, readConfig, saveConfig } = await importRoot('lib/auth.mjs');
 const { controlNativeSession } = await importRoot('server/core/native-apps.mjs');
 const { createRustTaskEvents } = await importRoot('server/core/rust-events.mjs');
 
@@ -482,7 +482,7 @@ test('Fusion can bind sessions from historical MCP tasks but rejects an exactly 
     historicalTasks.map(row => row.thread_id));
 });
 
-test('production OpenCode Fusion worker uses shared MCP capacity and isolates concurrent attempts of one worker', async () => {
+test('production OpenCode Fusion worker uses its own Worker capacity and isolates concurrent attempts of one worker', async () => {
   const sessions = new Map(), prompts = new Map(), archived = [], events = [];
   const originalRequest = openCode.client.request, originalMessages = openCode.client.messages;
   const previousConnected = openCode.connected, previousModel = openCode.defaultModel;
@@ -545,6 +545,8 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
   const invoke = (action, native = actor) => runner.control(action, { ...native, requestId: randomUUID() });
   const attempts = () => run.attempts.filter(row => row.kind === 'task');
   const readCapacity = () => listDispatchCapacity(device, 'opencode').capacity[0];
+  const fixtureConfig = readConfig();
+  saveConfig({ ...fixtureConfig, fusionWorkerConcurrency: 2 });
   try {
     const initial = await readCapacity();
     assert.equal(initial.in_use, 1);
@@ -571,11 +573,12 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
     assert.equal(getBinding(b).id, b.bindingId);
     assert.deepEqual([prompts.get(a.native.threadId).task, prompts.get(b.native.threadId).task], ['first', 'second']);
     const full = await readCapacity();
-    assert.equal(full.in_use, 3);
-    assert.equal(full.remaining_slots, 0);
-    const holders = full.holders.flatMap(group => group.entries);
+    assert.equal(full.in_use, 1);
+    assert.equal(full.fusion_workers.in_use, 2);
+    assert.equal(full.fusion_workers.remaining_slots, 0);
+    const holders = dispatchCapacity('opencode', { details: true, pool: 'fusion' }).holders.flat();
     for (const attempt of [a, b]) assert(holders.some(holder => holder.source === 'fusion'
-      && holder.attempt_id === attempt.id && holder.thread_id === attempt.native.threadId));
+      && holder.id === attempt.id && holder.threadId === attempt.native.threadId));
     const third = await dispatchTask(invoke, run, workId, 'opencode', 'third', first.workerId);
     await waitFor(() => events.some(row => row.runId === run.id && row.attemptId === third.attemptId && row.name === 'task.blocked'),
       'capacity block event');
@@ -610,11 +613,12 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
     complete(b, 'SECOND_EXACT');
     await waitFor(() => attempts()[1].status === 'awaiting_review', 'second completed');
     assert.equal(attempts()[1].result.text, 'SECOND_EXACT');
-    assert.equal((await readCapacity()).in_use, 2);
+    assert.equal(readCapacity().fusion_workers.in_use, 1);
     complete(c, 'THIRD_EXACT');
     await waitFor(() => attempts()[2].status === 'awaiting_review', 'third completed');
     assert.equal(attempts()[2].result.text, 'THIRD_EXACT');
-    assert.equal((await readCapacity()).in_use, 1);
+    assert.equal(readCapacity().in_use, 1);
+    assert.equal(readCapacity().fusion_workers.in_use, 0);
     const readback = [];
     FUSION_OWNER.fusionRead.call({ deviceId: device.id, emit: value => readback.push(value) },
       { runId: run.id, requestId: 'fixture-result' });
@@ -633,6 +637,7 @@ test('production OpenCode Fusion worker uses shared MCP capacity and isolates co
     }
   } finally {
     stopEvents();
+    saveConfig(fixtureConfig);
     runner.closed = true;
     runner.agent.dispose();
     try {

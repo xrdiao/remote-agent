@@ -59,6 +59,28 @@ test('three durable seats fill and released seats drain the same queue in order'
   assert.equal(dispatchCapacity(app).inUse, 0);
 });
 
+test('ordinary and Fusion worker waiters fill their own quota but share native session exclusion', t => {
+  seed(path.join(data, 'config.json'), { dispatchConcurrency: 1, fusionWorkerConcurrency: 2 });
+  const ordinary = [{ ...shared, id: 'mcp' }], workers = [];
+  t.after(registerDispatchActivity('mcp', () => ordinary));
+  t.after(registerDispatchActivity('fusion', () => workers));
+  t.after(registerDispatchActivity('fusion-main', () => [{ ...shared, id: 'controller', pool: 'main', threadId: 'main' }]));
+  const worker = (n, binding) => ({ ...req('fusion', n, binding), pool: 'fusion' });
+  assert.equal(dispatchAdmission(worker(1, shared)).reason, 'session_busy_or_waiting');
+  assert.equal(dispatchAdmission(worker(1, { ...shared, threadId: 'main' })).reason, 'session_busy_or_waiting');
+  for (const n of [1, 2]) {
+    assert.equal(coordinateDispatchSeat(worker(n), () => {
+      workers.push({ ...shared, pool: 'fusion', id: id(n), threadId: 'worker-' + n });
+    }).admitted, true);
+  }
+  assert.equal(dispatchAdmission(worker(3)).reason, 'dispatch_capacity_full');
+  assert.equal(dispatchCapacity(app, { pool: 'fusion' }).inUse, 2);
+  assert.equal(dispatchCapacity(app).inUse, 1);
+  ordinary.length = 0;
+  assert.equal(dispatchAdmission(req('pwa', 5, { ...shared, threadId: 'worker-1' })).reason, 'session_busy_or_waiting');
+  assert.equal(dispatchAdmission(req('pwa', 5)).admitted, true);
+});
+
 test('a failed activity read remains visible and admission uses verified holders', t => {
   t.after(registerDispatchActivity('broken-source', () => { throw Error('fixture_invalid_record'); }));
   const answer = dispatchAdmission(req('mcp', 7));

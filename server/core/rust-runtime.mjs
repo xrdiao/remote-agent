@@ -30,12 +30,14 @@ function checkCommit(expected, actual) {
 
 export async function startRustExecutionCore(dataDir, {
   binary = path.join(sourceRoot, 'bin', IS_WIN ? 'ra-core.exe' : 'ra-core'),
-  capacity = 3, authorizeDispatch, enabledDrivers, transport = IS_WIN ? 'stdio' : 'socket',
+  capacity = 3, fusionWorkerCapacity = 3, authorizeDispatch, enabledDrivers, transport = IS_WIN ? 'stdio' : 'socket',
 } = {}) {
   if (!['stdio', 'socket'].includes(transport) || IS_WIN && transport !== 'stdio') throw Error('rust_core_invalid_transport');
   const stdio = transport === 'stdio';
   if (!path.isAbsolute(binary || '')) throw Error('rust_core_binary_required');
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > 100) throw Error('invalid_dispatch_capacity');
+  if (!Number.isInteger(fusionWorkerCapacity) || fusionWorkerCapacity < 1 || fusionWorkerCapacity > 100)
+    throw Error('invalid_fusion_worker_concurrency');
   if (typeof authorizeDispatch !== 'function') throw Error('core_dispatch_authorization_required');
   await fs.access(binary, constants.X_OK);
   const { commit: expectedCommit, manifestSha256 } = await expectedRustBuild(sourceRoot, binary);
@@ -52,7 +54,7 @@ export async function startRustExecutionCore(dataDir, {
   const socket = socketDir && path.join(socketDir, 'r.sock');
   const driverSocket = socketDir && path.join(socketDir, 'd.sock');
   const args = [...coreDriverCatalogArgs(enabledDrivers), '--database', path.join(dataDir, 'core.sqlite'), '--capacity', String(capacity),
-    '--expected-build-commit', expectedCommit, '--driver-phase-fences', 'required',
+    '--fusion-worker-capacity', String(fusionWorkerCapacity), '--expected-build-commit', expectedCommit, '--driver-phase-fences', 'required',
     '--cancel-confirmation-ms', String(timing('cancel_confirmation')), ...(stdio ? ['--transport', 'stdio']
       : ['--socket', socket, '--driver-socket', driverSocket, '--parent-pid', String(process.pid)])];
   const clients = new Set();
@@ -144,7 +146,7 @@ export async function startRustExecutionCore(dataDir, {
         method === 'list_tasks' || method === 'capacity_snapshot' ? 3000 : 34000);
     }
     // A list scan must not sit behind a native submit or approval on the same socket.
-    if (method === 'list_tasks' || method === 'capacity_snapshot') return pageRequest(current, method, params);
+    if (method === 'list_tasks' || method === 'list_task_occupancy' || method === 'capacity_snapshot') return pageRequest(current, method, params);
     let slot = idle.pop();
     try {
       if (!slot) {

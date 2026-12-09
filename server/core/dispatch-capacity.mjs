@@ -1,7 +1,7 @@
 import { timing } from '../task-timing.mjs';
 import { taskAgentIds } from '../agents/definitions.mjs';
 import { workspaceAllowsSession } from '../agent/task-workspace.mjs';
-import { dispatchLimit } from './dispatch-policy.mjs';
+import { dispatchLimit, fusionWorkerLimit } from './dispatch-policy.mjs';
 import { nativeConversationKey } from '../session/identity.mjs';
 
 const activity = new Map();
@@ -31,11 +31,12 @@ export function dispatchQueueChanged(app) {
   for (const callback of listeners) queueMicrotask(() => callback(app));
 }
 
-export function registerDispatchWaiters(source, read) {
-  waiters.set(source, read);
+export function registerDispatchWaiters(source, read, pool = 'ordinary') {
+  const entry = { read, pool };
+  waiters.set(source, entry);
   waiterErrors.delete(source);
   return () => {
-    if (waiters.get(source) !== read) return;
+    if (waiters.get(source) !== entry) return;
     waiters.delete(source);
     waiterErrors.delete(source);
   };
@@ -45,10 +46,12 @@ export function compareDispatchWaiters(left, right) {
   return left.order - right.order || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
 }
 
-export function dispatchWaiterHeads(app) {
+export function dispatchWaiterHeads(app, pool = 'ordinary') {
   const rows = [];
   let complete = true;
-  for (const [source, read] of waiters) {
+  for (const [source, entry] of waiters) {
+    if (entry.pool !== pool) continue;
+    const { read } = entry;
     let candidate;
     try {
       for (const row of read(app)) {
@@ -80,12 +83,15 @@ function holderState(row, now = Date.now()) {
   const lease = Math.max(startedAt, observed, row.boundAt || row.updatedAt || 0);
   const expired = !row.reserved && now - lease >= 3 * interval;
   const unknown = String(row.status || row.state || '').toUpperCase() === 'UNKNOWN';
-  return { stale, expired, occupies: row.occupies !== false && !unknown && !expired };
+  // Fusion and remote Worker activity is journaled in Rust. The adapter must
+  // clear that durable holder before Node opens another seat in the same pool.
+  const durable = row.pool === 'fusion' || row.pool === 'main';
+  return { stale, expired, occupies: row.occupies !== false && !unknown && (durable || !expired) };
 }
 
-export function dispatchCapacity(app, { details = false } = {}) {
-  const limit = dispatchLimit(app);
-  const active = new Map(), sources = [], isolated = [];
+export function dispatchCapacity(app, { details = false, pool = 'ordinary' } = {}) {
+  const limit = pool === 'fusion' ? fusionWorkerLimit() : dispatchLimit(app);
+  const active = new Map(), sources = [], isolated = [], sessionHolders = [];
   let unknownInUse = false;
   for (const [source, { read }] of activity) {
     const sourceObservedAt = Date.now();
@@ -100,8 +106,11 @@ export function dispatchCapacity(app, { details = false } = {}) {
     let holderCount = 0, invalidCount = 0, staleCount = 0, expiredCount = 0;
     for (const row of rows || []) {
       if (row.app !== app) continue;
-      if (row.invalid) invalidCount++;
       const state = holderState(row, sourceObservedAt);
+      if (details && row.occupies !== false && String(row.status || row.state).toUpperCase() !== 'UNKNOWN')
+        sessionHolders.push({ source, ...row });
+      if ((row.pool ?? 'ordinary') !== pool) continue;
+      if (row.invalid) invalidCount++;
       if (!state.occupies) {
         if (state.expired && row.occupies !== false) expiredCount++;
         if (details) isolated.push({ source, ...row, ...state });
@@ -119,7 +128,7 @@ export function dispatchCapacity(app, { details = false } = {}) {
   const inUse = active.size;
   return { app, limit, inUse,
     available: Math.max(0, limit - inUse),
-    ...(details ? { observedAt: Date.now(), holders: [...active.values()], isolated, sources,
+    ...(details ? { observedAt: Date.now(), holders: [...active.values()], sessionHolders, isolated, sources,
       complete: !unknownInUse && sources.every(source => !source.invalidCount), unknownInUse } : {}) };
 }
 
@@ -173,20 +182,26 @@ export function watchDispatchOccupancy() {
 }
 
 export async function reconcileDispatchCapacity(hint) {
-  const capacity = dispatchCapacity(hint.app);
+  const options = { pool: hint.pool };
+  const capacity = dispatchCapacity(hint.app, options);
   if (capacity.available) return capacity;
-  await reconcileDispatchClaims(hint);
-  return dispatchCapacity(hint.app);
+  await reconcileDispatchClaims({ ...hint, occupancy: true });
+  return dispatchCapacity(hint.app, options);
 }
 
 export function signalDispatchTerminal(app, threadId, windowId) {
   if (threadId) reconcileDispatchClaims({ app, threadId, windowId }).catch(() => {});
 }
 
-export function publicDispatchSlots({ app, limit, hostInUse, hostComplete, inUse, available, complete }) {
+export function publicFusionWorkerSlots({ limit, inUse, available, complete }) {
+  return { limit, in_use: inUse, remaining_slots: available, complete, capacity_scope: 'host_app' };
+}
+
+export function publicDispatchSlots({ app, limit, hostInUse, hostComplete, inUse, available, complete, fusionWorkers }) {
   return { app, limit, in_use: hostInUse, complete: hostComplete,
     capacity_scope: 'host_app', limit_scope: 'device_app', caller_in_use: inUse,
-    remaining_slots: available, caller_complete: complete };
+    remaining_slots: available, caller_complete: complete,
+    ...(fusionWorkers && { fusion_workers: publicFusionWorkerSlots(fusionWorkers) }) };
 }
 
 export function listDispatchCapacity(device, app, { summary = false } = {}) {
@@ -205,8 +220,10 @@ export function listDispatchCapacity(device, app, { summary = false } = {}) {
     stale: row.stale, expired: row.expired, occupies: row.occupies, invalid_record: row.invalid ? row.record : undefined };
   return { capacity_kind: 'dispatch_slots', capacity_scope: 'host_app', capacity: (app ? [app] : taskAgentIds).map(appId => {
     const result = dispatchCapacity(appId, { details: true });
+    const fusion = dispatchCapacity(appId, { details: true, pool: 'fusion' });
     const counts = { app: appId, limit: result.limit, in_use: result.inUse, remaining_slots: result.available,
-      complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt };
+      complete: result.complete, unknown_in_use: result.unknownInUse, observed_at: result.observedAt,
+      fusion_workers: publicFusionWorkerSlots(fusion) };
     if (summary) return counts;
     return { ...counts, sources: result.sources.map(source => ({ source: source.source, observed_at: source.observedAt, fresh: source.fresh,
         holder_count: source.holderCount, invalid_count: source.invalidCount, stale_count: source.staleCount,

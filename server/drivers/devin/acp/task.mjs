@@ -78,11 +78,18 @@ export function createDevinAcpTask({ runtime = devinAcp, driver = createDevinAcp
     const task = request.task, requestId = task?.native_request_id || task?.task_id || request.args?.operation_id;
     const turn = runtime.find(binding, requestId);
     if (!turn) {
-      const row = await driver.session.readSession(binding).catch(() => null);
+      let gone = false;
+      const row = await driver.session.readSession(binding).catch(error => {
+        gone = error.code === 'native_session_missing';
+        return null;
+      });
+      const active = runtime.active.get(binding.threadId);
+      if (active && !active.terminal) return { binding, state: 'running', proof: evidence('observation', binding) };
       // Replay does not carry the original prompt response's stopReason.
       // A matching assistant block can be partial output from a cancelled turn.
       return { binding, state: 'unknown', reason: row?.held ? 'native_session_claimed' : 'devin_acp_original_receipt_unavailable',
-        dispatchLiveness: row?.held ? 'unavailable' : row ? 'idle' : 'gone', proof: evidence('observation', binding) };
+        dispatchLiveness: row?.held ? 'unavailable' : row ? 'idle' : gone || !request.options?.occupancy ? 'gone' : 'unavailable',
+        proof: evidence('observation', binding) };
     }
     const ids = turnIds(turn), pending = acpTaskQuestion(turn, ids) || permission(turn);
     if (turn.state === 'completed' && !turn.resultId && !runtime.active.has(binding.threadId)) {

@@ -242,6 +242,12 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
       const { adapter, binding, context } = selected(args?.app, 'readProgress', device, args, args?.auth, deps);
       return progressResult(await adapter.readProgress(binding, { args }, context), binding);
     },
+    async readArchivedTaskOccupancy(device, task) {
+      const entry = resolveRegistry()[task.app];
+      if (!entry?.task?.readArchivedOccupancy) return null;
+      const binding = taskBinding(entry.definition, device, task);
+      return entry.task.readArchivedOccupancy(binding, task);
+    },
     async readTaskNativeProgress(device, task, options = {}, deps) {
       const operation = options.reconcileSubmission || options.manualSubmission ? 'reconcile'
         : task.cancel_requested || ['native_cancel_requested_unconfirmed', 'native_cancel_confirmation_timeout'].includes(task.note)
@@ -327,7 +333,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
 export const {
   discoverNativeApps, listNativeSessions, readNativeSession, validateNativeTask,
   createNativeTaskSession, verifyExistingTaskSession, reusableNativeSessions, sendNativeMessage,
-  readNativeSendAcknowledgement, readNativeProgress, readTaskNativeProgress, cancelNativeTask,
+  readNativeSendAcknowledgement, readNativeProgress, readTaskNativeProgress, readArchivedTaskOccupancy, cancelNativeTask,
   prepareNativeTaskApproval, prepareNativeTaskQuestion, controlNativeSession,
 } = createNativeTaskRoutes();
 

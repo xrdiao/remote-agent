@@ -608,10 +608,10 @@ export class CodexState extends EventEmitter {
     } finally { await this.releaseIdle(thread.id); }
   }
 
-  bindFusionProfile(id, profile, owner) {
+  bindFusionProfile(id, profile, owner, pool = 'fusion') {
     if (this.phoneControl(id) || this.fusionProfiles.has(id))
       throw new Error('Codex 后台会话已有原生工具控制者');
-    const binding = { profile, owner, starting: false };
+    const binding = { profile, owner, pool, starting: false };
     this.fusionProfiles.set(id, binding);
     return () => {
       if (this.fusionProfiles.get(id) !== binding) return;
@@ -1394,9 +1394,11 @@ export class CodexState extends EventEmitter {
       }
       const fusion = !turn && this.fusionProfiles.get(id);
       if (fusion) {
-        const capacity = dispatchCapacity('codex', { details: true });
-        if (!capacity.available && !capacity.holders.some(rows => rows.some(row => row.source === 'fusion' && row.threadId === id)))
-          throw new Error('Codex 共享并发已满，请等待席位释放后再发送');
+        if (fusion.pool === 'fusion') {
+          const capacity = dispatchCapacity('codex', { details: true, pool: 'fusion' });
+          if (!capacity.available && !capacity.holders.some(rows => rows.some(row => row.source === 'fusion' && row.threadId === id)))
+            throw new Error('Codex Fusion Worker 并发已满，请等待席位释放后再发送');
+        }
         fusion.starting = true;
         fusion.startedAt = Date.now();
         delete fusion.active;
@@ -1642,11 +1644,11 @@ export const codexBackend = new CodexState({ client: new CodexClient({ socket: c
 // Before the Fusion observer records an attempt, the backend owns admission.
 registerDispatchActivity('fusion-backend', app => app && app !== 'codex' ? [] : [...codexBackend.fusionProfiles]
   .flatMap(([threadId, binding]) => {
-    const { starting, startedAt, owner, observedAt, revision, active } = binding;
+    const { starting, startedAt, owner, pool, observedAt, revision, active } = binding;
     const thread = codexBackend.threads.get(threadId);
     const turn = busyTurn(thread);
     if (!starting && (!turn || thread.disconnected || revision === thread.revision && active === false)) return [];
-    return [{ id: threadId, app: 'codex', owner, threadId, project: thread?.cwd,
+    return [{ id: threadId, app: 'codex', owner, pool, threadId, project: thread?.cwd,
       status: starting ? 'submitting' : 'running', boundAt: startedAt,
       nativeTurnId: turn?.id, connectionGeneration: codexBackend.client.generation,
       nativeObservedAt: Math.max(observedAt || 0, thread?.observedAt || 0) || undefined }];

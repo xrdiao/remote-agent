@@ -172,7 +172,6 @@
       "backend": {
         "transport": "codex:app-server",
         "windowId": "backend",
-        "sharedMainCapacity": true,
         "controller": true,
         "worker": true
       }

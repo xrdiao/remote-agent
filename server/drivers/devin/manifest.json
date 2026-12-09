@@ -163,7 +163,6 @@
       "backend": {
         "transport": "devin:acp",
         "windowId": "backend",
-        "sharedMainCapacity": true,
         "controller": true,
         "worker": true
       }

@@ -73,7 +73,7 @@ impl Ledger {
         Ok(json!({"pointers":pointers,"documents":documents,"issues":issues}))
     }
 
-    pub fn document_commit(&mut self, input: &Value) -> Result<Value> {
+    pub fn document_commit(&mut self, input: &Value, worker_limit: u64) -> Result<Value> {
         let name = collection(input)?;
         let key = required(input, "key")?;
         let owner = required(input, "owner")?;
@@ -103,7 +103,7 @@ impl Ledger {
             }
         }
         if let Some(activity) = input.get("activity") {
-            store_session_activity(&tx, &format!("{}{key}",seats_prefix(name)), activity)?;
+            store_session_activity(&tx, &format!("{}{key}",seats_prefix(name)), activity, worker_limit)?;
         }
         tx.execute("INSERT INTO documents VALUES (?1,?2,?3,?4)
             ON CONFLICT(collection,key) DO UPDATE SET revision=excluded.revision,payload=excluded.payload",

@@ -297,7 +297,7 @@ export const backgroundCodex = {
       : undefined;
     try {
       context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
-        config: { 'mcp_servers.ra-fusion': { ...config, ...(internalTools && { tools: internalTools }) } } }, run.deviceId);
+        config: { 'mcp_servers.ra-fusion': { ...config, ...(internalTools && { tools: internalTools }) } } }, run.deviceId, 'main');
       await codexBackend.withWriter(threadId, async thread => {
         if (run.projectScoped && !binding.approval_initialization && !thread.turns.length) {
           const approval = await this.initializeApproval(binding, run.main.approvalMode);

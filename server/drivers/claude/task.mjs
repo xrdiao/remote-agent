@@ -166,8 +166,9 @@ export function createClaudeTaskAdapter(definition, {
       if (recovered) return observation(exact, messageId, recovered);
     }
     let accepted = false;
+    let session;
     try {
-      await driver.session.readSession(exact, { allowArchived: true });
+      session = await driver.session.readSession(exact, { allowArchived: true });
       accepted = (await driver.session.readHistory(exact)).some(row => matchesUser(row, exact.threadId, messageId));
       if (accepted && turn && !turn.finished) {
         turn.accept('sdk_history');
@@ -179,7 +180,9 @@ export function createClaudeTaskAdapter(definition, {
     const reason = request.task?.pending ? 'claude_pending_callback_not_live'
       : accepted ? 'claude_history_has_prompt_without_terminal_proof'
         : turn?.snapshot().reason || 'claude_exact_receipt_unavailable';
-    const detached = !turn && request.task?.native_message_id === messageId;
+    const detached = !turn && request.task?.native_message_id === messageId
+      && (!request.options?.occupancy || session && (await state.nativeOwner(exact)).state === 'clear'
+        && !state.busy(exact.threadId));
     return observation(exact, accepted || detached ? messageId : undefined, { state: 'unknown', reason, detached, requestId });
   }
 

@@ -141,6 +141,30 @@ export function createCodexTaskAdapter(definition) {
     send,
     steer: (binding, input, context) => send(binding, { ...input, when: 'now' }, context),
     readProgress: observe,
+    async readArchivedOccupancy(binding, task) {
+      if (binding.windowId !== 'backend' || !binding.threadId || !task.native_turn_id) return null;
+      const { codexBackend } = await import('../app-server/state.mjs');
+      const metadata = await codexBackend.readNativeMetadata(binding.threadId, { timeout: 5000 }).catch(() => null);
+      const archived = row => row?.id === binding.threadId && samePath(row.cwd, binding.projectPath)
+        && /[\\/]archived_sessions[\\/]/.test(row.path || '');
+      if (!archived(metadata)) return null;
+      const thread = await codexBackend.readNativeThread(binding.threadId, AbortSignal.timeout(8000)).catch(() => null);
+      if (!archived(thread)) return null;
+      if (thread.status?.type === 'active' || thread.turns.some(turn => turn.status === 'inProgress')
+          || [...codexBackend.requests.values()].some(request => request.params?.threadId === binding.threadId))
+        return { exact: false, occupancy: 'active' };
+      const terminal = new Map([['completed', 'COMPLETED'], ['failed', 'FAILED'], ['interrupted', 'CANCELLED']]);
+      if (!thread.turns.every(turn => terminal.has(turn.status))) return null;
+      const turn = thread.turns.find(turn => turn.id === task.native_turn_id);
+      if (!turn) return { exact: false, occupancy: 'archived' };
+      const user = turn.items.find(item => item.type === 'userMessage' && item.clientId === task.native_request_id);
+      if (!user || task.native_message_id !== `${binding.threadId}:user-message:${user.clientId}`)
+        return { exact: false, occupancy: 'archived' };
+      const reply = turn.items.findLast(item => item.type === 'agentMessage' && typeof item.text === 'string');
+      return { occupancy: 'archived', exact: true, state: terminal.get(turn.status),
+        native_turn_id: turn.id, native_message_id: task.native_message_id,
+        ...(reply && { output: reply.text.slice(0, 16000), native_result_id: reply.id }) };
+    },
     reconcile(binding, input, context) {
       return input.task ? observe(binding, input, context) : null;
     },

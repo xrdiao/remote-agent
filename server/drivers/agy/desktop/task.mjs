@@ -54,12 +54,22 @@ export function agyDesktopOperations(definition, driver = agyDesktopDriver, runt
     };
     return result;
   }
-  function observe(binding, { task, args }, context) {
+  async function observe(binding, { task, args, options }, context) {
     context.assertDevice?.();
     if (!allowed(context, binding.projectPath, binding.threadId)) denied('session_not_allowed');
     const turn = runtime.find(binding, task?.native_request_id || args?.operation_id);
-    if (!turn?.accepted) return { binding, state: 'unknown', dispatchLiveness: 'gone',
-      reason: turn?.reason || 'agy_desktop_original_receipt_unavailable', proof: evidence('observation', binding) };
+    if (!turn?.accepted) {
+      if (options?.occupancy) {
+        const rows = await driver.session.listSessions(binding.projectPath).catch(() => []);
+        const native = rows.find(row => row.sessionId === binding.threadId && row.cwd === binding.projectPath);
+        if (native?.busy || native?.waiting || runtime.active?.binding.threadId === binding.threadId)
+          return { binding, state: 'running', proof: evidence('observation', binding) };
+        return { binding, state: 'unknown', dispatchLiveness: native ? 'idle' : 'unavailable',
+          proof: evidence('observation', binding) };
+      }
+      return { binding, state: 'unknown', dispatchLiveness: 'gone',
+        reason: turn?.reason || 'agy_desktop_original_receipt_unavailable', proof: evidence('observation', binding) };
+    }
     return { ...observed(turn, 'observation'), state: turn.state, accepted: true, output: turn.output,
       ...(['running', 'waiting'].includes(turn.state) && { activeTurn: desktopIds(turn) }),
       ...(turn.state === 'unknown' && { dispatchLiveness: 'gone' }) };

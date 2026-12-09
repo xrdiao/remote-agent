@@ -9,6 +9,12 @@ export function dispatchLimit(app) {
   return limit;
 }
 
+export function fusionWorkerLimit() {
+  const limit = readConfig().fusionWorkerConcurrency ?? 3;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw Error('invalid_fusion_worker_concurrency');
+  return limit;
+}
+
 export function dispatchSeatKey(app, row, source) {
   const identified = taskSessionKey(app, row);
   const key = identified || JSON.stringify(['activity', source, row.id ?? row.task_id ?? row.taskId]);

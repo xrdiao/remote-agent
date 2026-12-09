@@ -10,7 +10,7 @@ import { outputPreview, storedTaskOutput, storedTaskView, taskStatusView, unknow
 import { publicDispatchSlots } from './dispatch-capacity.mjs';
 
 const actions = new Set(['submit_task','get_task','list_tasks','read_task_output','operation_status',
-  'approve_task','cancel_task','retry_task']);
+  'approve_task','cancel_task','retry_task','list_task_occupancy','settle_task_occupancy']);
 const historicalTaskReceipts = new Set(['create_task', 'start_task', 'reconcile_task']);
 
 const taskProjectAllowed = project => workspaceAllowsSession({ workspace: project });
@@ -105,6 +105,18 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
       return { app: task.app, project_path: task.project };
     },
     async run(access, action, input, options) {
+      if (action === 'list_task_occupancy') return request(access, action, input, options);
+      if (action === 'settle_task_occupancy') {
+        options.beforeKernelWrite?.();
+        let result;
+        try {
+          result = await request(access, action, { task_id: input.task_id, client_request_id: options.clientRequestId }, options);
+        } catch (error) {
+          if (error.code === 'kernel_unavailable') error.retry = 'query_original';
+          throw error;
+        }
+        return { ...result, computer_id: computerId(), device_id: access.device.id };
+      }
       if (action === 'get_task') return projectTask(await readRow(access, input.task_id, options, true), true);
       if (action === 'read_task_output') return storedTaskOutput(
         await readRow(access, input.task_id, options, false), input.if_version);

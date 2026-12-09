@@ -27,6 +27,7 @@ const codes = new Set([
   'unknown_action', 'invalid_action', 'invalid_receipt_reference', 'invalid_client_request_id', 'client_request_id_required', 'invalid_continue_task_id', 'invalid_wait_ms',
   'event_access_denied', 'event_subscription_limit', 'event_store_unavailable', 'event_receipt_unavailable',
   'event_receipt_conflict', 'invalid_event_parameters', 'unconfirmed_outcome', 'task_poll_busy', 'request_cancelled', 'no_reusable_session', 'ambiguous_reusable_session',
+  'task_occupancy_active', 'task_occupancy_unconfirmed',
   'native_session_claimed', 'task_occupancy_unavailable', 'task_continuation_mismatch',
   'tuple_mismatch', 'tuple_unconfirmed', 'target_busy', 'invalid_dispatch_concurrency', 'durable_dispatch_not_authorized', 'dispatch_capacity_full', 'transfer_not_found', 'transfer_authorization_lost', 'transfer_distinct_peer_required', 'transfer_hub_required',
   'transfer_platform_unsupported', 'transfer_source_unavailable', 'transfer_ticket_unavailable', 'transfer_source_changed',

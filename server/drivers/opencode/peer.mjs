@@ -64,7 +64,7 @@ const holdsDispatch = row => ['opening', 'open', 'stopped'].includes(row?.phase)
 const occupiesDispatch = row => holdsDispatch(row) && !row.occupancyRelease;
 const peerApp = 'opencode';
 registerDispatchActivity('native-peer', app => app === peerApp ? Object.values(journal()).filter(holdsDispatch)
-  .map(row => ({ id: row.id, taskId: row.id, app: peerApp, threadId: row.threadId, owner: row.grant,
+  .map(row => ({ id: row.id, taskId: row.id, pool: 'fusion', app: peerApp, threadId: row.threadId, owner: row.grant,
     project: row.root, status: row.occupancyRelease ? 'unknown' : row.phase, reason: row.occupancyRelease?.reason || row.submission,
     boundAt: row.submittedAt || row.createdAt, nativeObservedAt: row.nativeObservedAt,
     nativeMessageId: row.messageId, occupies: occupiesDispatch(row) })) : [],
@@ -196,7 +196,7 @@ function reconcilePeerJobs(hint) {
 async function openWithSeat(grant, jobId, binding, publishHolder) {
   let pending;
   const admission = coordinateDispatchSeat({ app: peerApp, source: 'native-peer', id: jobKey(grant, jobId),
-    device: grant.id, binding }, () => { pending = publishHolder(); });
+    device: grant.id, binding, pool: 'fusion' }, () => { pending = publishHolder(); });
   if (admission.admitted) { await pending; return; }
   const { app, limit, inUse, available } = admission.capacity;
   return { jobId, state: admission.reason === 'dispatch_capacity_full' ? admission.reason : 'dispatch_queue_pending',
@@ -211,7 +211,7 @@ export async function peerNativeAction(grant, action, args = {}) {
   const id = args.jobId, key = jobKey(grant, id);
   const previousId = action === 'agent-open' ? args.previousJobId : undefined;
   const previousKey = previousId === undefined ? '' : jobKey(grant, previousId);
-  if (action === 'agent-open' && !journal()[key]) await reconcileDispatchCapacity({ app: peerApp });
+  if (action === 'agent-open' && !journal()[key]) await reconcileDispatchCapacity({ app: peerApp, pool: 'fusion' });
   const rows = journal(), lockOwner = rows[key] || rows[previousKey];
   return sequential(lockOwner ? jobKey(grant, lockOwner.sessionOwnerJobId || lockOwner.id) : key, async () => {
     if (action === 'agent-open') {

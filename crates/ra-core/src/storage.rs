@@ -578,6 +578,8 @@ mod host_journal;
 
 #[path = "client_seats.rs"]
 mod client_seats;
+#[path = "task_occupancy.rs"]
+mod task_occupancy;
 
 #[path = "task_index.rs"]
 mod task_index;

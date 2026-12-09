@@ -64,16 +64,28 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
   if (!authority?.device_id || !uuid.test(operationId || '') || !uuid.test(attemptId || '') ||
       !uuid.test(taskId || '') || task?.task_id !== taskId || task.device !== authority.device_id)
     throw Error('native_observation_identity_mismatch');
-  const device = getValidDevice(authority.device_id);
+  const identity = { operation_id: operationId, attempt_id: attemptId, task_id: taskId };
+  const adapter = await import('./native-apps.mjs');
+  const occupancyCheck = method === 'driver_observe' && params.occupancy_check === true;
+  let device;
+  try { device = getValidDevice(authority.device_id); }
+  catch (error) {
+    if (!occupancyCheck || error.message !== 'device_pairing_revoked') throw error;
+    // This is the original driver's binding key. It carries no routing or write authority.
+    device = { id: authority.device_id, offline: true };
+  }
   const assertDevice = () => getValidDevice(device.id);
+  const queried = { ...identity, thread_id: task.thread_id, native_request_id: task.native_request_id };
+  if (occupancyCheck) {
+    const archived = await adapter.readArchivedTaskOccupancy(device, task);
+    if (archived) return { ...queried, ...archived };
+  }
   const workspace = await fs.realpath(localFilePath(task.project));
   if (!samePath(workspace, task.project) || !workspaceAllowsSession({ workspace })) throw Error('task_project_outside_paired_root');
   if (authority.workspace_scope && samePath(workspace, authority.workspace_scope) === false) {
     const relative = path.relative(authority.workspace_scope, workspace);
     if (relative.startsWith('..') || path.isAbsolute(relative)) throw Error('task_project_outside_paired_root');
   }
-  const identity = { operation_id: operationId, attempt_id: attemptId, task_id: taskId };
-  const adapter = await import('./native-apps.mjs');
   if (method === 'driver_observe') {
     if (!hasTaskAddress(task.app, task.window_id, task.thread_id)) throw Error('native_receipt_missing');
     if (!task.native_message_id) {
@@ -97,9 +109,10 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
         native_turn_id: progress.nativeTurnId, command_approval: progress.commandApproval };
     }
     const progress = await adapter.readTaskNativeProgress(device, task, {
-      terminalOnly: false, occupancy: task.rust_recovery_pending === true,
+      terminalOnly: false, occupancy: occupancyCheck || task.rust_recovery_pending === true,
+      ...(occupancyCheck && { recoverWriter: params.automatic === true && !device.offline && task.rust_recovery_pending !== true }),
     });
-    const exact = progress.lastUserMessageId === task.native_message_id && (progress.exactCompletion || progress.confirmedFailure
+    const exact = progress.lastUserMessageId === task.native_message_id && (progress.confirmedCompletion || progress.confirmedFailure
       || progress.confirmedCancellation || progress.exactActive || !!progress.pending?.native);
     return { ...identity, exact, thread_id: task.thread_id, native_message_id: progress.lastUserMessageId,
       native_request_id: task.native_request_id, native_turn_id: progress.nativeTurnId,
@@ -107,9 +120,10 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
       state: !exact ? 'UNKNOWN' : progress.confirmedCompletion ? 'COMPLETED' : progress.confirmedFailure ? 'FAILED'
         : progress.confirmedCancellation ? 'CANCELLED' : progress.pending ? 'WAITING' : 'RUNNING',
       pending: progress.pending, output: progress.text, error: progress.errorCode,
-      ...(task.rust_recovery_pending === true && {
-        occupancy: progress.adapterDetached || progress.nativeGone ? 'detached'
-          : progress.nativeIdle || progress.dispatchOccupancy === 'clear' ? 'idle' : undefined,
+      ...((occupancyCheck || task.rust_recovery_pending === true) && {
+        occupancy: progress.busy || progress.waiting || progress.exactActive || progress.dispatchOccupancy === 'occupied' ? 'active'
+          : progress.adapterDetached || progress.nativeGone ? 'detached'
+            : progress.nativeIdle || progress.dispatchOccupancy === 'clear' ? 'idle' : undefined,
       }),
       native_submission: progress.nativeSubmission };
   }

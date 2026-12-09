@@ -74,10 +74,17 @@ function createAgyAcpTaskAdapter(definition, { runtime = agy, driver = createAgy
     const task = request.task;
     const requestId = task?.native_request_id || task?.dispatch_boundary?.request_id || request.args?.operation_id;
     const turn = idValue(requestId) && runtime.find(exact, requestId);
-    if (!turn || !turn.accepted && turn.state !== 'failed') return {
-      binding: exact, state: 'unknown', reason: turn?.reason || 'agy_original_receipt_unavailable',
-      dispatchLiveness: 'gone', proof: evidence('observation', exact),
-    };
+    if (!turn || !turn.accepted && turn.state !== 'failed') {
+      let liveness = 'gone';
+      if (request.options?.occupancy) {
+        try { liveness = await driver.session.readSession(exact) ? 'idle' : 'unavailable'; }
+        catch (error) { liveness = error.code === 'native_session_missing' ? 'gone' : 'unavailable'; }
+        if (runtime.active.has(exact.threadId))
+          return { binding: exact, state: 'running', proof: evidence('observation', exact) };
+      }
+      return { binding: exact, state: 'unknown', reason: turn?.reason || 'agy_original_receipt_unavailable',
+        dispatchLiveness: liveness, proof: evidence('observation', exact) };
+    }
     const ids = turnIds(turn);
     const pending = acpTaskQuestion(turn, ids) || pendingPermission(turn, ids);
     return acpTaskObservation({ binding: exact, task, turn, ids, pending, requestId: turn.requestId, projection: {

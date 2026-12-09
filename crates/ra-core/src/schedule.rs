@@ -38,7 +38,7 @@ impl Ledger {
                     UNION SELECT json_extract(source.value,'$[2]') FROM json_each(?3,'$.occupied') AS source
                     WHERE json_extract(source.value,'$[0]')=queued.device AND json_extract(source.value,'$[1]')=queued.app
                     UNION SELECT json_extract(source.value,'$[1]') FROM json_each(?3,'$.shared') AS source
-                    WHERE json_extract(source.value,'$[0]')=queued.app
+                    WHERE json_extract(source.value,'$[0]')=queued.app AND json_extract(source.value,'$[2]')='ordinary'
                    )) < ?2
                AND NOT EXISTS (SELECT 1 FROM json_each(?3,'$.shared') AS source
                     WHERE json_extract(source.value,'$[0]')=queued.app
@@ -110,15 +110,19 @@ impl Ledger {
 
     pub fn next_dispatch_observation(&self, after: i64) -> Result<Option<(i64, Value)>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT rowid,id,json_extract(payload,'$.rust_dispatch.authority') FROM tasks
+            "SELECT rowid,id,json_extract(payload,'$.rust_dispatch.authority'),state,
+                    coalesce(json_extract(payload,'$.native_message_id'),'')<>'' FROM tasks
              WHERE rowid>?1 AND archived=0
                AND (state IN ('ACKNOWLEDGED','RUNNING','WAITING')
-                 OR (state='UNKNOWN' AND json_extract(payload,'$.rust_recovery_pending')=1))
-               AND json_type(payload,'$.rust_dispatch.authority')='object'
+                 OR (state='UNKNOWN' AND json_extract(payload,'$.rust_recovery_pending')=1
+                   AND json_type(payload,'$.rust_dispatch.authority')='object'))
              ORDER BY rowid LIMIT 1"
         )?;
-        let row: Option<(i64, String, String)> = stmt.query_row([after],
-            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional()?;
-        row.map(|(rowid,id,authority)| Ok((rowid,json!({"authority":parse(authority)?,"task_id":id})))).transpose()
+        let row: Option<(i64, String, Option<String>, String, bool)> = stmt.query_row([after],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).optional()?;
+        row.map(|(rowid,id,authority,state,has_message)| {
+            let authority = authority.map(parse).transpose()?;
+            Ok((rowid,json!({"authority":authority,"task_id":id,"state":state,"has_message":has_message})))
+        }).transpose()
     }
 }

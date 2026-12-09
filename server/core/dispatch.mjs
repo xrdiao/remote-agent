@@ -1,9 +1,9 @@
 import { compareDispatchWaiters, dispatchCapacity, dispatchWaiterHeads } from './dispatch-capacity.mjs';
 import { dispatchSeatKey } from './dispatch-policy.mjs';
 
-export function dispatchAdmission({ app, source, id, device, binding }) {
-  const capacity = dispatchCapacity(app, { details: true });
-  const waiters = dispatchWaiterHeads(app);
+export function dispatchAdmission({ app, source, id, device, binding, pool = 'ordinary' }) {
+  const capacity = dispatchCapacity(app, { details: true, pool });
+  const waiters = dispatchWaiterHeads(app, pool);
   const reject = reason => ({ admitted: false, reason, capacity });
   if (!waiters.complete) return reject('dispatch_capacity_unconfirmed');
   if (!capacity.available) return reject('dispatch_capacity_full');
@@ -11,7 +11,7 @@ export function dispatchAdmission({ app, source, id, device, binding }) {
   if (first && (first.id !== id || first.source !== source || first.owner && first.owner !== device))
     return reject('dispatch_queue_pending');
   const key = dispatchSeatKey(app, { ...binding, id }, source);
-  if (capacity.holders.some(group => group.some(row => dispatchSeatKey(app, row, row.source) === key)))
+  if (capacity.sessionHolders.some(row => dispatchSeatKey(app, row, row.source) === key))
     return reject('session_busy_or_waiting');
   return { admitted: true, capacity };
 }

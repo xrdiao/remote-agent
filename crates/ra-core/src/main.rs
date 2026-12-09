@@ -31,6 +31,7 @@ struct Core {
     sqlite_settings: Value,
     capacity: Mutex<Capacity>,
     dispatch_limit: u64,
+    fusion_worker_limit: u64,
     driver_phase_fences: bool,
     cancel_confirmation_ms: u64,
     generation: String,
@@ -67,6 +68,10 @@ impl Core {
         if matches!(method, "cancel_task" | "approve_task") {
             return self.control(method.to_owned(), params.clone()).await;
         }
+        if method == "settle_task_occupancy" {
+            return self.check_task_occupancy(params.clone(), false).await
+                .map(|value| value.unwrap_or(Value::Null));
+        }
         if method == "get_task" && params["observe"] != false {
             return self.observe(params.clone()).await;
         }
@@ -94,7 +99,7 @@ impl Core {
         let method = method.to_owned();
         let params = params.clone();
         let read_only = matches!(method.as_str(), "get_task" | "list_tasks" | "capacity_snapshot"
-            | "operation_status" | "receipt_binding" | "event_read" | "check_transition"
+            | "operation_status" | "receipt_binding" | "event_read" | "check_transition" | "list_task_occupancy"
             | "document_snapshot" | "operation_scan_external" | "external_send_replay"
             | "grant_activations" | "grant_work" | "grant_can_activate" | "grant_verify");
         self.with_ledger(read_only, move |core, ledger| core.dispatch_local(ledger, &method, &params)).await
@@ -108,7 +113,7 @@ impl Core {
         if method == "operation_scan_external" { return ledger.scan_external_operations(params); }
         if method == "operation_cas_external" { return ledger.compare_and_set_external_operations(params); }
         if method == "document_snapshot" { return ledger.document_snapshot(params); }
-        if method == "document_commit" { return ledger.document_commit(params); }
+        if method == "document_commit" { return ledger.document_commit(params,self.fusion_worker_limit); }
         let access = Authority::read(method, params)?;
         if method == "check_transition" {
             contract::check_transition(wire::required(params,"entity")?, wire::required(params,"from")?, wire::required(params,"to")?)?;
@@ -161,6 +166,7 @@ impl Core {
                 Ok(reply)
             }
             "operation_status" => ledger.operation_status(access, params),
+            "list_task_occupancy" => ledger.list_task_occupancy(access, params),
             "receipt_binding" => ledger.receipt_binding(access,params),
             "reject_public_write" => ledger.reject_public_write(access, params),
             "event_read" => ledger.events(&self.generation, access, params),
@@ -240,6 +246,26 @@ impl Core {
         }).await
     }
 
+    async fn check_task_occupancy(self: &Arc<Self>, params: Value, automatic: bool) -> Result<Option<Value>> {
+        let before = params.clone();
+        let (prior, request) = self.with_ledger(true, move |_, ledger| {
+            if !automatic {
+                let auth = Authority::read("settle_task_occupancy", &before)?;
+                if let Some(prior) = ledger.occupancy_replay(auth,&before)? { return Ok((Some(prior),None)); }
+            }
+            Ok((None,ledger.occupancy_request(wire::required(&before,"task_id")?,automatic)?))
+        }).await?;
+        if prior.is_some() { return Ok(prior); }
+        let observed = match (&self.driver, &request) {
+            (Some(driver),Some(request)) => driver.call("driver_observe",request).await.unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        self.with_ledger(false, move |_, ledger| {
+            let actor = if automatic { None } else { Some(Authority::read("settle_task_occupancy",&params)?) };
+            ledger.settle_task_occupancy(actor,&params,request.as_ref(),&observed)
+        }).await
+    }
+
     async fn observe(self: &Arc<Self>, params: Value) -> Result<Value> {
         if let Some(driver) = self.driver.as_ref() {
             let input = params.clone();
@@ -287,6 +313,7 @@ impl Core {
 
     async fn driver_dispatch(self: &Arc<Self>, method: String, params: Value) -> Result<Value> {
         let driver = self.driver.as_ref().ok_or(Error::unavailable())?;
+        if params.get("occupancy_check").is_some() { return Err(Error::invalid("invalid_driver_request")); }
         let input = params.clone();
         let work = self.with_ledger(false, move |_, ledger| {
             ledger.driver_work(Authority::read(&method, &input)?, &method, &input)
@@ -374,9 +401,13 @@ async fn observation_worker(core: Arc<Core>) {
             if !active.insert(id.clone()) { continue; }
             let core = Arc::clone(&core);
             running.spawn(async move {
-                if let Err(error) = core.observe(request).await {
-                    eprintln!("task observation: {error}");
-                }
+                let observation = if request["state"] == "UNKNOWN"
+                    || request["has_message"] == false && request["authority"].is_object() {
+                    core.observe(request).await.map(|_| ())
+                } else {
+                    core.check_task_occupancy(request,true).await.map(|_| ())
+                };
+                if let Err(error) = observation { eprintln!("task observation: {error}"); }
                 id
             });
         }
@@ -502,6 +533,7 @@ struct Options {
     driver_phase_fences: bool,
     cancel_confirmation_ms: u64,
     capacity: u64,
+    fusion_worker_limit: u64,
 }
 
 fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
@@ -514,6 +546,7 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
     let mut driver_phase_fences = false;
     let mut cancel_confirmation_ms = 10_000;
     let mut capacity = 3;
+    let mut fusion_worker_limit = 3;
     let mut stdio = false;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;
@@ -545,6 +578,10 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
                 capacity = value.to_str().ok_or("invalid capacity")?.parse()?;
                 if !(1..=100).contains(&capacity) { return Err("invalid capacity".into()); }
             }
+            Some("--fusion-worker-capacity") => {
+                fusion_worker_limit = value.to_str().ok_or("invalid Fusion Worker capacity")?.parse()?;
+                if !(1..=100).contains(&fusion_worker_limit) { return Err("invalid Fusion Worker capacity".into()); }
+            }
             _ => return Err("unsupported command-line option".into()),
         }
     }
@@ -552,7 +589,7 @@ fn options() -> std::result::Result<Options, Box<dyn std::error::Error>> {
     if stdio && (socket.is_some() || driver_socket.is_some() || parent_pid.is_some()) || !stdio && socket.is_none() {
         return Err("provide socket paths or select stdio transport".into());
     }
-    Ok(Options { database: database.ok_or("missing --database")?, driver_catalog: driver_catalog.unwrap_or_else(|| "[]".to_owned()), socket, stdio, driver_socket, capacity, parent_pid, driver_phase_fences, cancel_confirmation_ms })
+    Ok(Options { database: database.ok_or("missing --database")?, driver_catalog: driver_catalog.unwrap_or_else(|| "[]".to_owned()), socket, stdio, driver_socket, capacity, fusion_worker_limit, parent_pid, driver_phase_fences, cancel_confirmation_ms })
 }
 
 #[cfg(target_os = "linux")]
@@ -605,8 +642,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let core = Arc::new(Core { ledger: Arc::new(tokio::sync::Mutex::new(ledger)),
         reader: Arc::new(tokio::sync::Mutex::new(reader)), sqlite_settings,
-        dispatch_limit: config.capacity, driver_phase_fences: config.driver_phase_fences,
-        cancel_confirmation_ms: config.cancel_confirmation_ms, capacity: Mutex::new(Capacity::new(config.capacity)),
+        dispatch_limit: config.capacity, fusion_worker_limit: config.fusion_worker_limit, driver_phase_fences: config.driver_phase_fences,
+        cancel_confirmation_ms: config.cancel_confirmation_ms, capacity: Mutex::new(Capacity::new(config.capacity, config.fusion_worker_limit)),
         generation: Uuid::new_v4().to_string(), driver });
     if let Some((port, frames)) = stdio {
         stdio::serve(core, port, frames).await?;

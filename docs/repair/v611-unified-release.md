@@ -1,6 +1,6 @@
 # v611 单线发布记录
 
-发布产品为 `ae24bde0529723c348bf6a93c7573fbd7353ed11`，运行时指纹为 `15202297033cbd8418cc4dc1c3862107c70096ee55fd68ddbbd311a29a3ad553`。唯一主线、各机当前进程和证据目录见 [HANDOFF](../../HANDOFF.md)。
+首轮四机发布产品为 `ae24bde0529723c348bf6a93c7573fbd7353ed11`，运行时指纹为 `15202297033cbd8418cc4dc1c3862107c70096ee55fd68ddbbd311a29a3ad553`。唯一主线、各机当前进程和证据目录见 [HANDOFF](../../HANDOFF.md)。
 
 ## 合入内容
 
@@ -28,7 +28,13 @@
 
 已有账本逐条保留。lihe 原 623 条任务、13970 条回执、11791 条请求键。NUC 原 138、2280、2145 条。sysu 原 2、7347、7280 条。Windows 原 18、1030、1008 条。lihe 的本次三条正式验证线程已归档。
 
-## 切换和回退
+## lihe 本地 Codex Worker 接入 Peer MCP
+
+lihe 后续正式加载 `7d988e74097c75c0f16c9eebdef7ba2b00469c37`，指纹 `5597a2c50e8b805dc7d44d15390e3b1d7e87c69b0557b90c80f5332e6bdf6f14`。本地 Codex Worker 在指定原生轮次挂载 `ra-peer`，沿授权和签名直连或配对 Hub 访问目标。lihe 与 sysu 实体机隔离 Hub 验收耗时 77.99 s，真实 Worker 发出 8 次 Peer 工具调用并完成读、建、哈希补丁和远端命令。丢失创建回执后用原请求键恢复，目标只写一次。主控核对目标文件 SHA-256 后交付。原始证据见 `_shots/v611-fusion-hub-sysu/verification.json`。
+
+发布目录为 `~/atest/ra-agent-workspace/v611/cut-fusion-peer-7d988e74/`，包含切换脚本、原账本备份和核验。该次回退目标为 `ae24bde0`。NUC、sysu 与 Windows DXR 延续首轮 v611。
+
+## 首轮切换和回退
 
 lihe 首次切换的 drop-in 按文件名排序先于旧 drop-in，实际工作目录仍指向旧版，Rust 探针未找到候选。旧版重新监听 3939，并从线上 MCP 读回。第二次用优先级更高的 drop-in，在启动前核对 systemd 实际工作目录，再验证 HTTP、Rust 提交和 SQLite。所有 Linux 正式切换由独立用户 unit 执行，确认前保留回退挂钩。Windows 由独立计划任务执行，正式启动动作继续沿原任务维护，源码与核心制品位于 NTFS 的既有 AppData 发布目录。
 

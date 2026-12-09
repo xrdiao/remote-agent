@@ -197,7 +197,7 @@ test('peer occupancy follows the original native job and releases when idle with
   const sent = await invoke('agent-submit', { text: 'peer idle fixture' });
   const sweep = () => reconcileDispatchClaims({ app: 'opencode', threadId, occupancy: true });
   await sweep();
-  const active = dispatchCapacity('opencode', { details: true }).holders.flat().find(row => row.threadId === threadId);
+  const active = dispatchCapacity('opencode', { details: true, pool: 'fusion' }).holders.flat().find(row => row.threadId === threadId);
   assert.equal(active.source, 'native-peer');
   assert.equal(active.nativeMessageId, sent.messageId);
   assert.ok(active.nativeObservedAt > 0);
@@ -216,7 +216,7 @@ test('peer releases a deleted native session on its first confirmed missing read
   await invoke('agent-submit', { text: 'peer deleted session fixture' });
   deleteNativeSession();
   await reconcileDispatchClaims({ app: 'opencode', threadId, occupancy: true });
-  const isolated = dispatchCapacity('opencode', { details: true }).isolated.find(row => row.threadId === threadId);
+  const isolated = dispatchCapacity('opencode', { details: true, pool: 'fusion' }).isolated.find(row => row.threadId === threadId);
   assert.equal(isolated.reason, 'native_session_missing');
 });
 

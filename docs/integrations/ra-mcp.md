@@ -287,14 +287,14 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 传输完成时，`operation_status.state` 为 `SUCCEEDED`，`result.state` 为 `COMPLETED`，并附已确认的 `offset` 和 `sha256`。失败或取消在这两层均给出对应终态。传输中断并保留检查点时，`PAUSED` 回执给出原 `transfer_id` 和已确认偏移。用 `manage_transfer` 的 `resume` 动作和新的稳定请求 ID 续传同一文件。
 
-自动派发容量按目标电脑和软件（app）配置。同一电脑的 MCP 和 Fusion 跨项目共享该软件的容量，Codex、Cursor、Devin、OpenCode 分别默认 3。使用 `dispatchConcurrencyByApp` 逐软件配置，例如 `{"codex": 3, "cursor": 3, "devin": 3}`。已有的 `dispatchConcurrency` 用作未单独配置软件的默认值。各软件独立准入，显式原生续接沿用原语义，已进入 RA 台账的续接占用计入该软件。
+普通 MCP/PWA 自动派发按目标电脑、配对设备和软件计数，默认配额 `dispatchConcurrency=3`。Fusion Worker 按宿主和软件使用独立的 `fusionWorkerConcurrency`，默认 3，配置在 Relay 启动时载入。Fusion 主控轮次按 `runId` 串行，保留同轮等待 Worker 的 `wake=inline`。普通任务、主控和 Worker 对同一原生会话仍保持互斥。
 
 具备持久派发授权时，`submit_task` 或 `retry_task` 通过原调度器进入自动派发与补位。席位满时已授权的等待任务保持 `QUEUED`，并附 `await_automatic_dispatch`。实际执行前复核原设备、OAuth 客户端、项目和原生目标。原生审批由对应软件处理。
 确认原任务 `FAILED` 或 `CANCELLED` 后，使用 `retry_task`、原任务 ID 和新的稳定请求 ID 授权一次新尝试。新任务记录 `retry_of`，在当前授权下提交或排队。不能持久等待且尚未提交的情况保留确定的准入结果。历史已准备任务可查询及取消。原任务 `UNKNOWN` 时继续沿原身份观察。
 
 `list_tasks` 的 `matched` 与 `counts` 按当前授权设备和过滤条件统计，覆盖分页前的台账记录。`active` 仅统计该设备正在执行或等待原生确认的任务。默认 attention 页略过超过一天未写入的 UNKNOWN，当前页条数可能低于 `limit`。归档任务可以用原 `task_id` 查询。沿 `next_cursor` 翻页可继续读取后面的当前任务。
 
-`list_tasks`、`list_app_capabilities` 和 `list_cluster_overview` 从同一 Rust 调度快照取得席位统计。`in_use` 是整机按应用去重的占用，`caller_in_use`、`limit` 和 `remaining_slots` 属于当前配对设备与应用，包含共享席位。跨设备占用可能大于单设备限额。拓扑的 `available` 同样表示该节点查询身份可用的设备席位。应用条目以 `capacity_scope:"host_app"` 标注整机占用，以 `limit_scope:"device_app"` 标注调用设备的限额及剩余槽位。
+`list_tasks`、`list_app_capabilities` 和 `list_cluster_overview` 从同一 Rust 调度快照取得席位统计。`in_use` 是普通池的整机按应用去重占用，`caller_in_use`、`limit` 和 `remaining_slots` 属于当前配对设备与应用。跨设备占用可能大于单设备限额。支持独立池的节点会附 `fusion_workers`，其中 `limit`、`in_use`、`remaining_slots`、`complete` 和 `capacity_scope:"host_app"` 描述该应用的 Worker 池。较早的 Peer 可能省略该对象。拓扑的 `available` 同样表示该节点查询身份可用的设备席位。应用条目以 `capacity_scope:"host_app"` 标注整机占用，以 `limit_scope:"device_app"` 标注调用设备的限额及剩余槽位。
 
 任务的 `updated` 是台账写入时间。`detail:true` 的列表视图保留查询时刻 `observed_at`，以及可用的索引与运行证据。`state_source:"native_observation"` 和 `state_observed_at` 表示这次读取获得了可关联的原生观察，详情的 `fresh` 只描述该次原生观察。终态直接返回已确认的台账结果。非终态如果本次读取缺少实时凭据，`fresh:false` 附带 `freshness_reason`。收到 `await_task_update` 时可等待任务事件，或按返回的 `suggested_wait_ms` 再确认。收到 `review_pending_approval` 时检查原审批或提问。调用回执保留原 `operation_id` 与 `task_id`，原生线程、消息、轮次和详细失败记录可用 `detail:true` 读取。
 
@@ -303,6 +303,14 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 发送处理开始之前的项目、绑定、授权或就绪检查明确失败时，任务为 FAILED；一旦开始原生发送，无法确认实际结果就保留 UNKNOWN。操作已执行但最终回执存储失败时，也必须保持未知语义与去重边界。已返回的 task ID 或原生回执可用于查询，不能据此重复派工。
 
 `retry_task` 只接受已明确 `FAILED` 或 `CANCELLED` 的任务，并产生一次新的尝试；应先确认失败原因及实际副作用。超时处理同样先核对状态，必要时对原任务执行确切取消，不能无限等待或自动重复发送。
+
+### 跨设备核实与结清占位
+
+使用目标 Relay 的直连 MCP 入口，并持有 `ra:control`。调用 `ra_read.list_task_occupancy` 查看本机 Rust 任务占位，可传 `app` 和 `limit`，默认 10 条。翻页时把 `next_cursor` 传入 `after`。条目只包含 `task_id`、`app`、`ledger_state` 和脱敏标记，覆盖已离线或已撤销配对设备的占位。
+
+用 `ra_control.settle_task_occupancy` 传原 `task_id` 和稳定 `client_request_id`。Relay 查询原绑定的原生状态，Rust 用同一事务核对待结清任务及保存回执。确定原生终态时保存该终态。确认归档、原生绑定消失或确已空闲但缺少终态时，在原 ID 下保留 `UNKNOWN` 和释放依据。活跃任务返回 `task_occupancy_active` 及可确认的原生状态，证据不足返回 `task_occupancy_unconfirmed`。请求只观察原生执行并结清台账，原生任务和审批保持原有权限。
+
+用 `operation_status` 传 `action:"settle_task_occupancy"` 和原请求键查回执。发现、结清回执和重复查询均只返回脱敏信息，其他设备的项目、原生标识、提示词和输出仍按原权限读取。正常启动与后台巡检沿同一证据规则自动处理。
 
 ### 应用能力与原生请求
 

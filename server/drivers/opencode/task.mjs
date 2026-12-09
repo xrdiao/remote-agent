@@ -62,7 +62,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     try { return await read(bindingDirectory(binding), opts(binding)); }
     catch (cause) { throw new TaskAdapterError('temporarily_unavailable', 'native_info_unavailable', { cause }); }
   }
-  async function verified(binding, context, write = false) {
+  async function verified(binding, context, write = false, allowArchived = false) {
     authority(context, write);
     const project = bindingDirectory(binding);
     if (binding.app !== app || binding.transportId !== transportId || binding.deviceId !== deviceId(context.device)
@@ -77,7 +77,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     });
     if (session?.id !== binding.threadId || !await sameProject(localFilePath(session.directory), project))
       mismatch('native_session_directory_mismatch');
-    if (session.time?.archived || session.parentID) mismatch('session_not_found_or_ambiguous');
+    if (session.time?.archived && !allowArchived || session.parentID) mismatch('session_not_found_or_ambiguous');
     const projected = { ...session, directory: localFilePath(session.directory) };
     state.sessions.set(session.id, projected);
     return { binding: { ...binding, projectPath: project }, row: { ...row, title: session.title, statusKnown: state.connected } };
@@ -230,7 +230,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       ...(detached && request.options?.occupancy ? { dispatchLiveness: 'gone' } : {}), proof: evidence('observation', binding,
         detached ? { nativeMessageId: messageId } : {}) });
     let selected;
-    try { selected = await verified(binding, context); }
+    try { selected = await verified(binding, context, false, request.options?.occupancy === true); }
     catch (error) { return unknown(error.code || 'native_info_unavailable', error.code === 'native_session_missing'); }
     const { binding: exact, row } = selected;
     if (task?.state === 'CANCELLED' && task.note === 'native_cancel_acknowledged'

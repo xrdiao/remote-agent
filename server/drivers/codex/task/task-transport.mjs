@@ -188,7 +188,7 @@ export async function sendNativeMessage(device, args, auth, deps) {
     }, deps);
 }
 
-export async function readTaskNativeProgress(device, row, { reconcileSubmission = false, terminalOnly = false, occupancy = false } = {}, deps) {
+export async function readTaskNativeProgress(device, row, { reconcileSubmission = false, terminalOnly = false, occupancy = false, recoverWriter = !occupancy } = {}, deps) {
   const legacy = codexLegacySubmitBoundary(row);
   const state=await readNativeProgress(device,{
     app:row.app,window_id:row.window_id,thread_id:row.thread_id,
@@ -200,7 +200,7 @@ export async function readTaskNativeProgress(device, row, { reconcileSubmission 
     reconcile_codex_send:reconcileSubmission,terminal_only:terminalOnly,
     expected_legacy_boundary:legacy,
     // Terminal-only reconciliation can also reattach the original in-flight turn.
-    recover_writer:!occupancy && !legacy && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state),
+    recover_writer:recoverWriter && !legacy && ['ACKNOWLEDGED', 'RUNNING', 'WAITING'].includes(row.state),
     observe_dispatch:occupancy,
     check_dispatch_occupancy:canInspectInterruptedRouting(row),
     expected_native_request_id:row.native_request_id,

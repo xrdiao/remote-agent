@@ -67,11 +67,14 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
         app: 'opencode', projectId: row.project.id, status: 'creating' }] });
     });
     await state.flush();
-    const occupancy = await fixture.call('capacity_snapshot', { app: 'opencode' });
-    assert.equal(occupancy.capacity[0].inUse, 2);
-    const waiting = await fixture.call('submit_task', { project_path: fixture.project, app: 'opencode',
-      prompt: 'must wait for pwa, peer, and Fusion shared seats', client_request_id: 'mixed-seat-pressure' });
-    assert.equal(waiting.task.legacy.state, 'QUEUED');
+    // Fusion's worker holders contribute to their own pool and still lock the native session.
+    const { capacity: [occupancy] } = await fixture.call('capacity_snapshot', { app: 'opencode', host_view: true });
+    assert.equal(occupancy.inUse, 0);
+    assert.equal(occupancy.fusionWorkers.inUse, 2);
+    const claim = (request, thread) => fixture.call('dispatch_claim', { app: 'opencode', source: 'regular',
+      action: 'reserve', waiter_id: request, client_request_id: request, native_ref: { thread_id: thread } });
+    assert.equal((await claim('cross-pool-blocked', 'peer-native-thread')).reason, 'session_busy_or_waiting');
+    assert.equal((await claim('ordinary-allowed', 'independent-thread')).admitted, true);
 
     const revision = run.revision;
     const pwaId = randomUUID(), taskId = randomUUID();

@@ -107,8 +107,7 @@
         "transport": "claude:agent-sdk",
         "windowId": "claude",
         "controller": true,
-        "worker": true,
-        "sharedMainCapacity": true
+        "worker": true
       }
     }
   },

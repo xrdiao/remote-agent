@@ -153,7 +153,8 @@ core = await openRustExecutionCore(DATA_DIR, {
   computerId: computerId(), sessions: device => recovery.activeSessions(device),
   agents: AGENT_REGISTRY,
   binary: process.env.RA_RUST_CORE_BIN || CONFIG.rust_core_binary,
-  capacity: CONFIG.dispatchConcurrency ?? 3, enabledDrivers: process.env.RA_DRIVERS ?? CONFIG.enabled_drivers,
+  capacity: CONFIG.dispatchConcurrency ?? 3, fusionWorkerCapacity: CONFIG.fusionWorkerConcurrency ?? 3,
+  enabledDrivers: process.env.RA_DRIVERS ?? CONFIG.enabled_drivers,
   authorizeDispatch,
 });
 taskPort = createRustMcpTaskPort(core, computerId, hubAuthority);

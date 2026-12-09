@@ -91,12 +91,15 @@ const addressing = {
 };
 
 const relayWideReads = new Set(['list_cluster_overview']);
-const forwardableAction = action => isDesktopAction(action) && !eventActions.has(action) && !relayWideReads.has(action);
+const forwardableAction = action => isDesktopAction(action) && !actionPolicy(action).localControl
+  && !eventActions.has(action) && !relayWideReads.has(action);
 
 const signatures = {
   read_file: 'read_file(path) returns sha256.', grep_files: 'grep_files(path,pattern) searches a directory.',
   get_task: 'get_task(task_id) returns status and output preview.',
   operation_status: 'operation_status(operation_id or action+client_request_id) recovers the original receipt.',
+  list_task_occupancy: 'list_task_occupancy(app,after) lists redacted local holders with ra:control.',
+  settle_task_occupancy: 'settle_task_occupancy(task_id) verifies and releases a stale local holder.',
   list_tasks: 'list_tasks(limit,cursor) pages tasks.', list_sessions: 'list_sessions(limit,cursor) pages sessions.',
   list_files: 'list_files(path,limit) lists a directory.', list_app_capabilities: 'list_app_capabilities(app) checks readiness and slots.',
   pull_events: 'pull_events(id) reads a subscription.',
@@ -785,6 +788,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!Object.hasOwn(envelope, 'action')) fail('missing_required_argument', ['action']);
     if (Object.hasOwn(envelope, 'computer_id')) {
       rejectUnknown();
+      if (actionPolicy(action).localControl) fail('unknown_action', ['action']);
       if (!allowAction(action)) fail('unknown_action', ['action']);
       return await dispatchPairedPeer(access, name, envelope, { signal, authorized, pairedHub });
     }
@@ -793,7 +797,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (reading && action === 'describe') {
       rejectUnknown();
       return describeActions(Object.hasOwn(envelope, 'params') ? envelope.params : {},
-        describedTools, action => available(action) && (hasControl(access.scope) || read.includes(action)));
+        describedTools, action => available(action) && (hasControl(access.scope) || read.includes(action) && !actionPolicy(action).localControl));
     }
     const selected = publicActionDefinition(action);
     if (!available(action) || !selected && action !== 'describe') fail('unknown_action', ['action']);
@@ -802,6 +806,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       fail('unknown_action', ['action'], { correct_tool, ...(correct_tool === 'ra_control' && !hasControl(access.scope) && { required_scope: 'ra:control' }) });
     }
     def = selected;
+    if (actionPolicy(action).localControl && (!hasControl(access.scope) || pairedAuthority)) fail('scope_required');
     inputSchema = describedByAction.get(action).inputSchema;
     rejectUnknown();
     if (!reading && !Object.hasOwn(envelope, 'params')) fail('missing_required_argument', ['params']);
@@ -956,7 +961,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (!authorized()) fail('device_pairing_revoked');
     const rust = taskPort?.handles(action);
     const rules = actionPolicy(action);
-    if (!rust && (rules.receipt === 'task' || rules.projection?.startsWith('task')))
+    if (!rust && (rules.localControl || rules.receipt === 'task' || rules.projection?.startsWith('task')))
       fail('kernel_unavailable');
     const tools = rust ? null : await loadTools();
     if (action === 'submit_task') {

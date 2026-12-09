@@ -164,7 +164,3 @@ export function taskAddressCapability(app, windowId, key) {
 export const isWindowlessUi = app => ['headless', 'api'].includes(agentDefinitions[app]?.ui?.kind);
 export const isWindowAgent = app => agentDefinitions[app]?.ui?.kind === 'window';
 export const isHeadlessAgent = app => agentDefinitions[app]?.ui?.kind === 'headless';
-export function sharesFusionMainCapacity(app, windowId) {
-  return Object.values(agentDefinitions[app]?.fusion?.routes || {})
-    .some(route => route.sharedMainCapacity && route.windowId === windowId);
-}

@@ -99,10 +99,16 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
     const id = task?.native_request_id || task?.task_id || args?.operation_id;
     const turn = runtime.find(binding, id);
     if (!turn) {
-      const row = await driver.session.readSession(binding).catch(() => null);
+      let gone = false;
+      const row = await driver.session.readSession(binding).catch(error => {
+        gone = error.code === 'native_session_missing';
+        return null;
+      });
+      const active = runtime.active.get(binding.threadId);
+      if (active && !active.terminal) return { binding, state: 'running', proof: evidence('observation', binding) };
       // History replay contains no original prompt stopReason. Do not
       // convert a partial reply into a confirmed terminal result.
-      return { binding, state: 'unknown', reason: 'grok_acp_original_receipt_unavailable', dispatchLiveness: row ? 'idle' : 'gone',
+      return { binding, state: 'unknown', reason: 'grok_acp_original_receipt_unavailable', dispatchLiveness: row ? 'idle' : gone || !request.options?.occupancy ? 'gone' : 'unavailable',
         proof: evidence('observation', binding) };
     }
     const ids = idsFor(turn), pending = acpTaskQuestion(turn, ids) || pendingPermission(turn);

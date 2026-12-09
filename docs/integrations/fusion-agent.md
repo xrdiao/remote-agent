@@ -30,13 +30,15 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 ## 实际能力边界
 
-本地原生工作流使用现有模型、席位和权限。已授权工作台的 Fusion 工具按原生方式绑定，显式 `ask` 和原生沙箱继续生效。
+本地 Fusion Worker 按宿主和软件使用独立席位池。`fusionWorkerConcurrency` 配置每种软件的 Worker 并发上限，默认 3。普通 MCP/PWA 的席位独立计算。Fusion 主控按 `runId` 串行，同一轮可用 `wake=inline` 等待 Worker。主控只登记真实原生会话占用，同一 `session:<threadId>` 在普通任务、主控和 Worker 之间保持互斥。显式 `ask` 和原生沙箱继续生效。
+
+调用 `list_app_capabilities` 查看 `dispatch.fusion_workers`，或在 `list_cluster_overview` 看各节点的 `agents[].fusion_workers`。其中 `limit`、`in_use`、`remaining_slots` 和 `complete` 描述 Worker 池。普通席位继续显示在原字段中。
 
 ### 本地 Codex Worker 直接调用 Peer MCP
 
 新建工作项时用 `fusion_submit.peer_computers` 指定授权，例如 `{"<配对电脑ID>":"write"}`。主 Agent 派工或调用方预置 `batch.tasks` 时，在本地 Codex 任务的 `peerComputers` 中选择授权电脑 ID。该工作项的授权随原工作续做，新的工作项需要单独授权。此工作台的 MCP 控制沿用发起授权的调用方。普通本机任务无需这些字段。用 `worker_targets` 和 `target` 可另外选择在目标机启动原生 Worker 的流程。
 
-本地 Codex Worker 的原生会话临时挂载 `ra-peer`。它可用 `list_peer_computers` 看名称、路线和有效权限。调用 `ra_read` 或 `ra_control` 时把 `computer_id` 放在顶层。Relay 复用已配对的签名直连或带授权的 Hub Peer，并核对当前原生线程和 Attempt。工作结束后撤下工具通道。
+本地 Codex Worker 的原生会话临时挂载 `ra-peer`。为尚未实现该挂载的 Worker 指定 `peerComputers` 会在派工时返回 `fusion_worker_peer_unsupported`。它可用 `list_peer_computers` 看名称、路线和有效权限。调用 `ra_read` 或 `ra_control` 时把 `computer_id` 放在顶层。Relay 复用已配对的签名直连或带授权的 Hub Peer，并核对当前原生线程和 Attempt。工作结束后撤下工具通道。
 
 - `access: "read"` 只允许发现和读取。`access: "write"` 还要求调用方对同一电脑授予 `write`，而且当前 Peer 路由允许控制。签名直连的目标 Relay 继续核对指纹、`agentControlDevice` 和 `agentWorkspaceRoot`，Hub 路由继续检查 `peer-grant`。每次调用都会复核源端工作项授权与当前配对。
 - 读取、创建、哈希补丁、命令、终端、文件传输及普通远端任务控制使用同一 RA MCP 契约。文件传输的源端也须列入任务授权，并满足双端传输校验。`run_command` 与终端的起始目录受目标授权校验，命令仍以目标机宿主账号权限运行。只给确需控制的任务授予写权限。

@@ -28,6 +28,9 @@ pub struct Capacity {
     limit: u64,
     durable: HashMap<(String,String),HashSet<String>>,
     shared: HashMap<String,HashSet<String>>,
+    fusion_workers: HashMap<String,HashSet<String>>,
+    shared_sessions: HashSet<(String,String)>,
+    fusion_worker_limit: u64,
 }
 
 fn domain(auth: Authority<'_>, args: &Value) -> Result<[String; 4]> {
@@ -43,8 +46,10 @@ fn address(row: &Value) -> Option<&str> {
 }
 
 impl Capacity {
-    pub fn new(limit: u64) -> Self {
-        Self { reports: HashMap::new(), claims: HashMap::new(), replays: HashMap::new(), limit, durable: HashMap::new(), shared: HashMap::new() }
+    pub fn new(limit: u64, fusion_worker_limit: u64) -> Self {
+        Self { reports: HashMap::new(), claims: HashMap::new(), replays: HashMap::new(), limit,
+            durable: HashMap::new(), shared: HashMap::new(), fusion_workers: HashMap::new(),
+            shared_sessions: HashSet::new(), fusion_worker_limit }
     }
 
     fn occupied(&self, device: &str, app: &str) -> HashSet<String> {
@@ -72,10 +77,19 @@ impl Capacity {
         seats
     }
 
-    pub fn set_durable(&mut self, rows: Vec<(String,String,String)>, shared: Vec<(String,String)>) {
+    pub fn set_durable(&mut self, rows: Vec<(String,String,String)>, shared: Vec<(String,String,String)>) {
         self.durable.clear();
         self.shared.clear();
-        for (app,seat) in shared { self.shared.entry(app).or_default().insert(seat); }
+        self.fusion_workers.clear();
+        self.shared_sessions.clear();
+        for (app, seat, pool) in shared {
+            if seat.starts_with("session:") { self.shared_sessions.insert((app.clone(), seat.clone())); }
+            match pool.as_str() {
+                "ordinary" => { self.shared.entry(app).or_default().insert(seat); }
+                "fusion" => { self.fusion_workers.entry(app).or_default().insert(seat); }
+                _ => (),
+            }
+        }
         for (device,app,seat) in rows {
             self.durable.entry((device,app)).or_default().insert(seat);
         }
@@ -126,8 +140,11 @@ impl Capacity {
                 occupied.extend(self.all_occupied(owner, id));
             }
             let complete = self.reports.iter().filter(|(owner, _)| owner[2] == id).all(|(_, report)| report.complete);
+            let fusion_in_use = self.fusion_workers.get(id).map_or(0, |seats| seats.len() as u64);
             row["hostInUse"] = json!(occupied.len());
             row["hostComplete"] = json!(complete);
+            row["fusionWorkers"] = json!({"limit":self.fusion_worker_limit,"inUse":fusion_in_use,
+                "available":self.fusion_worker_limit.saturating_sub(fusion_in_use),"complete":true});
         }
         snapshot
     }
@@ -185,7 +202,13 @@ impl Capacity {
                     json!({"admitted":false, "reason":"dispatch_capacity_full"})
                 } else if first.is_some_and(|(scope, row)| **scope != owner || string(row,"id") != Some(id)) {
                     json!({"admitted":false, "reason":"dispatch_queue_pending"})
-                } else if address(binding).is_some_and(|thread| active.contains(&format!("session:{thread}"))) {
+                } else if address(binding).is_some_and(|thread| {
+                    let seat = format!("session:{thread}");
+                    self.shared_sessions.contains(&(app.clone(), seat.clone())) || active.contains(&seat)
+                        || self.durable.iter().any(|((_, held_app), seats)| held_app == app && seats.contains(&seat))
+                        || self.dispatch_constraints()["occupied"].as_array().is_some_and(|rows|
+                            rows.iter().any(|row| row[1] == *app && row[2] == seat))
+                }) {
                     json!({"admitted":false, "reason":"session_busy_or_waiting"})
                 } else {
                     let claim_id = Uuid::new_v4().to_string();
