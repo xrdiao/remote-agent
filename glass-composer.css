@@ -24,11 +24,17 @@ body:is(.chatmode, .term) .composerBox:focus-within {
 /* The normal footer space still anchors the status bars and the scroll controls.
    The list alone extends into that space, with matching padding for the last item. */
 body.conv.chatmode:is(.split, :not(.land, .wide)) > footer {
-  background: transparent;
+  background: linear-gradient(
+    to top,
+    var(--bg) 0%,
+    var(--bg) calc(max(10px, env(safe-area-inset-bottom)) + 24px),
+    color-mix(in srgb, var(--bg) 78%, transparent) 68%,
+    transparent 100%
+  );
   pointer-events: none;
 }
-body.conv.chatmode:is(.split, :not(.land, .wide)) > footer > .composerBox { pointer-events: auto; }
-body.conv.chatmode:is(.split, :not(.land, .wide)):not(:has(:is(#qnBar, #queueBar, #actionBar).show)) #list:not(.fs-active) {
+body.conv.chatmode:is(.split, :not(.land, .wide)) > footer > :is(.composerBox, .attachmentRow, #mentionBox) { pointer-events: auto; }
+body.conv.chatmode:is(.split, :not(.land, .wide)):not(:has(:is(#qnBar, #queueBar, #actionBar).show)) #list {
   margin-bottom: calc(-1 * var(--composer-overlap, 0px));
   padding-bottom: calc(20px + var(--composer-overlap, 0px));
   scroll-padding-bottom: var(--composer-overlap, 0px);
