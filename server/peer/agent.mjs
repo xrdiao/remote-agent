@@ -53,9 +53,17 @@ async function request(target, kind, input, signal) {
     throw new PeerError(response.status, 'peer_direct_unavailable');
   }
   const value = response.value;
-  const { source, args: [replyNonce, result, error], valid } = readSignedPeer(value || {}, replyDomain, 7, 'Agent 回执');
-  if (source !== target || replyNonce !== nonce || !valid(value.publicKey, { checkFingerprint: true }))
-    throw new PeerError(502, 'peer_direct_result_unconfirmed');
+  const unconfirmed = reason => Object.assign(new PeerError(502, 'peer_direct_result_unconfirmed'), { peerDiagnostic: reason });
+  let reply;
+  try { reply = readSignedPeer(value || {}, replyDomain, 7, 'Agent 回执'); }
+  catch { throw unconfirmed('reply_envelope_invalid'); }
+  const { source, args: [replyNonce, result, error], valid } = reply;
+  if (source !== target) throw unconfirmed('reply_source_mismatch');
+  if (replyNonce !== nonce) throw unconfirmed('reply_nonce_mismatch');
+  let verified;
+  try { verified = valid(value?.publicKey, { checkFingerprint: true }); }
+  catch { throw unconfirmed('reply_signature_or_fingerprint_invalid'); }
+  if (!verified) throw unconfirmed('reply_signature_or_fingerprint_invalid');
   if (error) throw new PeerError(409, error);
   return result;
 }
@@ -67,9 +75,12 @@ export async function invokeDirectPeer(_device, invocation, { signal, scope } = 
   try { return await request(invocation.computer_id, 'invoke', { invocation, scope: permitted }, signal); }
   catch (error) {
     const name = error instanceof PeerError ? error.message : 'peer_direct_result_unconfirmed';
+    const diagnostic = error.peerDiagnostic || (!(error instanceof PeerError) ? 'internal_exception' : undefined);
+    if (diagnostic) console.warn('[peer-agent] result unconfirmed', { target: invocation.computer_id,
+      action: invocation.action, reason: diagnostic });
     if ((invocation.tool === 'ra_control' || invocation.action === 'operation_status') && error.status !== 403)
-      return hubUnknown(invocation.params?.operation_id, invocation);
-    return hubPacket({ error: name });
+      return hubUnknown(invocation.params?.operation_id, invocation, diagnostic);
+    return hubPacket({ error: name, ...(diagnostic && { diagnostic }) });
   }
 }
 

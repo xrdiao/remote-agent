@@ -292,6 +292,9 @@ export function newFusionAttempt(controller, task, assignment, kind = 'task') {
     effort: assignment?.effort ?? controller.main.effort, created: Date.now(), status: 'queued', submission: 'not_submitted', bindingId: '',
     native: null, acceptedAt: null, endedAt: null, result: null, usage: null, baseline: null, changes: null };
   if (kind === 'main') attempt.workExecutions = [];
+  if (task && ['read', 'write'].includes(task.access)) attempt.permissions = {
+    access: task.access, scope: structuredClone(task.scope), peerGrants: structuredClone(task.peerGrants ?? []),
+  };
   controller.attempts.push(attempt);
   if (task) { task.attemptIds.push(attempt.id); task.status = 'queued'; }
   return attempt;

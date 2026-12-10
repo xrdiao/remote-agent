@@ -59,6 +59,48 @@ async function confirmFusionCatalog(client, threadId, channel, tools, serverName
     throw failure(last);
   } finally { client.off('notification', onStatus); }
 }
+// Use the native resolved configuration, never edit the user's TOML. Detect
+// known RA aliases and RA CLI entry points even when the user renames them.
+export function fusionRaAliases(config, managedName) {
+  return Object.entries(config?.mcp_servers ?? {}).filter(([name, entry]) => {
+    if (name === managedName) return false;
+    const normalized = name.toLowerCase().replaceAll('_', '-');
+    return /^(?:ra$|ra-(?:peer|mcp|fusion)(?:-|$)|remote-agent(?:-|$))/.test(normalized)
+      || /(?:^|[\\/])(?:peer-mcp|ra-mcp|remote-agent)(?:[.\\/]|$)/i.test(
+        [entry?.command, ...(Array.isArray(entry?.args) ? entry.args : []), entry?.url].filter(Boolean).join(' '));
+  }).map(([name]) => name);
+}
+
+export function fusionWorkerNativeProfile(config, server, channelConfig, approvals, permissions, approvalMode) {
+  const aliases = fusionRaAliases(config, server);
+  // Dotted names are interpreted as paths by the native config override parser.
+  // Do not try to rewrite an ambiguous server name; fail closed.
+  if (aliases.some(name => !/^[A-Za-z0-9_-]+$/.test(name))) throw Error('native_fusion_ra_alias_unsupported');
+  const overrides = Object.fromEntries(aliases.map(name => [`mcp_servers.${name}.enabled`, false]));
+  const profile = { config: { ...overrides, [`mcp_servers.${server}`]: { ...channelConfig, tools: approvals } } };
+  if (permissions?.access === 'read') Object.assign(profile, { sandbox: 'read-only', approvalPolicy: 'never' });
+  else if (permissions?.access === 'write') Object.assign(profile, {
+    sandbox: 'workspace-write', approvalPolicy: 'on-request',
+    approvalsReviewer: approvalMode === 'ask' ? 'user' : IS_WIN ? 'guardian_subagent' : 'auto_review',
+  });
+  return { profile, aliases };
+}
+async function confirmWorkerPermissions(client, thread, server, aliases, permissions) {
+  const rows = await codexPages(client, 'mcpServerStatus/list', { threadId: thread.id });
+  const forbidden = rows.filter(row => row.name !== server && row.runtimeStatus !== 'disabled'
+    && (aliases.includes(row.name) || ['ra_read', 'ra_control', 'list_peer_computers'].some(name => Object.hasOwn(row.tools || {}, name))));
+  if (forbidden.length) throw Error('native_fusion_inherited_ra_mcp_active');
+  const settings = thread.settings;
+  const expected = permissions?.access === 'read' ? 'readOnly' : permissions?.access === 'write' ? 'workspaceWrite' : null;
+  const approval = permissions?.access === 'read' ? 'never' : permissions?.access === 'write' ? 'on-request' : null;
+  if (expected && (settings?.sandboxPolicy?.type !== expected || settings?.approvalPolicy !== approval))
+    throw Error('native_fusion_worker_permissions_unconfirmed');
+  return { state: expected ? 'confirmed' : 'native_default', sandbox: settings?.sandboxPolicy?.type ?? null,
+    approvalPolicy: settings?.approvalPolicy ?? null, approvalsReviewer: settings?.approvalsReviewer ?? null,
+    disabledRaAliases: aliases, scopeEnforcement: 'RA tool scope; native sandbox is project-level, not per-path',
+    externalPlugins: 'not an OS isolation boundary' };
+}
+
 function identifyBackendCall(context, { tool, arguments: args }, {
   key: channelKey = 'fusionMcp', server = 'ra-fusion', requestId,
 } = {}) {
@@ -121,7 +163,7 @@ function identifyBackendCall(context, { tool, arguments: args }, {
 }
 export const backgroundCodex = {
   app: 'codex', name: 'Codex', kind: 'backend', transport: 'codex:app-server', windowId: CODEX_BACKEND, controller: true, worker: true,
-  toolReceiptSource: 'thread/read', modelSource: 'Codex 后台模型目录', lateCreationReceipt: true, cleanupAction: 'archive',
+  dynamicPermissions: true, toolReceiptSource: 'thread/read', modelSource: 'Codex 后台模型目录', lateCreationReceipt: true, cleanupAction: 'archive',
   async connected() {
     await codexBackend.client.connect();
     return codexBackend.client.ready;
@@ -262,10 +304,22 @@ export const backgroundCodex = {
       const approvals = Object.fromEntries(spec.tools.filter(({ name }) =>
         !ask || name === 'ra_control' || name === 'ra_fusion_collaborate').map(({ name }) =>
         [name, { approval_mode: ask && name === 'ra_control' ? 'prompt' : 'approve' }]));
-      const release = codexBackend.bindFusionProfile(threadId, { config: {
-        [`mcp_servers.${server}`]: { ...config, tools: approvals },
-      } }, run.deviceId);
-      context.peerCatalog = () => confirmFusionCatalog(codexBackend.client, threadId, channel, spec.tools, server);
+      // A reused thread must be resumed with this attempt's profile, rather
+      // than continuing with the previous loaded writer's MCP/sandbox state.
+      await codexBackend.releaseIdle(threadId);
+      if (codexBackend.hasWriter(threadId)) throw Error('native_fusion_worker_permission_boundary_busy');
+      await codexBackend.client.connect();
+      const resolved = await codexBackend.client.request('config/read', { cwd: context.native.cwd, includeLayers: false });
+      if (!resolved?.config || typeof resolved.config !== 'object') throw Error('native_fusion_worker_config_unconfirmed');
+      const { profile, aliases } = fusionWorkerNativeProfile(resolved.config, server, config, approvals, spec.permissions, run.main.approvalMode);
+      const release = codexBackend.bindFusionProfile(threadId, profile, run.deviceId);
+      context.peerCatalog = async () => {
+        await confirmFusionCatalog(codexBackend.client, threadId, channel, spec.tools, server);
+        const thread = codexBackend.threads.get(threadId);
+        if (!thread || !codexBackend.hasWriter(threadId)) throw Error('native_fusion_worker_permissions_unconfirmed');
+        const actual = await confirmWorkerPermissions(codexBackend.client, thread, server, aliases, spec.permissions);
+        spec.recordPermissions?.(actual);
+      };
       return async () => {
         delete context.peerCatalog;
         delete context[key];

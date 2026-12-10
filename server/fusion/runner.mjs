@@ -8,6 +8,8 @@ import { dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchC
 import { fusionOutboxEvent, publishFusionTaskEvent, saveFusionTerminalEvent } from './task-events.mjs';
 import { publishTaskEvent } from '../core/driver.mjs';
 import { FusionAgent } from './agent.mjs';
+import { fusionWorkerPeerTools } from './peer-tools.mjs';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
@@ -17,7 +19,7 @@ import { COLLABORATION_MESSAGE, collaborateWithActiveTurns, communicate, mainCol
 import { FUSION_READ_ACTIONS, normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from './contract.mjs';
 import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
 import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
-import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionWorkerProject, dispatchFusionTasks, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
+import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionWorkerProject, dispatchFusionTasks, currentPlan, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
 import { fusionState, stateOfFusionRun, fusionEvent, fusionEffect, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
   fusionReviewBatch, fusionReviewKey, recordFusionReceipt, recordFusionEventDelivery, NATIVE_UNSETTLED } from './state.mjs';
 
@@ -215,6 +217,30 @@ export class FusionRunner {
       }
     }
     const query = previous ? null : validateFusionAction(action);
+    if (action.action === 'peer') {
+      if (!run.projectScoped || !run.externalAuthority) throw Error('fusion_peer_not_authorized');
+      const actor = mainCollaborationActor(run, native, action.workId);
+      const work = run.works.find(row => row.id === actor.workId);
+      const plan = currentPlan(work);
+      if (!work.peerGrants || work.project.host || !plan?.confirmed) throw Error('fusion_peer_not_authorized');
+      const transport = this.agent.getAgentPeer?.();
+      if (!transport) throw Error('fusion_peer_transport_unavailable');
+      const authorized = () => !this.closed && !run.stopRequested
+        && this.agent.authorizeDispatch?.(run.externalAuthority) === true
+        && run.attempts.some(row => row.id === actor.attemptId && row.status === 'running' && !row.endedAt && !row.nativeTerminal)
+        && run.works.some(row => row.id === actor.workId && !['stopped', 'stopping', 'completed'].includes(row.status));
+      const channel = fusionWorkerPeerTools({ grants: work.peerGrants, access: 'write', transport,
+        deviceId: run.deviceId, clientId: run.externalAuthority.principal_id,
+        local: { id: 'main:' + work.id, root: work.project.root, scope: plan.scope }, authorized,
+        audit: entry => this.commit(next => {
+          const attempt = next.attempts.find(row => row.id === actor.attemptId);
+          attempt.peerCalls = [...(attempt.peerCalls || []).slice(-63), entry];
+        }),
+      });
+      const result = await channel.invoke(action.peer);
+      await stateOfFusionRun(run).flush();
+      return { peer: toolPayload(result), events: this.pendingEvents() };
+    }
     if (action.action === 'communicate') {
       const value = await communicate(run, mainCollaborationActor(run, native, action.workId), action.message, () => this.wake());
       return { ...value, events: this.pendingEvents().filter(event => event.type !== COLLABORATION_MESSAGE) };

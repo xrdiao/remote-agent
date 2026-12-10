@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { addDevice } from '../../lib/auth.mjs';
+import { addDevice, computerId } from '../../lib/auth.mjs';
 import { toolPayload, toolResult } from '../../lib/mcp-tool-result.mjs';
 import { hubUnknown } from '../../server/hub/protocol.mjs';
-import { fusionWorkerPeerTools, resolveFusionPeerGrants } from '../../server/fusion/peer-tools.mjs';
+import { fusionWorkerPeerTools, resolveFusionPeerGrants, fusionLocalTransferPath } from '../../server/fusion/peer-tools.mjs';
 
 assert.equal(os.homedir(), process.env.RA_MCP_TEST_ROOT);
 const direct = '532b52ca61b868b5', hub = '4e2d673fa8976eeb', other = '0000000000000000';
@@ -13,7 +15,7 @@ const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const { device } = addDevice('Fusion isolated test', { origin: 'http://127.0.0.1:3939',
   publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url') });
 
-function fixture(access) {
+function fixture(access, local) {
   const calls = [], audit = [];
   const devices = [
     { computer_id: direct, name: 'direct', peer_access: 'control', route: 'paired_direct' },
@@ -30,7 +32,7 @@ function fixture(access) {
     } };
   const grants = resolveFusionPeerGrants({ [direct]: 'write', [hub]: 'read' }, transport, device);
   const tether = fusionWorkerPeerTools({ grants, access, transport, deviceId: device.id, clientId: 'qa-original-client',
-    authorized: () => active, audit: entry => audit.push(entry) });
+    local, authorized: () => active, audit: entry => audit.push(entry) });
   const invoke = async (tool, args) => toolPayload(await tether.invoke({ tool, arguments: args }));
   return { calls, audit, devices, transport, invoke, revoke() { active = false; } };
 }
@@ -79,4 +81,45 @@ test('Fusion peer channel exposes file and terminal actions without native Agent
     const result = await invoke('ra_control', { computer_id: direct, action, params: { client_request_id: 'denied-' + action } });
     assert.equal(result.error, 'invalid_peer_invocation');
   }
+});
+
+test('receive-only target cannot be used for local writes or unauthorized pulls', async () => {
+  const root = fs.mkdtempSync(path.join(os.homedir(), 'fusion-receive-'));
+  const local = { id: 'qa-task', root, scope: ['analysis'] };
+  const f = fixture('read', local);
+  const id = computerId();
+  const localTarget = (await f.invoke('list_peer_computers', {})).computers.at(-1);
+  assert.equal(localTarget.access, 'receive_only');
+  assert.match(localTarget.receive_scope[0], /^\.ra-fusion-analysis-[a-f0-9]{24}$/);
+  assert.equal((await f.invoke('ra_control', { computer_id: id, action: 'create_file', params: { client_request_id: 'a' } })).error, 'fusion_local_receive_only');
+  const pull = { computer_id: id, action: 'transfer_file', params: { source_computer_id: direct, source_path: 'binary.npz', destination_path: 'elsewhere.npz', client_request_id: 'pull' } };
+  assert.equal((await f.invoke('ra_control', pull)).error, 'fusion_local_transfer_scope_denied');
+  assert.equal((await f.invoke('ra_control', { ...pull, params: { ...pull.params, source_computer_id: other, destination_path: localTarget.receive_scope[0] + '/a.npz' } })).error, 'fusion_peer_not_authorized');
+  assert.equal((await f.invoke('ra_control', { ...pull, computer_id: direct })).error, 'fusion_peer_read_only');
+  assert.equal((await f.invoke('ra_read', { computer_id: id, action: 'operation_status', params: { action: 'create_file', client_request_id: 'a' } })).error, 'fusion_local_receive_only');
+  assert.equal((await f.invoke('ra_control', { ...pull, params: { ...pull.params, destination_path: 'analysis/a.npz' } })).error, 'fusion_local_transfer_scope_denied');
+  assert.equal(f.calls.length, 0);
+  assert.equal(fusionLocalTransferPath(local, 'analysis/a.npz').resolved, path.join(root, 'analysis/a.npz'));
+  assert.throws(() => fusionLocalTransferPath(local, 'analysis/../outside'), /relative_path_required/);
+});
+
+test('permission update peer grants cannot exceed original work grants', async () => {
+  const { boundedFusionPeerGrants } = await import('../../server/fusion/control.mjs');
+  const work = { peerGrants: [{ computer_id: direct, access: 'write' }, { computer_id: hub, access: 'read' }] };
+  assert.deepEqual(boundedFusionPeerGrants(work, { [direct]: 'read' }), [{ computer_id: direct, access: 'read' }]);
+  assert.deepEqual(boundedFusionPeerGrants(work, {}), []);
+  assert.throws(() => boundedFusionPeerGrants(work, { [hub]: 'write' }), /fusion_peer_not_authorized/);
+  assert.throws(() => boundedFusionPeerGrants(work, { [other]: 'read' }), /fusion_peer_not_authorized/);
+});
+
+test('Codex native profile disables inherited RA aliases without touching other MCP servers', async () => {
+  const { fusionWorkerNativeProfile } = await import('../../server/drivers/codex/fusion/app-server.mjs');
+  const config = { mcp_servers: { ra_peer: { command: 'node' }, alias: { args: ['/tmp/cli/peer-mcp.mjs'] }, other: { command: 'other' } } };
+  const read = fusionWorkerNativeProfile(config, 'ra-peer', { command: 'node' }, {}, { access: 'read' }, 'auto');
+  assert.deepEqual(read.aliases, ['ra_peer', 'alias']);
+  assert.equal(read.profile.config['mcp_servers.ra_peer.enabled'], false);
+  assert.equal(read.profile.sandbox, 'read-only');
+  assert.equal(read.profile.approvalPolicy, 'never');
+  assert.equal(fusionWorkerNativeProfile(config, 'ra-peer', {}, {}, { access: 'write' }, 'ask').profile.sandbox, 'workspace-write');
+  assert.equal(config.mcp_servers.ra_peer.enabled, undefined);
 });

@@ -209,7 +209,8 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
       dispatch: '提交一个或多个任务。每项填 goal、scope、acceptance。access 默认 read，dependsOn 默认空。可指定 workerId 或 execution，否则沿用项目原生能力，优先匹配空闲 Worker。',
       ...(providers.get(app)?.legacyDispatch && { legacyDispatch: providers.get(app).legacyDispatch }),
       wait: '等待工作台事件。传统模式存在待验收结果时会返回当前阻塞。',
-      continue_task: '提供 taskId 与 prompt，续接原 Task、Worker 与原生上下文，新增执行记录。',
+      continue_task: '提供 taskId 与 prompt，续接原 Task、Worker 与原生上下文；可选 access、scope、peerGrants 更新下一轮权限，不超过该工作项原始授权。peerGrants 是 computer_id 到 read/write 的映射，{} 撤销全部远端授权。',
+      peer: '主 Agent 可用 peer={tool:"list_peer_computers",arguments:{}} 发现本工作项授权的电脑，然后使用同一 RA 参数调用 ra_read/ra_control；transfer_file 在接收端发起。多工作项时指定 workId。',
       workers: '按需读取已有 Worker 的近期结果。',
       list_models: '读取已登记的原生型号和可用设置。',
       review: '核对真实输出后提交 taskId、verdict 和 summary，说明核对结果。attemptId 可指定历史待审轮次。',
@@ -522,11 +523,42 @@ export function readFusionSnapshot(controller, action, native) {
   return fusionModelView(controller, action.app, query);
 }
 
+export function boundedFusionPeerGrants(work, requested) {
+  if (!requested || typeof requested !== 'object' || Array.isArray(requested) || Object.keys(requested).length > 12)
+    throw Error('fusion_invalid_peer_grant');
+  return Object.entries(requested).map(([id, access]) => {
+    if (!/^[a-f0-9]{16}$/.test(id) || !['read', 'write'].includes(access)) throw Error('fusion_invalid_peer_grant');
+    const grant = work.peerGrants?.find(row => row.computer_id === id);
+    if (!grant || access === 'write' && grant.access !== 'write') throw Error('fusion_peer_not_authorized');
+    return { ...grant, access };
+  });
+}
+
+export function updateFusionTaskPermissions(run, work, task, action, provider) {
+  if (!['access', 'scope', 'peerGrants'].some(key => action[key] !== undefined)) return false;
+  // The project-scoped work was created by a control-authorized user principal.
+  // Legacy/native remote work has no equivalent enforceable dynamic permission contract.
+  if (!run.projectScoped || !run.externalAuthority || task.workerProject || !provider?.dynamicPermissions)
+    throw Error('fusion_native_dynamic_permissions_unsupported');
+  const access = action.access ?? task.access;
+  if (!['read', 'write'].includes(access)) throw Error('fusion_invalid_task_access');
+  const scope = action.scope === undefined ? task.scope : scopeList(action.scope, 'task.scope', workspaceRead('work', work.id));
+  const peerGrants = action.peerGrants === undefined ? task.peerGrants : boundedFusionPeerGrants(work, action.peerGrants);
+  const proposed = { ...task, access, scope, ...(peerGrants !== undefined && { peerGrants }) };
+  authorizeFusionTask(work, proposed, true);
+  Object.assign(task, proposed);
+  return true;
+}
+
 export function dispatchFusionTasks(next, work, action, native, providers) {
   if (!Array.isArray(action.tasks) || !action.tasks.length) throw new Error('派工需要 tasks');
   const specs = structuredClone(action.tasks);
   const tasks = specs.map(spec => {
     const task = taskSpec(next, work, { ...spec, acceptance: spec.acceptance ?? [spec.goal] });
+    if (spec.peerGrants !== undefined) {
+      if (spec.peerComputers !== undefined || spec.target) throw Error('fusion_invalid_peer_grant');
+      task.peerGrants = boundedFusionPeerGrants(work, spec.peerGrants);
+    }
     if (spec.peerComputers !== undefined) {
       if (spec.target || !Array.isArray(spec.peerComputers) || !spec.peerComputers.length
           || new Set(spec.peerComputers).size !== spec.peerComputers.length)
@@ -664,7 +696,19 @@ export function applyFusionControl(controller, action, native, { providers = fus
       if (action.title !== undefined) next.agents.find(row => row.id === task.workerId).label = workerLabel(action.title);
       const prior = next.assignments.findLast(row => row.taskId === task.id);
       const execution = taskExecution(next, action.execution, prompt, prior);
+      const permissionChange = ['access', 'scope', 'peerGrants'].some(key => action[key] !== undefined);
+      const priorAttempt = next.attempts.findLast(row => row.taskId === task.id);
+      if (permissionChange && (!priorAttempt?.bindingId || !priorAttempt.native?.threadId
+          || ['app', 'model', 'effort'].some(key => execution[key] !== prior[key])))
+        throw Error('fusion_permission_update_requires_original_session');
+      if (permissionChange) updateFusionTaskPermissions(next, work, task, action,
+        providers.forProject(execution.app, work.project, 'worker'));
       result = assign(next, work, task, execution, action.cost ?? taskCost(next, execution), undefined, providers);
+      if (permissionChange) {
+        const attempt = next.attempts.find(row => row.id === result.attemptId);
+        attempt.permissionResumeBindingId = priorAttempt.bindingId;
+        result.permissions = { access: task.access, scope: task.scope, peerGrants: task.peerGrants ?? [], state: 'pending_native_confirmation' };
+      }
     } else if (action.action === 'review') {
       const task = findTask(next, action.taskId);
       const attemptId = action.attemptId ?? task.attemptIds.at(-1);
@@ -779,7 +823,7 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
     review: review?.verdict === 'rework' ? review : null, dependencies,
     ...(task.peerGrants && { peerComputers: task.peerGrants.map(row => ({
       ...row, access: task.access === 'read' ? 'read' : row.access,
-    })), peerToolGuide: 'Use the ra-peer MCP tools for these computers. Use the caller-authorized target scope and the supplied goal. Preserve stable write IDs and report real receipts.' }) };
+    })), peerToolGuide: 'Use ra-peer list_peer_computers to discover effective access and local receive-only target. Binary pull uses transfer_file on local; push requires remote write. Use stable write IDs and original operation_status. Ask main to continue_task with updated permissions if needed.' }) };
   const hashes = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, contextHash(value)]));
   const binding = controller.bindings.find(row => row.id === attempt.bindingId);
   const previous = binding && controller.attempts.findLast(row => row.id !== attempt.id && row.bindingId === binding.id

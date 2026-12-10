@@ -224,7 +224,9 @@ export class FusionAgent {
     const project = fusionWorkerProject(work, task);
     const attempt = controller.attempts.find(row => row.id === attemptId);
     if (attempt.bindingId) return { binding: controller.bindings.find(row => row.id === attempt.bindingId) };
-    const ownIds = new Set([agent.bindingId, ...(agent.creations || []).map(row => row.bindingId)]);
+    if (attempt.permissionResumeBindingId && reroute) throw Error('fusion_permission_update_original_session_unavailable');
+    const ownIds = new Set(attempt.permissionResumeBindingId ? [attempt.permissionResumeBindingId]
+      : [agent.bindingId, ...(agent.creations || []).map(row => row.bindingId)]);
     const candidates = controller.bindings.filter(row => ownIds.has(row.id) && row.role === 'worker'
       && row.approval_initialization?.state !== 'blocked'
       && row.app === assignment.app && row.project.id === project.id);
@@ -281,6 +283,7 @@ export class FusionAgent {
         reasons.add(error.message === 'native_session_claimed' ? 'target_busy' : 'tuple_unconfirmed');
       } finally { if (!keep) await this.close(context); }
     }
+    if (attempt.permissionResumeBindingId) throw Error('fusion_permission_update_original_session_unavailable');
     const reason = pending?.reason || (reasons.has('target_busy') ? 'target_busy'
       : reasons.has('tuple_unconfirmed') ? 'tuple_unconfirmed' : 'tuple_mismatch');
     return { binding: await this.createBinding(controller, agent, assignment.app, project, 'worker', { title: `Fusion · ${task.goal}`,
@@ -455,6 +458,7 @@ export class FusionAgent {
           if (!transport) throw Error('fusion_peer_transport_unavailable');
           peer = fusionWorkerPeerTools({
             grants: task.peerGrants, access: task.access, transport, deviceId: run.deviceId,
+            local: { id: task.id, root: work.project.root, scope: task.scope },
             clientId: run.externalAuthority?.principal_id,
             authorized: () => Boolean(run.externalAuthority) && !abort.signal.aborted && !stopping() && !runtime.done
               && this.authorizeDispatch?.(run.externalAuthority) === true,
@@ -466,7 +470,9 @@ export class FusionAgent {
           tools: [...peer.tools, ...collaboration.tools], instructions: peer.instructions + '\n' + collaboration.instructions,
           invoke: (input, signal) => input.tool === collaboration.tools[0].name
             ? collaboration.invoke(input, signal) : peer.invoke(input, signal),
-        } : { ...collaboration, serverName: 'ra-collaboration' });
+          permissions: current().permissions ?? { access: task.access, scope: task.scope, peerGrants: task.peerGrants ?? [] }, recordPermissions: actual => update(row => { row.nativePermissions = actual; }),
+        } : { ...collaboration, serverName: 'ra-collaboration', permissions: current().permissions ?? { access: task.access, scope: task.scope, peerGrants: task.peerGrants ?? [] },
+          recordPermissions: actual => update(row => { row.nativePermissions = actual; }) });
       }
       const execute = async () => {
         checkCancelled();
@@ -566,7 +572,7 @@ export class FusionAgent {
         basis: settings.usageBasis || '原生未提供可读取的会话用量', actualCost: 'unknown' } }) };
     } catch (error) {
       const attempt = current();
-      if (recovering || !error.workerRoutingReason || attempt.sessionRoute !== 'reused'
+      if (recovering || attempt.permissionResumeBindingId || !error.workerRoutingReason || attempt.sessionRoute !== 'reused'
           || attempt.submission !== 'not_submitted' || attempt.submitIntent) throw error;
       checkCancelled();
       redirect = { skipped: new Set([...(reroute?.skipped || []), attempt.bindingId]), reason: error.workerRoutingReason };

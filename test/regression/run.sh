@@ -35,7 +35,7 @@ for f in "${suites[@]}"; do
   printf '%s\n' '#!/bin/sh' 'test "$#" -eq 2 && test "$1" = agents && test "$2" = --json || exit 126' "echo \"error: unknown option '--json'\" >&2" 'exit 1' > "$h/protected-claude"; chmod 755 "$h/protected-claude"
   guard=(--import "$here/fixture-guard.mjs"); args=("$repo"); extra=()
   case "$name" in
-    claude-parity) guard=() ;;  # writes its own devices.json; the guard replaces the device store
+    claude-parity|fusion-peer-tools) guard=() ;;  # writes its own devices.json; the guard replaces the device store
     claude-profile) args=("$repo" "$sdk" /usr/share) ;;
     fusion-provider) extra=(RA_MCP_TASKS_DIR="$h/tasks") ;;
   esac

@@ -9,7 +9,7 @@ export const RA_MCP_GUIDANCE = [
 
 export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_projects', 'list_models'];
 const SNAPSHOT_ACTIONS = ['read_workspace', 'read_task', 'list_models'];
-export const FUSION_ACTIONS = ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task', 'communicate'];
+export const FUSION_ACTIONS = ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task', 'communicate', 'peer'];
 export const LEGACY_FUSION_ACTIONS = [...FUSION_READ_ACTIONS, 'create_work', 'plan', 'review', 'wait', 'finish', ...FUSION_ACTIONS];
 export const FUSION_STATUS_WAIT_MS = 35000;
 
@@ -22,7 +22,7 @@ export const ACTION_FIELDS = {
   plan: ['workId', 'summary', 'scope', 'criteria', 'requiresConfirmation'], dispatch: ['workId', 'tasks'],
   continue_task: ['taskId'], review: ['taskId', 'verdict'],
   ask_user: ['workId', 'question'], cancel_task: ['taskId', 'reason'],
-  finish: ['workId', 'summary'], deliver: ['workId'], communicate: ['message'],
+  finish: ['workId', 'summary'], deliver: ['workId'], communicate: ['message'], peer: ['peer'],
 };
 export const WORKSPACE_VIEWS = ['overview', 'dispatch', 'worker', 'reviews', 'history', 'protocol'];
 export const MODEL_VIEWS = ['index', 'profile'];
@@ -141,8 +141,17 @@ const cost = { type: 'object', additionalProperties: false, required: ['reason',
   sources: { ...strings, description: 'IDs of real capability snapshots, not event IDs.' },
   estimate: { type: 'object', additionalProperties: false, required: ['amount', 'unit'], properties: { amount: { type: 'number' }, unit: string } },
 } };
+const peerGrants = { type: 'object', additionalProperties: { type: 'string', enum: ['read', 'write'] },
+  description: 'Explicit map of computer IDs to access, within the user-authorized work grants. Empty map revokes all peer access.' };
+const peerCall = { type: 'object', additionalProperties: false, required: ['tool', 'arguments'], properties: {
+  tool: { type: 'string', enum: ['list_peer_computers', 'ra_read', 'ra_control'] },
+  arguments: { type: 'object', description: 'Use the existing RA tool arguments, including receiving computer_id for transfer_file.' },
+}, description: 'Invoke the current work’s authorized RA peer tools from the main Agent. Discover computers with list_peer_computers and {}.' };
+const continuationPermissions = { access: { type: 'string', enum: ['read', 'write'], description: 'Optional new task access; applies at next native attempt.' },
+  scope, peerGrants };
 const task = { type: 'object', additionalProperties: false, required: ['goal', 'scope', 'acceptance'], properties: {
   id: string, goal: string, scope, access: { type: 'string', enum: ['read', 'write'] },
+  peerGrants,
   peerComputers: { ...strings, description: 'For a local Worker, select computer IDs from the current work’s caller-authorized peerComputers. Separate from target (remote Worker placement).' },
   dependsOn: { ...strings, description: 'Main-selected predecessor task IDs. All must be accepted before execution; independent tasks may run concurrently regardless of app, project or write access.' },
   acceptance: { ...strings, minItems: 1, description: 'An array of plain criterion text, not objects. RA returns the resulting criterion IDs.' },
@@ -164,7 +173,7 @@ export const FUSION_TOOLS = [{ type: 'function', name: 'ra_fusion',
     tasks: { type: 'array', minItems: 1, items: dispatchedTask },
     query: { type: 'object', description: 'Read options such as view, section and pagination.' },
     prompt: { ...string, description: 'Changes and instructions for continuing the same task.' },
-    execution, cost,
+    execution, cost, ...continuationPermissions, peer: peerCall,
     verdict: { type: 'string', enum: ['accept', 'rework'] }, evidence: { type: 'array', items: evidence },
     reason: string, question: string, options: strings, message: collaborationInput,
   } },
@@ -205,7 +214,7 @@ export const FUSION_FAST_TOOLS = [{ ...FUSION_TOOLS[0],
     workId: { ...string, description: 'Omit when the current turn handles one work item.' }, taskId: string, attemptId: string,
     tasks: { type: 'array', minItems: 1, maxItems: 24, items: fastTask },
     wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'each (default) exposes eligible events individually. batch groups eligible results from this dispatch. inline waits briefly in this tool call.' },
-    execution: fastExecution, prompt: string, summary: string,
+    execution: fastExecution, prompt: string, summary: string, ...continuationPermissions, peer: peerCall,
     conclusions: { type: 'array', maxItems: 96, items: conclusion, description: 'Verified native results. To release dependent jobs before final delivery, submit conclusions without a summary.' },
     reason: string, question: string, options: strings, message: collaborationInput,
   } },

@@ -1,5 +1,9 @@
 # Remote Agent 当前交接
 
+## Fusion Peer v616 候选（当前）
+
+lihe 正式服务实际为 v616，Git `e26f96eea9eb2dc4c7a0f5b88d722ed077819063`，PID 223445，正式目录 `/home/lihe/atest/ra-agent-workspace/v616/cut-fusion-pwa-e26f96ee/source`，未修改或重启。独立候选 `/home/lihe/atest/ra-fusion-peer-v616`，分支 `fix/fusion-peer-v616`。四类代码修复已实现；静态门禁通过，分段回归 662/0，最后收紧只读目录后 Fusion 回归 49/0。真实跨机原生 Worker 验收被工具安全检查阻塞，原会话权限续接未实证，不具备发布条件。见 [候选记录与验收缺口](docs/repair/fusion-peer-v616.md)。下方历史条目为此前记录，不代表当前正式状态。
+
 ## Fusion PWA v615 候选
 
 lihe 正式服务为 v614，Git `b62e9095`。v615 候选位于 `/home/lihe/atest/ra-fusion-pwa-v615`，分支 `fusion/pwa-v615`。见 [v615 改动及验收](docs/repair/fusion-pwa-v615.md)。候选等待人工审核。

@@ -225,21 +225,24 @@ export async function sendSignedPeer({ target, address, route, domain, args, mis
   if (!peerId(target) || source === target || !address) throw new PeerError(404, '发起电脑未登记该目标的地址');
   const origin = peerOrigin(address);
   const envelope = signPeer([domain, source, target, Date.now(), ...args], { includeKey });
-  let response, value;
+  let response, value, phase = "network";
+  const timeout = AbortSignal.timeout(timeoutMs);
   try {
-    const timeout = AbortSignal.timeout(timeoutMs);
     response = await fetch(origin + route, { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(envelope) });
+    phase = "response_body";
     const chunks = []; let size = 0;
     for await (const data of response.body) {
       size += data.byteLength;
-      if (size > maxReplyBytes) throw new Error('Response too large');
+      if (size > maxReplyBytes) { phase = 'response_too_large'; throw new Error('Response too large'); }
       chunks.push(data);
     }
+    phase = 'response_json';
     value = JSON.parse(Buffer.concat(chunks).toString());
   } catch {
     signal?.throwIfAborted();
-    throw new PeerError(502, missingReply);
+    const reason = timeout.aborted ? 'network_timeout' : phase === 'network' || phase === 'response_body' ? 'network_or_disconnect' : phase;
+    throw Object.assign(new PeerError(502, missingReply), { peerDiagnostic: reason });
   }
   return { status: response.status, ok: response.ok, value };
 }

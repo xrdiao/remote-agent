@@ -74,10 +74,11 @@ function originalReceiptCall(action, params, computer_id) {
     ...(computer_id && { computer_id }) } };
 }
 
-export const hubUnknown = (operation_id, invocation) => {
+export const hubUnknown = (operation_id, invocation, diagnostic) => {
   const next_call = invocation?.tool === 'ra_control'
     && originalReceiptCall(invocation.action, invocation.params, invocation.computer_id);
   return hubPacket({ state: 'UNKNOWN', error: 'operation_receipt_unconfirmed',
+    ...(diagnostic && { diagnostic }),
     ...(validOperationId(operation_id) && { operation_id }),
     ...(next_call && { next_call }) });
 };
