@@ -25,6 +25,7 @@
   padding: 10px 44px 10px 0;
   margin-bottom: 6px;
   background: var(--bg);
+  box-shadow: 0 -16px 0 var(--bg);
   border-bottom: 1px solid var(--fs-line);
 }
 #fusionSessionTabs[hidden], #fusionSessionPanel[hidden], .fs-more[hidden] { display: none; }
