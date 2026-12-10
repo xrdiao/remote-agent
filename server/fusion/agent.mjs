@@ -525,7 +525,7 @@ export class FusionAgent {
                 if (provider.initializeApproval) input.initializeApproval = async () => {
                   checkCancelled();
                   validateSubmit();
-                  const approval = await provider.initializeApproval(binding, requested);
+                  const approval = await provider.initializeApproval(binding, requested, context);
                   record(approval);
                   if (approval.state === 'blocked') throw Error('native_task_approval_initialization_blocked');
                 };

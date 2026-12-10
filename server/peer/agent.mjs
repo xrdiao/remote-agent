@@ -85,7 +85,14 @@ export async function invokeDirectPeer(_device, invocation, { signal, scope } = 
 }
 
 async function readDirectAgentTransfer(_device, source, read, { signal } = {}) {
-  return request(source, 'transfer', read, signal);
+  try { return await request(source, 'transfer', read, signal); }
+  catch (error) {
+    // Only transport loss is recoverable. Invalid signatures, nonce/source
+    // mismatches and authorization failures must remain terminal.
+    if (error instanceof PeerError && ['network_timeout', 'network_or_disconnect'].includes(error.peerDiagnostic))
+      throw Object.assign(new Error('transfer_source_unavailable', { cause: error }), { peerDiagnostic: error.peerDiagnostic });
+    throw error;
+  }
 }
 
 export function agentPeerTransport(hub) {

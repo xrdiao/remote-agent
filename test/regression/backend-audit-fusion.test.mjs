@@ -595,3 +595,27 @@ test('pending native tool delays one wake, then collaboration messages are steer
   assert.equal(collaborationInbox(run, 'work-id', 'main').length, 0);
   assert.equal(run.effects.find(row => row.kind === 'collaboration-steer').data.messageIds.length, 2);
 });
+
+test('continue_task refuses a native permission change for a non-Codex driver without creating an attempt', () => {
+  const { run, attemptId, taskId } = workspace('permission-unsupported');
+  const runner = silentRunner(run);
+  runner.commit(next => {
+    next.projectScoped = true;
+    next.externalAuthority = { principal_id: 'fixture-owner', authorization_ref: 'mcp-oauth' };
+    const work = next.works[0];
+    work.planId = 'plan-permissions';
+    work.plans.push({ id: work.planId, confirmed: true, scope: ['.'], criteria: [] });
+    const task = next.tasks[0];
+    Object.assign(task, { access: 'read', scope: ['.'], status: 'awaiting_review' });
+    Object.assign(next.assignments[0], { app: 'opencode', model: 'fixture/model', effort: '' });
+    Object.assign(next.attempts.find(row => row.id === attemptId), { app: 'opencode', model: 'fixture/model', effort: '',
+      status: 'awaiting_review', endedAt: Date.now(), result: { text: 'finished', completed: true } });
+    next.bindings.find(row => row.id === 'worker-binding').app = 'opencode';
+  });
+  const before = run.attempts.length;
+  assert.throws(() => applyFusionControl(run, { action: 'continue_task', taskId, access: 'write', prompt: 'Update permissions' },
+    { threadId: 'main-thread', turnId: 'main-turn', requestId: 'permission-unsupported' }),
+    /fusion_native_dynamic_permissions_unsupported/);
+  assert.equal(run.attempts.length, before);
+  assert.equal(run.tasks[0].access, 'read');
+});

@@ -178,7 +178,19 @@ export const backgroundCodex = {
     return { app: 'codex', backend: CODEX_BACKEND, page: { id: CODEX_BACKEND }, native: codexIdentity(thread) };
   },
   async prepareProject() { await codexBackend.client.connect(); },
-  initializeApproval(binding, requested) {
+  initializeApproval(binding, requested, context) {
+    const actual = context?.workerNativePermissions;
+    const thread = codexBackend.threads.get(binding.threadId);
+    // Worker profiles are deliberately stricter than the ordinary new-task
+    // approval baseline. Never turn a verified read-only/never sandbox into
+    // an approval-enabled sandbox merely to initialize the native reviewer.
+    if (actual?.state === 'confirmed' && actual.sandbox === 'readOnly'
+        && actual.approvalPolicy === 'never' && context.native.threadId === binding.threadId
+        && codexBackend.hasWriter(binding.threadId) && thread?.settings?.sandboxPolicy?.type === 'readOnly'
+        && thread.settings.approvalPolicy === 'never') {
+      return { thread_id: binding.threadId, requested: requested ?? null, actual: 'approvals_disabled',
+        state: 'native_default', reason: 'native_fusion_read_only_profile' };
+    }
     return codexBackend.initializeNewTaskApproval(binding.threadId, binding.project.root, requested);
   },
   childRoots(context) { return codexBackend.childChats.get(context.native.threadId); },
@@ -323,10 +335,12 @@ export const backgroundCodex = {
         const thread = codexBackend.threads.get(threadId);
         if (!thread || !codexBackend.hasWriter(threadId)) throw Error('native_fusion_worker_permissions_unconfirmed');
         const actual = await confirmWorkerPermissions(codexBackend.client, thread, server, aliases, spec.permissions);
-        spec.recordPermissions?.(actual);
+        context.workerNativePermissions = { ...actual, mcpControlApproval: approvals.ra_control?.approval_mode ?? null };
+        spec.recordPermissions?.(context.workerNativePermissions);
       };
       return async () => {
         delete context.peerCatalog;
+        delete context.workerNativePermissions;
         delete context[key];
         release();
         await channel.close();
