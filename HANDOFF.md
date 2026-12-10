@@ -2,7 +2,7 @@
 
 ## Fusion Peer v616 候选（当前）
 
-lihe 正式服务实际为 v616，Git `e26f96eea9eb2dc4c7a0f5b88d722ed077819063`，PID 223445，正式目录 `/home/lihe/atest/ra-agent-workspace/v616/cut-fusion-pwa-e26f96ee/source`，未修改或重启。独立候选 `/home/lihe/atest/ra-fusion-peer-v616`，分支 `fix/fusion-peer-v616`。四类代码修复已实现；静态门禁通过，分段回归 662/0，最后收紧只读目录后 Fusion 回归 49/0。补测发现 Codex 云插件聚合入口可暴露命名空间 RA 工具，已在 Worker 会话级禁用并实测核对。候选代码 cf4ae38，匹配 Rust 内核和两个 lihe 隔离签名 Peer 的真实 Codex 原生驱动联调通过：同一 thread 三轮 read→write→read、NPZ 拉取/Python/哈希、提降权远端拒写与写入读回，10 次 Peer 调用；会话归档及隔离进程退出。现有正式 RA 跨机传输另行通过。尚未完成 lihe/sysu 上候选完整 Fusion continue_task 闭环、推送及真实断点恢复；不具备发布条件。见 [候选记录与验收缺口](docs/repair/fusion-peer-v616.md)。下方历史条目为此前记录，不代表当前正式状态。
+正式 lihe v616 / e26f96ee，PID 223445，NRestarts=0；未切板、重启或 push。独立候选 /home/lihe/atest/ra-fusion-peer-v616，分支 fix/fusion-peer-v616，验收代码 2cff7ba76f4915dbecf6975f723607561369bdc5。修复真实控制面只读审批初始化阻断与直连网络中断分类；静态检查、663/663 回归通过。真实完整 Fusion 控制面 + 双签名隔离 Peer + 原生 Codex Worker 通过 dispatch → continue_task(write) → continue_task(read) → deliver；同一 thread 三轮、17 次 Peer 调用；NPZ 拉取、幂等/覆盖冲突、8 MiB 断点恢复、推送执行、降权拒写/拒推全部独立核验。物理 lihe→sysu 推送及回执、哈希、执行通过，物理候选隔离配对受限采用用户授权回环替代。ask 原生 prompt 待确认且工具执行 0 次，非 Codex 变权明确拒绝。测试会话已归档，隔离进程退出，临时 staging 清理。证据 _shots/fusion-peer-v616/release-gate/summary.json。**功能门禁通过；正式 devices.json、ra-mcp-oauth.json 运行中哈希变化，未直接改写但无法确认具体差异仅为常规维护，严格凭证完整性门禁待核对，不宣告无条件可切板。** 全局 Codex 配置哈希未变。见 [最终验收记录](docs/repair/fusion-peer-v616.md)。下方为历史记录。
 
 ## Fusion PWA v615 候选
 
