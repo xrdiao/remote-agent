@@ -118,6 +118,7 @@ test('Codex native profile disables inherited RA aliases without touching other 
   const read = fusionWorkerNativeProfile(config, 'ra-peer', { command: 'node' }, {}, { access: 'read' }, 'auto');
   assert.deepEqual(read.aliases, ['ra_peer', 'alias']);
   assert.equal(read.profile.config['mcp_servers.ra_peer.enabled'], false);
+  assert.equal(read.profile.config['features.apps'], false);
   assert.equal(read.profile.sandbox, 'read-only');
   assert.equal(read.profile.approvalPolicy, 'never');
   assert.equal(fusionWorkerNativeProfile(config, 'ra-peer', {}, {}, { access: 'write' }, 'ask').profile.sandbox, 'workspace-write');

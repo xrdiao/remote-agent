@@ -77,7 +77,11 @@ export function fusionWorkerNativeProfile(config, server, channelConfig, approva
   // Do not try to rewrite an ambiguous server name; fail closed.
   if (aliases.some(name => !/^[A-Za-z0-9_-]+$/.test(name))) throw Error('native_fusion_ra_alias_unsupported');
   const overrides = Object.fromEntries(aliases.map(name => [`mcp_servers.${name}.enabled`, false]));
-  const profile = { config: { ...overrides, [`mcp_servers.${server}`]: { ...channelConfig, tools: approvals } } };
+  // The native codex_apps aggregate is not part of config.mcp_servers.
+  // It can expose independent RA connectors (namespace.ra_control) with
+  // credentials outside Fusion. Disable it only on the bound Worker thread.
+  const profile = { config: { ...overrides, 'features.apps': false,
+    [`mcp_servers.${server}`]: { ...channelConfig, tools: approvals } } };
   if (permissions?.access === 'read') Object.assign(profile, { sandbox: 'read-only', approvalPolicy: 'never' });
   else if (permissions?.access === 'write') Object.assign(profile, {
     sandbox: 'workspace-write', approvalPolicy: 'on-request',
@@ -88,7 +92,8 @@ export function fusionWorkerNativeProfile(config, server, channelConfig, approva
 async function confirmWorkerPermissions(client, thread, server, aliases, permissions) {
   const rows = await codexPages(client, 'mcpServerStatus/list', { threadId: thread.id });
   const forbidden = rows.filter(row => row.name !== server && row.runtimeStatus !== 'disabled'
-    && (aliases.includes(row.name) || ['ra_read', 'ra_control', 'list_peer_computers'].some(name => Object.hasOwn(row.tools || {}, name))));
+    && (row.name === 'codex_apps' || aliases.includes(row.name)
+      || Object.keys(row.tools || {}).some(name => /(?:^|[./:])(?:ra_read|ra_control|list_peer_computers)$/.test(name))));
   if (forbidden.length) throw Error('native_fusion_inherited_ra_mcp_active');
   const settings = thread.settings;
   const expected = permissions?.access === 'read' ? 'readOnly' : permissions?.access === 'write' ? 'workspaceWrite' : null;
@@ -97,7 +102,7 @@ async function confirmWorkerPermissions(client, thread, server, aliases, permiss
     throw Error('native_fusion_worker_permissions_unconfirmed');
   return { state: expected ? 'confirmed' : 'native_default', sandbox: settings?.sandboxPolicy?.type ?? null,
     approvalPolicy: settings?.approvalPolicy ?? null, approvalsReviewer: settings?.approvalsReviewer ?? null,
-    disabledRaAliases: aliases, scopeEnforcement: 'RA tool scope; native sandbox is project-level, not per-path',
+    disabledRaAliases: aliases, codexAppsDisabled: true, scopeEnforcement: 'RA tool scope; native sandbox is project-level, not per-path',
     externalPlugins: 'not an OS isolation boundary' };
 }
 
