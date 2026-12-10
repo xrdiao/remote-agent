@@ -1,5 +1,9 @@
 # Remote Agent 当前交接
 
+## v617 本地开发候选（当前）
+
+lihe 当前正式 v616 / 5f49c8d1e45beaf9bb32ac226684cfa6fa4d2263，PID 309727，冻结运行目录 /home/lihe/atest/ra-agent-workspace/v616-peer/cut-fusion-peer-5f49c8d1/source 保持不变。主仓库 main 为 v616，轻量 tag v616；唯一长期开发 worktree /home/lihe/atest/ra-dev（dev）。本轮清理旧本地分支 37 个及旧 worktree 登记 160 条（152 个实际目录、8 条失效登记），归档 /home/lihe/atest/ra-repository-archive-20261210。旧 v615 路径只保留线上现有 node_modules 依赖软链接入口，不再是 Git worktree。dev 融合 Markdown/单文件 HTML 预览与 v617 资源版本；保留动态 agent-catalog、Fusion、Hub/Peer 和 Rust Core。npm run check 全过，指定隔离 node --test 两份套件共 5/5 通过；旧浏览器夹具适配 v616 BrowserDevTools；首次独立 Chromium 在长 TMPDIR 路径下启动超时，取消该测试 TMPDIR 覆盖后重测 23/23 通过（含 Markdown、HTML 沙箱、Blob 回收及普通媒体）。证据 _shots/v617-integration/。未切板、未发布、未重启、未 push。下文为历史记录，不代表当前正式状态。
+
 ## Fusion Peer v616 候选（当前）
 
 正式 lihe v616 / e26f96ee，PID 223445，NRestarts=0；未切板、重启或 push。独立候选 /home/lihe/atest/ra-fusion-peer-v616，分支 fix/fusion-peer-v616，验收代码 2cff7ba76f4915dbecf6975f723607561369bdc5。修复真实控制面只读审批初始化阻断与直连网络中断分类；静态检查、663/663 回归通过。真实完整 Fusion 控制面 + 双签名隔离 Peer + 原生 Codex Worker 通过 dispatch → continue_task(write) → continue_task(read) → deliver；同一 thread 三轮、17 次 Peer 调用；NPZ 拉取、幂等/覆盖冲突、8 MiB 断点恢复、推送执行、降权拒写/拒推全部独立核验。物理 lihe→sysu 推送及回执、哈希、执行通过，物理候选隔离配对受限采用用户授权回环替代。ask 原生 prompt 待确认且工具执行 0 次，非 Codex 变权明确拒绝。测试会话已归档，隔离进程退出，临时 staging 清理。证据 _shots/fusion-peer-v616/release-gate/summary.json。**功能门禁通过；正式 devices.json、ra-mcp-oauth.json 运行中哈希变化，未直接改写但无法确认具体差异仅为常规维护，严格凭证完整性门禁待核对，不宣告无条件可切板。** 全局 Codex 配置哈希未变。见 [最终验收记录](docs/repair/fusion-peer-v616.md)。下方为历史记录。

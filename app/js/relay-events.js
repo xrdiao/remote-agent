@@ -162,9 +162,10 @@ function receiveForegroundEvent(link, m, resumed = false) {
       viewing.subject = m.subject;
       if (m.newFile) viewing.newFile = true;
       if (m.diff) viewing.diff = m.diff;
-      if (editing) return;
+      if (editing || documentPreview && documentModeChosen) return;
       const body = $('vBody'), y = body.scrollTop;
-      renderFileCode(viewing);
+      if (documentKind(viewing)) showDocumentSource(viewing);
+      else renderFileCode(viewing);
       body.scrollTop = y;
     }
   }

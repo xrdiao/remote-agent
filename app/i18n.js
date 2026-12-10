@@ -679,7 +679,7 @@ const I18N = (() => {
     '打开项目': 'Open project', '最近用过的本地文件夹': 'Recent local folders', '设置': 'Settings', '额度': 'Usage',
     '查看文档': 'View files', 'README 和代码': 'README and code', '选择要查看的项目': 'Choose a project to view',
     '返回上一级': 'Up one level',
-    '编辑': 'Edit', '保存': 'Save', '正在保存…': 'Saving…', '文件未修改': 'File unchanged', '已保存': 'Saved', '保存失败': 'Save failed',
+    '编辑': 'Edit', '预览': 'Preview', '源码': 'Source', 'HTML 预览': 'HTML preview', '图片链接已过期或设备授权已失效': 'Image link expired or device authorization revoked', '保存': 'Save', '正在保存…': 'Saving…', '文件未修改': 'File unchanged', '已保存': 'Saved', '保存失败': 'Save failed',
     '还有没保存的修改，确定离开？': 'Leave without saving your changes?',
     '文件太长，只能查看不能保存': 'This file is too long to edit',
     '内容太长，不能保存': 'The text is too long to save',

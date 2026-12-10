@@ -316,3 +316,39 @@
 @media (max-height: 530px) and (orientation: landscape) {
   #vBody .chatImagePreview .videoViewStage { height: calc(100dvh - 118px); }
 }
+
+/* Document reader: scope to the file viewer, leaving chat/code/media intact. */
+#vPreview { flex:none; font-size:12px; padding:0 10px; min-height:30px; background:transparent; border:1px solid var(--line-2); color:var(--fg-2); }
+#vBody.documentPreview { min-width:0; }
+#vBody .documentMarkdown { box-sizing:border-box; max-width:880px; min-width:0; margin:0 auto; padding:20px clamp(12px,4vw,32px) 48px; color:var(--fg-hi); font-size:15px; line-height:1.75; overflow-wrap:anywhere; }
+#vBody .documentMarkdown :is(h1,h2,h3,h4,h5,h6) { margin:1.35em 0 .5em; line-height:1.3; font-weight:650; }
+#vBody .documentMarkdown h1 { font-size:1.9em; border-bottom:1px solid var(--line); padding-bottom:.3em; }
+#vBody .documentMarkdown h2 { font-size:1.5em; border-bottom:1px solid var(--line); padding-bottom:.25em; }
+#vBody .documentMarkdown h3 { font-size:1.25em; }
+#vBody .documentMarkdown h4 { font-size:1.1em; }
+#vBody .documentMarkdown h5, #vBody .documentMarkdown h6 { font-size:1em; color:var(--fg-2); }
+#vBody .documentMarkdown > :first-child { margin-top:0; }
+#vBody .documentMarkdown p { margin:.7em 0 1em; }
+#vBody .documentMarkdown :is(ul,ol) { padding-inline-start:1.65em; margin:.5em 0 1em; }
+#vBody .documentMarkdown .documentTask { list-style:none; }
+#vBody .documentMarkdown .documentTask input { margin-inline:-1.25em .35em; accent-color:var(--accent); }
+#vBody .documentMarkdown blockquote { margin:1em 0; padding:.35em .9em; color:var(--fg-2); border-inline-start:3px solid var(--line-2); background:var(--s1); }
+#vBody .documentMarkdown a { color:var(--accent-text); text-decoration:underline; text-underline-offset:2px; }
+#vBody .documentMarkdown code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.87em; padding:.12em .35em; border-radius:4px; background:var(--s2); }
+#vBody .documentMarkdown pre { max-width:100%; overflow-x:auto; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--pre-bg); white-space:pre; }
+#vBody .documentMarkdown pre code { padding:0; background:transparent; overflow-wrap:normal; }
+#vBody .documentTable { max-width:100%; overflow-x:auto; margin:1em 0; }
+#vBody .documentMarkdown table { width:max-content; min-width:100%; border-collapse:collapse; font-size:.9em; }
+#vBody .documentMarkdown :is(td,th) { padding:6px 12px; border:1px solid var(--line-2); overflow-wrap:normal; }
+#vBody .documentMarkdown th { background:var(--s2); text-align:left; }
+#vBody .documentMarkdown img { max-width:100%; height:auto; background:transparent; }
+#vBody .documentMarkdown .math { max-width:100%; }
+#vBody .documentMarkdown div.math { overflow-x:auto; }
+#vBody .documentTruncated { padding:8px 12px; font-size:12px; color:var(--fg-2); background:var(--s2); border-bottom:1px solid var(--line); }
+#vBody.htmlDocumentPreview { display:flex; flex-direction:column; overflow:hidden; }
+#vBody .htmlPreviewFrame { flex:1; width:100%; min-height:0; border:0; background:#fff; }
+@media (max-width:420px) {
+  #viewer .bar:has(#vPreview:not([hidden])) { gap:4px; padding-inline:6px; flex-wrap:wrap; }
+  #viewer .bar:has(#vPreview:not([hidden])) .names { flex:1 1 calc(100% - 42px); }
+  #vPreview { padding-inline:7px; }
+}

@@ -3,13 +3,13 @@
 ## 协作与范围
 - RA 统一控制已配对设备上的 Codex、Claude、Cursor/Grok、Devin、OpenCode、Antigravity，支持 PWA/原生壳、文件、终端、Fusion、MCP。单机独立运行，自建 Hub 可选。动作通过 `ra_read` / `ra_control` 暴露，按 describe 获取契约；事件通过 `events/list` 和宿主原生订阅入口发现。
 - 接手先读本文件、HANDOFF、实际 Git/运行状态和相关证据；小批仅查依赖。AGENTS 是长期规则，HANDOFF 是唯一当前状态，专项方案放 `docs/`，原始结果在 `_shots`。
-- 开发在 lihe 的 `/home/lihe/atest/ra-core-unify`，只沿当前唯一主分支（`vNNN`）串行推进。新版本按递增编号在同一工作树接续；历史分支和发布快照用于追溯。测试使用 `_shots/` 或隔离工作区。正式目录通过冻结补丁部署或回滚。RA 修改、加载与验收使用 RA。Windows/Linux 特有逻辑隔离，未实测平台按实际状态记录。
+- lihe 固定双目录、双分支：`/home/lihe/adxr_ws/src/remote-agent`（main，已验收生产基线）、`/home/lihe/atest/ra-dev`（dev，唯一开发与测试工作树）。新版本在 dev 串行递增；经用户批准发版后 main 仅快进合并，轻量版本 tag 用于追溯。不得新增长期分支或历史 worktree；旧历史已归档，冻结运行源独立保留。测试使用 `_shots/` 或隔离工作区。正式目录通过冻结补丁部署或回滚。RA 修改、加载与验收使用 RA。Windows/Linux 特有逻辑隔离，未实测平台按实际状态记录。
 - rong 仅用于 Linux 边缘与安卓设备测试。NUC 保留现有账号、代理、网络隔离和断网保护。
 - 获批范围内连续执行，不重复请示；保护 PWA 契约、原生权限、项目/会话归属、身份、OAuth、隧道和配对。未经明确授权不 push、发布、重配对或修改其他电脑。优先根因修复，不靠加限制、吞事件、重复等待或无关重构掩盖问题。
 
 ## 功能基准
 - Codex、Claude 与 OpenCode 的原生会话走各自后台传输。Devin 默认 ACP，桌面仅按已核对的所有者或显式窗口请求附着。Cursor/Grok 与 Antigravity 默认走 ACP，后台和桌面会话按传输隔离。Fusion 使用后台传输，远端项目请切换到对应机器的 Remote Agent。
-- 功能边界以 v538（`baseline/v538`，工作树 `~/atest/ra-v538`）为准，叠加 v566 已验证的修复；新增校验与 v538 行为冲突时以 v538 为准，除非用户另有决定。不提供私有会话。Claude 与其他软件功能对齐，原生没有接口的功能在能力声明中明确为不支持。
+- 功能边界以 v538（历史归档中的 `baseline/v538`）为准，叠加 v566 已验证的修复；新增校验与 v538 行为冲突时以 v538 为准，除非用户另有决定。不提供私有会话。Claude 与其他软件功能对齐，原生没有接口的功能在能力声明中明确为不支持。
 - 保护只作用于真实风险：不重复发送、核对会话 ID 与项目、保留原生审批。不得因为能力无法确认就拒绝本可按原生默认完成的操作；无法确认时继续执行，并在回执中如实标注（如 `native_default`、`model_unconfirmed`）。
 
 ## 软件接入结构

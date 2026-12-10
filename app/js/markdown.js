@@ -42,24 +42,66 @@ codexMarkdown.renderer.rules.image = (tokens, n, options, env, self) => {
     return replyImageHtml(href, tokens[n].content, refs) || esc(tokens[n].content);
   return markdownImage(tokens, n, options, env, self);
 };
-codexMarkdown.inline.ruler.before('escape', 'remote_math', (state, silent) => {
-  if (!['$', '\\'].includes(state.src[state.pos])) return false;
-  const pattern = new RegExp(TEX_RE.source, 'y');
-  pattern.lastIndex = state.pos;
-  const match = pattern.exec(state.src);
-  if (!match) return false;
-  if (!silent) {
-    const token = state.push('remote_math', '', 0);
-    token.content = (match[1] ?? match[2] ?? match[3] ?? match[4]).trim();
-    token.block = match[1] != null || match[2] != null;
-  }
-  state.pos += match[0].length;
-  return true;
-});
-codexMarkdown.renderer.rules.remote_math = (tokens, n) => {
-  const token = tokens[n], tag = token.block ? 'div' : 'span';
-  return `<${tag} class="math" data-tex="${esc(token.content)}">${esc(token.content)}</${tag}>`;
-};
+function installMarkdownMath(markdown) {
+  markdown.inline.ruler.before('escape', 'remote_math', (state, silent) => {
+    if (!['$', '\\'].includes(state.src[state.pos])) return false;
+    const pattern = new RegExp(TEX_RE.source, 'y');
+    pattern.lastIndex = state.pos;
+    const match = pattern.exec(state.src);
+    if (!match) return false;
+    if (!silent) {
+      const token = state.push('remote_math', '', 0);
+      token.content = (match[1] ?? match[2] ?? match[3] ?? match[4]).trim();
+      token.block = match[1] != null || match[2] != null;
+    }
+    state.pos += match[0].length;
+    return true;
+  });
+  markdown.renderer.rules.remote_math = (tokens, n) => {
+    const token = tokens[n], tag = token.block ? 'div' : 'span';
+    return `<${tag} class="math" data-tex="${esc(token.content)}">${esc(token.content)}</${tag}>`;
+  };
+}
+installMarkdownMath(codexMarkdown);
 function codexReplyHtml(item, imageRefs = replyImageRefs(item)) {
   return item.bodyFormat === 'html' && item.h ? item.h : codexMarkdown.render(item.t || '', { imageRefs });
 }
+
+// Separate document renderer: no chat-specific links or attachment behaviour.
+const documentMarkdown = window.markdownit({ html: false, breaks: false });
+installMarkdownMath(documentMarkdown);
+documentMarkdown.core.ruler.after('inline', 'document_tasks', state => {
+  for (let i = 2; i < state.tokens.length; i++) {
+    const token = state.tokens[i];
+    if (token.type !== 'inline' || state.tokens[i - 1].type !== 'paragraph_open'
+        || state.tokens[i - 2].type !== 'list_item_open' || token.children?.[0]?.type !== 'text') continue;
+    const first = token.children[0], match = /^\[([ xX])\]\s+/.exec(first.content);
+    if (!match) continue;
+    first.content = first.content.slice(match[0].length);
+    const checkbox = new state.Token('document_checkbox', '', 0);
+    checkbox.checked = match[1] !== ' ';
+    token.children.unshift(checkbox);
+    state.tokens[i - 2].attrJoin('class', 'documentTask');
+  }
+});
+documentMarkdown.renderer.rules.document_checkbox = (tokens, n) =>
+  '<input type="checkbox" disabled' + (tokens[n].checked ? ' checked' : '') + '> ';
+const documentLinkOpen = documentMarkdown.renderer.rules.link_open || markdownLinkOpen;
+documentMarkdown.renderer.rules.link_open = (tokens, n, options, env, self) => {
+  const token = tokens[n], href = token.attrGet('href') || '';
+  if (/^https?:\/\//i.test(href)) {
+    token.attrSet('target', '_blank');
+    token.attrSet('rel', 'noopener noreferrer');
+  } else {
+    token.attrSet('data-document-link', href);
+    token.attrSet('href', '#');
+  }
+  return documentLinkOpen(tokens, n, options, env, self);
+};
+documentMarkdown.renderer.rules.image = (tokens, n) => {
+  const token = tokens[n], src = token.attrGet('src') || '';
+  const alt = token.content || '';
+  // No relative URL may accidentally resolve against the PWA origin.
+  if (/^https?:\/\//i.test(src)) return '<img referrerpolicy="no-referrer" loading="lazy" src="' + esc(src) + '" alt="' + esc(alt) + '">';
+  return '<img data-document-image="' + esc(src) + '" alt="' + esc(alt) + '">';
+};

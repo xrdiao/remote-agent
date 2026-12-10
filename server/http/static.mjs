@@ -89,7 +89,8 @@ export function serveApp(res, name) {
   const file = path.join(APP_DIR, rel);
   const type = MIME[path.extname(file)];
   if (!type || !file.startsWith(APP_DIR + path.sep) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
-  res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': type });
+  res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': type,
+    ...(rel === 'html-preview.html' ? { 'x-frame-options': 'SAMEORIGIN' } : {}) });
   pipeline(fs.createReadStream(file), res, () => {});
   return true;
 }

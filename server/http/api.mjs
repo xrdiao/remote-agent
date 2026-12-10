@@ -12,7 +12,7 @@ import { pushPublicKey, openEventStream, closeEventStreams, deliver } from '../.
 import { clientIp, lockedOut, recordFailure } from './ratelimit.mjs';
 import { json, readJson, verifyBufferedBody, originAllowed, corsHeaders, SECURITY_HEADERS } from './static.mjs';
 import { readChatImage } from '../chat-images.mjs';
-import { videoGrant, serveVideo, servePdf } from './video.mjs';
+import { videoGrant, serveVideo, servePdf, serveDocumentImage } from './video.mjs';
 import { transferApi, serveTransfer, filePlatform } from './transfer.mjs';
 import { peerTransferApi } from './transfer/peer.mjs';
 import { voiceStatus, loadWorker } from '../voice/service.mjs';
@@ -51,14 +51,19 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
   if (route === '/api/peer-workspace') return receivePeerWorkspace(req, res);
   if (route === '/api/peer-agent') return (await import('../peer/agent.mjs')).receivePeerAgent(req, res, { getReceiptTickets, taskPort });
   if (route.startsWith('/api/video/') && ['GET', 'HEAD'].includes(req.method)) {
-    const grant = videoGrant(route.slice('/api/video/'.length));
+    const grant = videoGrant(route.slice('/api/video/'.length), 'video');
     if (!grant) return json(req, res, 401, { error: '视频链接已过期或设备授权已失效，请重新打开视频' });
     return serveVideo(req, res, grant);
   }
   if (route.startsWith('/api/pdf/') && ['GET', 'HEAD'].includes(req.method)) {
-    const grant = videoGrant(route.slice('/api/pdf/'.length));
+    const grant = videoGrant(route.slice('/api/pdf/'.length), 'pdf');
     if (!grant) return json(req, res, 401, { error: 'PDF 链接已过期或设备授权已失效，请重新打开 PDF' });
     return servePdf(req, res, grant);
+  }
+  if (route.startsWith('/api/doc-image/') && ['GET', 'HEAD'].includes(req.method)) {
+    const grant = videoGrant(route.slice('/api/doc-image/'.length), 'doc-image');
+    if (!grant) return json(req, res, 401, { error: '图片链接已过期或设备授权已失效' });
+    return serveDocumentImage(req, res, grant, new URL(req.url, 'http://localhost').searchParams.get('path'));
   }
   if (route.startsWith('/api/transfer/get/') && req.method === 'GET') return serveTransfer(req, res, route.slice('/api/transfer/get/'.length));
   if (route.startsWith('/api/approval/')) return approvalApi(req, res, route);

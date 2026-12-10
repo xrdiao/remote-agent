@@ -3,6 +3,7 @@ $('vBody').classList.toggle('wrap', store.get('wrap') !== 'off');
 $('vWrap').classList.toggle('on', store.get('wrap') !== 'off');
 
 let viewing = null;
+let documentPreview = null, documentModeChosen = false;
 let editing = false;
 let editBase = '', editDraft = null, saving = null;
 let fileRequestId = 0, saveRequestId = 0;
@@ -276,6 +277,7 @@ function openChatImage(source, imageId = '') {
   $('vBody').replaceChildren(preview);
 }
 function leaveEdit() {
+  clearDocumentPreview();
   editing = false;
   editDraft = null;
   $('vBody').classList.remove('editing');
@@ -316,6 +318,7 @@ async function openFile(ref, diff = '', fromChanges = false, computer = null) {
   stopVideo();
   leaveEdit();
   viewing = null;
+  documentModeChosen = false;
   $('vStatus').hidden = true;
   vOnly = false;
   vExpand.clear();
@@ -329,7 +332,7 @@ async function openFile(ref, diff = '', fromChanges = false, computer = null) {
     $('viewer').classList.add('open');
     history.pushState({ viewer: true }, '');
   }
-  readingFile = { source, relay, displayComputer: computer, name: ref.split(/[\\/]/).pop(),
+  readingFile = { source, relay, displayComputer: computer, fromChanges, diff, name: ref.split(/[\\/]/).pop(),
     timer: setTimeout(() => failFileRead('文件读取结果尚未返回，请重试', source.computerId, source.capability), 30000) };
   if (computer) {
     try {
@@ -351,7 +354,7 @@ function showFile(m) {
   finishFileRead();
   stopVideo();
   leaveEdit();
-  viewing = m.text != null ? { ...m, source } : null;
+  viewing = m.text != null ? { ...m, source, fromChanges: Boolean(read?.fromChanges || m.fromChanges), ...(read?.diff && !m.diff ? { diff: read.diff } : {}) } : null;
   $('vFind').hidden = m.text == null;
   $('vEdit').hidden = !m.editable;
   $('vEdit').disabled = Boolean(saving);
@@ -460,8 +463,150 @@ function showFile(m) {
     body.append(img);
     return;
   }
+  if (viewing && documentKind(viewing)) {
+    $('vPreview').hidden = false;
+    if (!viewing.diff && !viewing.line && !viewing.marks && !viewing.fromChanges && !viewing.newFile)
+      return renderDocumentPreview(viewing);
+    return showDocumentSource(viewing);
+  }
+  renderFileCode(viewing || m);
+}
+
+
+// ---- rendered document view ----
+function documentKind(m) {
+  if (typeof m?.text !== 'string') return '';
+  const name = m.path || m.name || '';
+  return /\.(md|markdown)$/i.test(name) ? 'markdown' : /\.html?$/i.test(name) ? 'html' : '';
+}
+function clearDocumentPreview() {
+  const old = documentPreview;
+  documentPreview = null;
+  if (old?.frame) {
+    removeEventListener('message', old.ready);
+    old.frame.contentWindow?.postMessage({ type: 'ra-html-preview' }, '*');
+    old.frame.remove();
+  }
+  $('vBody').classList.remove('documentPreview', 'htmlDocumentPreview');
+  $('vPreview').hidden = true;
+}
+function documentRelative(ref, image = false) {
+  const parts = String(ref).split('#');
+  let value;
+  try { value = decodeURIComponent(parts[0]); } catch { return null; }
+  if (!value || /^[\/\\~]|^[a-z][a-z0-9+.-]*:/i.test(value) || /[\\\x00-\x1f:]/.test(value)) return null;
+  if (image && value.split('/').includes('..')) return null;
+  return value;
+}
+function documentLinkPath(file, relative) {
+  const normalized = String(file).replaceAll('\\', '/');
+  const directory = normalized.slice(0, normalized.lastIndexOf('/') + 1);
+  if (!directory) return null;
+  const root = directory.startsWith('//') ? directory.split('/').slice(0, 4).join('/') + '/'
+    : /^[A-Za-z]:\//.test(directory) ? directory.slice(0, 3) : directory.startsWith('/') ? '/' : '';
+  if (!root) return null;
+  const parts = directory.slice(root.length).split('/').filter(Boolean);
+  for (const part of relative.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') { if (!parts.length) return null; parts.pop(); }
+    else parts.push(part);
+  }
+  return root + parts.join('/');
+}
+function renderDocumentPreview(m) {
+  const kind = documentKind(m);
+  if (!kind) return;
+  clearDocumentPreview();
+  closeSearch();
+  $('vPreview').hidden = false;
+  $('vPreview').textContent = I18N.tr('源码');
+  $('vWrap').hidden = true;
+  $('vFind').hidden = kind === 'html';
+  $('vChanges').hidden = true;
+  const body = $('vBody'), state = documentPreview = { kind, file: m };
+  body.classList.add('documentPreview');
+  body.replaceChildren();
+  body.scrollTop = 0;
+  if (m.truncated) {
+    const note = document.createElement('div');
+    note.className = 'documentTruncated';
+    note.textContent = I18N.tr('文件太长，只显示了前 512 KB');
+    body.append(note);
+  }
+  if (kind === 'html') {
+    body.classList.add('htmlDocumentPreview');
+    // Blob documents inherit their creator's CSP. A separately sandboxed
+    // shell keeps inline scripts available only inside the preview.
+    const template = document.createElement('template');
+    template.innerHTML = '<iframe src="html-preview.html" sandbox="allow-scripts" referrerpolicy="no-referrer" class="htmlPreviewFrame"></iframe>';
+    const frame = state.frame = template.content.firstElementChild;
+    frame.title = I18N.tr('HTML 预览');
+    state.ready = event => {
+      if (documentPreview !== state || event.source !== frame.contentWindow || event.origin !== 'null' || event.data?.type !== 'ra-html-preview-ready') return;
+      removeEventListener('message', state.ready);
+      frame.contentWindow.postMessage({ type: 'ra-html-preview', text: m.text }, '*');
+    };
+    addEventListener('message', state.ready);
+    body.append(frame);
+    return;
+  }
+  const article = document.createElement('article');
+  article.className = 'documentMarkdown';
+  article.innerHTML = documentMarkdown.render(m.text);
+  for (const table of article.querySelectorAll('table')) {
+    const scroll = document.createElement('div');
+    scroll.className = 'documentTable';
+    table.replaceWith(scroll);
+    scroll.append(table);
+  }
+  body.append(article);
+  typesetMath(article);
+  article.addEventListener('click', event => {
+    const link = event.target.closest('a[data-document-link]');
+    if (!link || documentPreview !== state) return;
+    event.preventDefault();
+    const relative = documentRelative(link.dataset.documentLink);
+    const target = relative && documentLinkPath(m.path, relative);
+    const source = m.source, computer = source?.computer();
+    if (!target || !computer || source.capability === 'chat-file' && !source.isCurrent()) return;
+    const back = returnToBrowser;
+    void openFile(target, '', false, source.capability === 'computer-file' ? computer : null);
+    if (back) returnToBrowser = back;
+  });
+  if (!m.documentImages || !/^\/api\/doc-image\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(m.documentImages)) return;
+  const computer = m.source?.computer();
+  if (!computer) return;
+  for (const img of article.querySelectorAll('img[data-document-image]')) {
+    const relative = documentRelative(img.dataset.documentImage, true);
+    if (!relative) continue;
+    const route = m.documentImages + '?' + new URLSearchParams({ path: relative });
+    img.referrerPolicy = 'no-referrer';
+    img.loading = 'lazy';
+    if (computer.hub) void hubMediaUrl(computer, route).then(url => {
+      if (documentPreview === state && img.isConnected && m.source.computer()) img.src = url;
+    }).catch(() => {});
+    else img.src = computer.relay + route;
+  }
+}
+function showDocumentSource(m) {
+  clearDocumentPreview();
+  $('vPreview').hidden = !documentKind(m);
+  $('vPreview').textContent = I18N.tr('预览');
+  $('vWrap').hidden = false;
+  $('vFind').hidden = false;
   renderFileCode(m);
 }
+$('vPreview').onclick = () => {
+  if (!documentKind(viewing) || saving) return;
+  if (editing) {
+    if (dirtyEdit() && !confirm('还有没保存的修改，确定离开？')) return;
+    leaveEdit();
+    $('vStatus').hidden = true;
+  }
+  documentModeChosen = true;
+  if (documentPreview) showDocumentSource(viewing);
+  else renderDocumentPreview(viewing);
+};
 
 // ---- themed code view ----
 // Palette colours come from the relay; only strict hex is allowed into style.
@@ -661,6 +806,10 @@ window.addEventListener('popstate', () => { if ($('viewer').classList.contains('
 $('vEdit').onclick = () => {
   if (!viewing?.text && viewing?.text !== '') return;
   if (!editing) {
+    clearDocumentPreview();
+    if (documentKind(viewing)) closeSearch();
+    $('vPreview').hidden = !documentKind(viewing);
+    $('vPreview').textContent = I18N.tr('预览');
     editing = true;
     $('vBody').classList.add('editing');
     $('vBody').innerHTML = '<textarea id="vEditBox" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>';
@@ -737,6 +886,8 @@ function findInFile(step = 0) {
   }
 }
 function openSearch() {
+  if (documentPreview?.kind === 'markdown') { documentModeChosen = true; showDocumentSource(viewing); }
+  if (documentPreview?.kind === 'html') return;
   $('vSearch').hidden = false;
   $('vQuery').focus();
   $('vQuery').select();

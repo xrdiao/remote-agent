@@ -1,6 +1,6 @@
 import { readImagePreview, readTextPreview } from '../lib/files.mjs';
 import { highlightText } from '../lib/highlight.mjs';
-import { pdfUrl, videoUrl } from './http/video.mjs';
+import { pdfUrl, videoUrl, documentImageUrl } from './http/video.mjs';
 import { stat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -30,5 +30,6 @@ export async function buildFilePreview(file, deviceId, theme) {
   }
   const body = readImagePreview(file.path) ?? readTextPreview(file.path, { edit: !file.host, followLinks: true, allowInvalid: true });
   const hl = body.text ? await highlightText(body.text, file.path, await theme()).catch(() => null) : null;
-  return { ...body, ...(hl ? { hl } : {}) };
+  const documentImages = !file.host && body.text != null && documentImageUrl(file.path, deviceId);
+  return { ...body, ...(hl ? { hl } : {}), ...(documentImages ? { documentImages } : {}) };
 }

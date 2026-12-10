@@ -241,7 +241,7 @@ async function checkAppShell() {
   const reads = file => fs.readFileSync(path.join(ROOT, 'app', file), 'utf8');
   const katexFonts = [...reads('katex/katex.min.css').matchAll(/url\(([^)]+\.woff2)\)/g)].map(m => 'katex/' + m[1]);
   const expected = new Set(['./', 'index.html', ...katexFonts]);
-  const markupAssets = html => [...html.matchAll(/<(?:script|link|img|use)\b[^>]*\b(?:src|href)="([^"]+)"/g)]
+  const markupAssets = html => [...html.matchAll(/<(?:script|link|img|use|iframe)\b[^>]*\b(?:src|href)="([^"]+)"/g)]
     .map(([, ref]) => ref.split('#')[0]).filter(ref => /^[\w./-]+(?:\?v=[\d.]+)?$/.test(ref));
   for (const ref of markupAssets(indexHtml)) expected.add(ref);
   const manifest = JSON.parse(reads('manifest.webmanifest'));

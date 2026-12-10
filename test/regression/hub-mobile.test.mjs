@@ -238,6 +238,29 @@ test('Hub owner signs management requests and controls only authorized relay cha
   assert.deepEqual(chunk.bytes, payload.subarray(20, 100));
   assert.equal((await hub.call(url.replace(c(b.id), c(a.id)))).code, 401);
 
+  // Markdown's scoped image grant must traverse the same real Hub media proxy.
+  const md = path.join(b.home, 'document.md'), imageDir = path.join(b.home, 'img');
+  fs.mkdirSync(imageDir);
+  const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEeUAAAAASUVORK5CYII=', 'base64');
+  fs.writeFileSync(md, '![fixture](./img/a.png)');
+  fs.writeFileSync(path.join(imageDir, 'a.png'), imageBytes);
+  const preview = await assistant.request(c(b.id) + '/api/transfer/preview?' + new URLSearchParams({ path: md }));
+  assert.equal(preview.code, 200, preview.bytes.toString());
+  const imageGrant = preview.json().documentImages;
+  assert.match(imageGrant, /^\/api\/doc-image\//);
+  const imagePath = imageGrant + '?' + new URLSearchParams({ path: './img/a.png' });
+  const media = await assistant.admin('media', { computer_id: b.id, path: imagePath });
+  assert.equal(media.code, 200, media.bytes.toString());
+  const imageURL = media.json().url;
+  const image = await hub.call(imageURL);
+  assert.equal(image.code, 200);
+  assert.equal(image.headers['content-type'], 'image/png');
+  assert.deepEqual(image.bytes, imageBytes);
+  const traversal = await assistant.admin('media', { computer_id: b.id, path: imageGrant + '?path=..%2Foutside.png' });
+  assert.equal(traversal.code, 200);
+  assert.equal((await hub.call(traversal.json().url)).code, 404);
+  assert.equal((await hub.call(imageURL.replace(c(b.id), c(a.id)))).code, 401);
+
   const closedB = once(socketB, 'close');
   assert.equal((await assistant.admin('revoke', { id: b.id, kind: 'device' })).json().revoked, true);
   assert.equal((await closedB)[0], 4403);
