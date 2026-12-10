@@ -2,7 +2,7 @@
 
 ## Fusion Peer v616 候选（当前）
 
-lihe 正式服务实际为 v616，Git `e26f96eea9eb2dc4c7a0f5b88d722ed077819063`，PID 223445，正式目录 `/home/lihe/atest/ra-agent-workspace/v616/cut-fusion-pwa-e26f96ee/source`，未修改或重启。独立候选 `/home/lihe/atest/ra-fusion-peer-v616`，分支 `fix/fusion-peer-v616`。四类代码修复已实现；静态门禁通过，分段回归 662/0，最后收紧只读目录后 Fusion 回归 49/0。真实跨机原生 Worker 验收被工具安全检查阻塞，原会话权限续接未实证，不具备发布条件。见 [候选记录与验收缺口](docs/repair/fusion-peer-v616.md)。下方历史条目为此前记录，不代表当前正式状态。
+lihe 正式服务实际为 v616，Git `e26f96eea9eb2dc4c7a0f5b88d722ed077819063`，PID 223445，正式目录 `/home/lihe/atest/ra-agent-workspace/v616/cut-fusion-pwa-e26f96ee/source`，未修改或重启。独立候选 `/home/lihe/atest/ra-fusion-peer-v616`，分支 `fix/fusion-peer-v616`。四类代码修复已实现；静态门禁通过，分段回归 662/0，最后收紧只读目录后 Fusion 回归 49/0。补测发现 Codex 云插件聚合入口可暴露命名空间 RA 工具，已在 Worker 会话级禁用并实测核对。候选代码 cf4ae38，匹配 Rust 内核和两个 lihe 隔离签名 Peer 的真实 Codex 原生驱动联调通过：同一 thread 三轮 read→write→read、NPZ 拉取/Python/哈希、提降权远端拒写与写入读回，10 次 Peer 调用；会话归档及隔离进程退出。现有正式 RA 跨机传输另行通过。尚未完成 lihe/sysu 上候选完整 Fusion continue_task 闭环、推送及真实断点恢复；不具备发布条件。见 [候选记录与验收缺口](docs/repair/fusion-peer-v616.md)。下方历史条目为此前记录，不代表当前正式状态。
 
 ## Fusion PWA v615 候选
 
