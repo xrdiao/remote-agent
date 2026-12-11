@@ -1,5 +1,53 @@
 # Remote Agent 当前交接
 
+## 2026-12-11 · Fusion 主 Agent 终态回调与恢复（dev 候选）
+
+- 首个真实反馈批次唤醒当前 Work。批次 `13f4a366-a4cd-4e7e-9f42-d7afff8162e5` 的两条反馈分别涉及 Hub 终态推送和 Fusion 重启恢复。
+- dev 增加 `fusion.main_terminal`、重启回收工作项的一次定向恢复，以及活跃和排队主控轮次和 `next_call`。候选静态、Rust Core 2/0、定向回归 66/0。正式 Hub 的事件目录和真实 Work 唤醒待发布验收。见 [Fusion 终态回调与恢复候选](docs/repair/fusion-work-terminal-recovery.md)。
+- 首批结案请求 `3d5a4d86-c14d-4aed-acc9-45c462568263` 被线上旧输入校验拒绝，返回 `invalid_results`。待结果数组校验修复生效后，用 `_shots/feedback-13f4a366/complete-pending.json` 沿原批次结案。
+
+## 2026-12-11 · 在线提前处理反馈（dev）
+
+- 维护主体可用 `feedback_batch(op="flush")` 立即创建一批并发出 `feedback.batch_ready`。沿用现有批次、授权和回执。重复请求读回原回执，已有批次时返回原批次，常规阈值保持 5 条或 24 小时。修复同一动作的结案结果数组校验。
+- 定向批次回归 4/0，公开 MCP 合约 13/0。隔离 Rust Core 验证提前出批生成 1 个就绪事件、结案生成 1 个原反馈结果事件，后续报告仍等待常规阈值。证据见 `_shots/feedback-online-flush/`。线上 Relay 保持运行，开发改动尚未发布。
+
+## 2026-12-11 · 反馈批次唤醒 Work
+
+- 固定 Hub 已上线事件候选 `1.0.0+sha256.0e8a72048f07`，OAuth 主体沿用。MCP initialize 公开原生事件能力，支持反馈批次就绪和按原反馈 ID 投递结果。现有 Hub 拉取订阅沿用已有路径。
+- 单独从原正式候选叠加本轮事件与 Work 派发改动，归档 SHA-256 为 `c80f42066ff83b9d4f0d617ef135054b28ad436331991f573193486af33fbed3`。冻结包回归 715/0，实际隔离 Core 验证第 5 条产生 1 个批次事件，Work 交付后按原身份写入 5 个结果事件。证据在 `_shots/feedback-work-native/`。
+- G1 实验任务已停，lihe Relay 随后切到同一候选并激活 Work 维护。服务稳定，沿用原 OAuth。运行配置为 5 条或最早一条等待 24 小时，目标模型 6.2 Sol、High、Standard。固定 Work 已刷新工具并登记专属会话。两条真实反馈提前出批，宿主记录了该次唤醒；原批次仍等待维护结果。设置与结果回传见 [RA 自我调整](docs/integrations/ra-self-adaptation.md)。
+
+## 2026-12-11 · Hub 会话寻址与反馈处理进度（dev 候选）
+
+- 基于线上 `b53daa9e8528` 的两条反馈，`list_sessions` 返回稳定 `session_id`，可直接读取会话、发送和提交受跟踪轮次，Hub 按现有节点与原生地址路由。隔离 HTTPS Hub 验证同一原生线程与原键回执。
+- 反馈提交和原回执查询显示现有批次状态、触发条数及等待截止时间。默认 5 条或 24 小时，沿用原结果事件。候选未正式发布，证据见 [Hub 会话与反馈进度](docs/repair/hub-session-feedback.md)。
+
+## 2026-12-11 · 固定 Work 已切换反馈批处理与传输授权续期
+
+- 固定 Hub、lihe Relay、sysu Relay 已上线同一冻结候选 `1.0.0+sha256.b53daa9e8528`，归档 SHA-256 `d20a795b24e81082e992022e8c7c5a719547b7c934df1a20cb180f89f583c5bb`。切换前相关节点无运行任务或待审批，lihe 历史 Cursor ACK 按原账保留。Hub、lihe、sysu 三服务 `NRestarts=0`，四机已重新在线。
+- OAuth 主体与授权切换前后比对一致。固定 Work 用原授权查回上一轮反馈回执。lihe 运行目录读到 `batchSize=5`、`batchMaxWaitMs=86400000`，在已部署代码上验证达到第 5 条触发，以及低于 5 条在原提交时间满 24 小时触发（时钟推进，覆盖重启续算）。
+- 固定 Work 跨机传输 lihe → sysu 完整制品 12,299,044 字节，越过此前失败的 8 MiB，原操作 `31a0bbcc-5142-42d4-97f2-232225933b2c` 到达 COMPLETED。目标实际 SHA-256 与源制品一致。原始回执和批处理结果在 `_shots/feedback-batch-transfer-work/`，sysu 切换日志在 `~/atest/ra-feedback-batch-transfer-work/`。
+- 冻结候选静态、传输回归 26/0、批处理 2/0。首次全量回归的 Hub 回执套件因隔离解包缺少测试目录失败，创建目录后该套件 19/0。其余套件沿用首次通过结果。
+
+## 2026-12-11 · Hub 长传输授权续期（dev 候选）
+
+- 固定 Work Hub 原传输在正式 v618（`63235edebc89`）停在 8 MiB，两条反馈指向同一操作。`17f10c1e353e` 是反馈提交版本，也是此前隔离复现所用归档，两版共享该传输授权逻辑。隔离 HTTPS 双 Relay 复现了权限保持有效、策略版本更新后误报撤权。候选沿原授权重新校验失效租期，同一操作完成且目标 SHA-256 匹配，真实撤权仍失败。
+- 候选已冻结并包含当前 dev 的自适应改动。这份独立归档作为历史候选保留，最终合并上线见最上方记录。版本、原回执和验证见 [Hub 长传输授权续期](docs/repair/hub-transfer-authorization.md)。
+
+## 2026-12-11 · RA 自我调整（dev 候选）
+
+- lihe 已将反馈维护配置设为 `gpt-6.2-sol / high / default`，现有维护会话读回 GPT-6.2-Sol、High、Standard。dev 已补齐每个批次在新建或续接时显式传递三项设置，并按批次持久化用于原键重试；定向回归 2/0。固定 Work 仍以现有原生维护会话执行，显式派发逻辑待切版。
+- dev 已加入批量维护策略。待处理反馈默认满 5 条或最早一条等待 24 小时后启动一批，开发期间收到的反馈重新按下一批计算。重启沿已保存的时间恢复。阈值见配置说明，固定 Work 生效状态见最上方记录。
+- 从 v618（`7a200a73`）实现 `ra_control feedback`。Core 持久化同主体近期操作引用、运行指纹和结果事件。Hub 可将省略目标的反馈送往唯一已授权维护节点，保留跨节点的操作证据和原请求键。
+- 现有事件回调触发普通 RA 原生任务。后续反馈续接维护会话，由维护 Agent 对运行版本和实际证据做归并，交付结果以 `feedback.resolved` 回到反馈者。按原生任务和发布授权处理候选。
+- lihe 的 Codex、Claude Code、Grok Build、Devin 与 OpenCode 已更新同一版全局执行原则，替换此前完全一致的旧版全局文本。保留项目规则，Fusion 通过现有会话初始化和派工上下文传递原则。
+- 隔离原生 Codex 会话 `01a26394-a09b-7dd3-91f5-d383d66fbdfb` 自动交付改善命令超长提示的候选，并在同一会话归并第二条反馈。两条结果都已回传。该轮发现前置拒绝操作 ID 未被自动关联，已修正并用独立 Core 回执复验。原生记录见 `_shots/self-adaptation/native-3.log`，修正后的原操作关联见 `_shots/self-adaptation/receipt.log`。
+- 经用户授权，固定 Work MCP 与 lihe Relay 已接入冻结候选 `1.0.0+sha256.17f10c1e353e`（归档 SHA-256 `63bb263621203eb169922eba80289a99ca34c7517fb30e60c425b763bce3484c`）。保留 Hub 数据、现有 OAuth 与节点配对。候选全量回归 710/0，静态、Rust Core 单元与契约通过。固定 Work 已通过原授权从目录发现 `feedback`，并自动寻址 lihe 维护节点。
+- 固定 Work 端到端复验中，真实 12,291,647 字节文件传输在 v618 的 8 MiB 处报 `transfer_authorization_lost`。反馈 `c3d43810-eb0f-4f98-afa4-3bc90f83612a` 自动触发原生开发任务，交付经验证的传输授权续期候选，并由固定 Work 拉取到候选结果事件。第二条 `6697e282-a96d-44f1-846a-37699523589c` 补充了旧版运行证据，复用原生维护会话并归并到首报，结果同样回传。真实事件见 `_shots/self-adaptation/work-results.jsonl`。
+- 传输修复归档 SHA-256 `b75de872f41ec7fc3d009488b2a95aba410af772158caa7e69258354627f7d88`，开发树 711/0，冻结包传输回归 26/0。修复制品和记录见 `_shots/feedback-transfer-authorization/` 与 [传输授权续期候选](docs/repair/hub-transfer-authorization.md)。
+- 本轮使用已知真实摩擦验证固定 Work 的提交、回调、归并及结果回传。浏览器阻止从当前任务创建独立的 Work 会话。普通任务中 Agent 自主发现反馈入口的验收，待用户新开 Work 会话后收集证据。配置和验收方式见 [RA 自我调整](docs/integrations/ra-self-adaptation.md)。
+
+
 ## 2026-12-11 · v618 正式源码发布
 
 - 以已上线验收的冻结包 `4db34b4d3e04982abe3604fd91b852dfeccd27302bfb6026681a316b4a6ac4bd` 为发布基准，926 项运行文件摘要与 dev、lihe 实际运行目录一致；全部开发变更与冻结归档一致（仅 HANDOFF 为上线后记录）。

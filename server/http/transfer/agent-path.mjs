@@ -75,7 +75,7 @@ export async function hashTransferFile(handle, stat, { signal, check = () => {} 
   let position = 0;
   while (position < Number(stat.size)) {
     signal?.throwIfAborted();
-    check();
+    await check();
     const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, Number(stat.size) - position), position);
     if (!bytesRead) break;
     hash.update(buffer.subarray(0, bytesRead));

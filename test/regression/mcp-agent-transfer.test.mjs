@@ -835,6 +835,33 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     }
   });
 
+  await t.test('Hub transfer continues across a policy epoch change that preserves both endpoint grants', async t => {
+    await source.call('gatePacket', 9);
+    const accepted = await invoke(control('transfer_file', {
+      ...intent('large.dat', 'hub-epoch.dat'), client_request_id: randomUUID(),
+    }));
+    assert.ok(accepted.operation_id, JSON.stringify(accepted));
+    try {
+      await source.event('packet-gated');
+      const checkpoint = await target.call('status', accepted.operation_id);
+      assert.equal(checkpoint.offset, 8 * MiB);
+      await setNode(dst.id, { can_control_peers: false });
+      await until(async () => (await target.call('directory')).can_control_peers === false, 'Relay received policy epoch');
+      await source.call('releasePacket');
+      const done = await until(async () => {
+        const receipt = await invoke(lookup(accepted.operation_id));
+        return ['COMPLETED', 'FAILED'].includes(receipt.current_transfer?.state) && receipt;
+      }, 'transfer settlement after policy epoch');
+      t.diagnostic(JSON.stringify({ checkpoint, transfer: done.current_transfer }));
+      assert.equal(done.current_transfer.state, 'COMPLETED', JSON.stringify(done));
+      assert.equal(done.current_transfer.sha256, sha(large));
+      readBack('hub-epoch.dat', large);
+    } finally {
+      await source.call('releasePacket');
+      await setNode(dst.id, { can_control_peers: true });
+    }
+  });
+
   await t.test('Hub transfer_file resumes the original checkpoint after source connection loss', async () => {
     await source.call('gatePacket', 9);
     const params = { ...intent('large.dat', 'hub-resume.dat'), client_request_id: randomUUID() };
@@ -1302,6 +1329,54 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
       await setNode(dst.id, { inbound: 'control' });
       await setNode(src.id, { can_control_peers: false, peer_targets: ['*'] });
     }
+  });
+
+  if (native) await t.test('Hub session ID routes read, send and continuation to the listed native session', async t => {
+    const before = native.writes.length;
+    const initial = await invoke(control('submit_task', {
+      app: 'opencode', project_path: target.workspace, session_policy: 'new',
+      prompt: 'Isolated session ID test', client_request_id: randomUUID(),
+    }));
+    assert.ok(initial.task_id, JSON.stringify(initial));
+    await until(() => native.writes.length > before, 'initial session ID fixture turn');
+    const first = native.writes.at(-1);
+    native.complete(first);
+    const settled = await until(async () => {
+      const task = await invoke({ tool: 'ra_read', action: 'get_task', params: { task_id: initial.task_id, detail: true } });
+      return task.state === 'COMPLETED' && task;
+    }, 'initial fixture task completes');
+    const thread = settled.thread_id ?? settled.native_ref?.thread_id;
+    assert.ok(thread, JSON.stringify(settled));
+    const list = () => invoke({ target: dst.id, tool: 'ra_read', action: 'list_sessions', params: { app: 'opencode' } });
+    const session = (await list()).sessions.find(row => row.thread_id === thread);
+    assert.match(session?.session_id, /^ras1\./);
+    const session_id = session.session_id;
+    assert.equal((await list()).sessions.find(row => row.thread_id === thread).session_id, session_id);
+    const read = { tool: 'ra_read', action: 'read_session', params: { session_id, view: 'summary' } };
+    assert.equal((await invoke(read)).error, undefined);
+    assert.equal((await invoke({ ...read, target: src.id })).error, 'target_mismatch');
+    assert.equal((await invoke({ ...read, params: { ...read.params, thread_id: thread } })).error, 'invalid_session_ref');
+    const message = { tool: 'ra_control', action: 'send_message', params: {
+      session_id, message: 'Isolated direct message using a session ID', client_request_id: randomUUID(),
+    } };
+    const sending = invoke(message);
+    await until(() => native.writes.length === before + 2, 'direct message reaches native session');
+    native.complete(native.writes.at(-1));
+    const sent = await sending;
+    assert.ok(sent.operation_id && !sent.error, JSON.stringify(sent));
+    assert.equal((await invoke(message)).operation_id, sent.operation_id);
+    const next = await invoke({ tool: 'ra_control', action: 'submit_task', params: {
+      session_id, prompt: 'Isolated continuation using a session ID', client_request_id: randomUUID(),
+    } });
+    assert.ok(next.task_id, JSON.stringify(next));
+    await until(() => native.writes.length === before + 3, 'session ID task reaches native session');
+    native.complete(native.writes.at(-1));
+    const done = await until(async () => {
+      const task = await invoke({ tool: 'ra_read', action: 'get_task', params: { task_id: next.task_id, detail: true } });
+      return task.state === 'COMPLETED' && task;
+    }, 'continued session ID task completes');
+    assert.equal(done.thread_id ?? done.native_ref?.thread_id, thread);
+    t.diagnostic(JSON.stringify({ thread, direct: sent.operation_id, continued: done.task_id }));
   });
 
   await t.test('Hub manage_transfer cancels an in-flight Hub transfer and retains its original receipt', async () => {

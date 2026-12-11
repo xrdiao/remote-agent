@@ -1,3 +1,4 @@
+import { readFeedbackProgress } from './self-adaptation.mjs';
 import { computerId } from '../../lib/auth.mjs';
 import { taskAddressCapability, hasTaskAddress } from '../agents/definitions.mjs';
 import { awaitScopedRead } from '../read-scope.mjs';
@@ -113,6 +114,14 @@ export async function readHostOperationStatus(device, scope, id, { operationOwne
   if (row.name === 'transfer_file' && row.transfer_intent) row = await transferOperationSnapshot(device, row);
   else if (publicCall && row.name === 'send_message' && (row.late_send || ['STARTED', 'UNKNOWN'].includes(row.state)))
     row = await reconcileSendReceipt(device, id, operationOwner, controllerClient, authorized, true);
+  if (row.name === 'feedback' && row.result?.feedback_id === id) {
+    const progress = await readFeedbackProgress(id);
+    if (progress) {
+      const { processing_state, batch } = progress;
+      const { batch: previousBatch, ...result } = row.result;
+      row = { ...row, result: { ...result, processing_state, ...(batch && { batch }) } };
+    }
+  }
   getValidDevice(device.id);
   if (authorized && !authorized()) throw Error('device_pairing_revoked');
   const { late_send, operation_owner, controller_client, transfer_intent, ...receipt } = row;

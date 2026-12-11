@@ -33,6 +33,7 @@ import { SessionRecovery } from './ws/recovery.mjs';
 import { openRustExecutionCore } from './core/lifecycle.mjs';
 import { commandPath, commandHttp, currentPairedCommand, createCommandDispatch } from './command.mjs';
 import { createMcpAuthorization } from './integrations/ra-mcp/authorization.mjs';
+import { allowsSelfAdaptation, selfAdaptationConfig, startSelfAdaptation } from './core/self-adaptation.mjs';
 
 const recovery = new SessionRecovery();
 const stopDriverLifecycles = [];
@@ -41,14 +42,20 @@ const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 let taskPort;
 const hubAuthority = createRustHubAuthority({verify:(authority,fresh)=>
   pairedHubInstance?.authorizeGrant(authority.hub_grant,{fresh})??false});
+let adaptation;
+try { adaptation = selfAdaptationConfig(CONFIG.selfAdaptation); }
+catch (error) { console.warn('[ra-feedback] invalid maintainer configuration', error.code || error.message); }
+let stopSelfAdaptation;
 const rustAuth = remoteMcpUrl ? createMcpAuthorization(remoteMcpUrl) : null;
-const authorizeDispatch = (authority,_action,fresh=false) => authority.authorization_ref === 'mcp-oauth'
+const authorizeDispatch = (authority,_action,fresh=false) => authority.authorization_ref === 'ra-self-adaptation'
+  ? allowsSelfAdaptation(adaptation, authority, currentPairedCommand) : authority.authorization_ref === 'mcp-oauth'
   ? rustAuth?.canDispatch({ device: authority.device_id, client: authority.principal_id }) === true
   : authority.authorization_ref === 'paired-pwa' ? currentPairedCommand(authority) : hubAuthority.permits(authority,fresh);
 const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
 const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   .then(({ createPairedHubAdapter }) => pairedHubInstance = createPairedHubAdapter({
     defaultUrl: hubUrl, getReceiptTickets, taskPort, onPaired: () => hubAdapter?.close(),
+    feedbackMaintainer: Boolean(adaptation),
     mobileUrl: () => {
       const address = server.address();
       if (!address?.port) return '';
@@ -84,6 +91,7 @@ const stopTaskDiagnostics = startTaskDiagnosticRetention();
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, async () => {
   stopDispatchOccupancy();
   stopPwaTaskEvents?.();
+  stopSelfAdaptation?.();
   fusionRuntime.stopReconciliation();
   stopTaskDiagnostics();
   workWakeupSocket?.close();
@@ -162,6 +170,7 @@ core = await openRustExecutionCore(DATA_DIR, {
   authorizeDispatch,
 });
 taskPort = createRustMcpTaskPort(core, computerId, hubAuthority);
+stopSelfAdaptation = startSelfAdaptation(core, adaptation, computerId, currentPairedCommand);
 server.listen(PORT, HOST, async () => {
   const recent = new Set();
   stopPwaTaskEvents = subscribeTaskEvents({

@@ -121,7 +121,7 @@ test('JSON-RPC pull subscriptions deliver all task events in cursor order and AC
   assert.equal((await rpc('list', {}, '')).error.code, -32024);
   assert.equal((await rpc('list', {}, 'fixture-invalid-scope')).error.code, -32024);
   const discovered = await ok('list', {});
-  assert.deepEqual(discovered.events.map(x => x.name), [...taskKinds.map(kind => 'task.' + kind), 'work.wakeup']);
+  assert.deepEqual(discovered.events.map(x => x.name), [...taskKinds.map(kind => 'task.' + kind), 'feedback.resolved', 'work.wakeup']);
   for (const definition of discovered.events) assert.deepEqual(definition.delivery, ['webhook', 'pull']);
   const evidence = [];
   for (const kind of taskKinds) {

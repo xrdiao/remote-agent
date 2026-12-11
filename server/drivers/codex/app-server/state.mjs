@@ -1,3 +1,4 @@
+import { executionPrinciplesFor, raFeedbackGuidance } from '../../../../lib/agent-execution-principles.mjs';
 import { timing } from '../../../task-timing.mjs';
 import { updateCodexNativeSettings } from '../operations.mjs';
 import fs from 'node:fs';
@@ -575,8 +576,9 @@ export class CodexState extends EventEmitter {
     await this.client.connect();
     phone?.signal.throwIfAborted();
     await beforeCreate?.();
+    const instructions = phone ? undefined : [executionPrinciplesFor('codex'), raFeedbackGuidance].filter(Boolean).join('\n\n');
     const thread = await this.acquireWriter('thread/start', { cwd, ...(model ? { model } : {}),
-      ...(phone ? { ...phone.start, ...phoneRestrictions, environments: [] } : {}) }, async thread => {
+      ...(phone ? { ...phone.start, ...phoneRestrictions, environments: [] } : { developerInstructions: instructions }) }, async thread => {
       phone?.signal.throwIfAborted();
       if (!matchesProject(thread)) throw new Error('Codex 返回的会话项目与所选目录不一致');
       onCreated?.(thread);

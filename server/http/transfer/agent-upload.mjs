@@ -36,7 +36,7 @@ export async function discardAgentPartial(upload) {
 export async function receiveAgentChunk(upload, bytes, update, { check, signal, checkSource, sha256 }) {
   const parent = openParent(upload);
   try {
-    check();
+    await check();
     if (upload.agent.phase === 'publishing') {
       // The prior rename/link might have succeeded. Confirm only our inode.
       if (!sameNode(statOptional(parent.file()), upload.file)) throw transferError('write_outcome_unknown');
@@ -71,7 +71,7 @@ export async function receiveAgentChunk(upload, bytes, update, { check, signal, 
       try {
         if (stat.size > BigInt(offset)) await handle.truncate(offset);
         for await (const block of bytes) {
-          check();
+          await check();
           for (let index = 0; index < block.length;) {
             const { bytesWritten } = await handle.write(block, index, block.length - index, offset);
             if (!bytesWritten) throw transferError('transfer_io_failed');
@@ -79,7 +79,7 @@ export async function receiveAgentChunk(upload, bytes, update, { check, signal, 
             offset += bytesWritten;
           }
         }
-        check();
+        await check();
         await handle.sync();
         update({ offset });
       } catch (error) {
@@ -107,7 +107,7 @@ export async function receiveAgentChunk(upload, bytes, update, { check, signal, 
         } finally { await target.handle.close(); }
       }
       await checkSource();
-      check();
+      await check();
       const destination = openParent(upload);
       try {
         const owned = statOptional(destination.file(upload.temporary));

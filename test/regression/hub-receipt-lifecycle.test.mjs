@@ -203,10 +203,12 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     return send.call(this, data, ...args);
   });
 
-  await t.test('Hub capability indexes exclude target events', async () => {
+  await t.test('Hub advertises native feedback events and keeps ordinary event reads available', async () => {
     const init = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {},
       clientInfo: { name: 'isolated-hub', version: '1' } });
-    assert.equal(Object.hasOwn(init.capabilities, 'events'), false);
+    assert.equal(Object.hasOwn(init.capabilities, 'events'), true);
+    const events = await rpc('events/list', {});
+    assert.deepEqual(events.events.map(event => event.name).sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal']);
     const listed = await rpc('tools/list', {});
     assert.equal(listed.tools.length, 2);
     assert(listed.tools[0].inputSchema.properties.action.enum.includes('pull_events'));
@@ -314,6 +316,24 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     const witness = await subscribe('offline-witness');
     const online = async () => toolPayload(await call('ra_read', 'list_nodes', {})).nodes[0].online;
     const visible = (page, task) => page.events.filter(event => event.data.task_id === task);
+    const runId = 'recognized-main-terminal';
+    const native = { threadId: 'main-thread', turnId: 'main-turn', messageId: 'main-message' };
+    const main = { id: 'main-attempt', kind: 'main', workId: 'main-work', bindingId: 'main-binding', app: 'codex',
+      externalRequestId: 'original-request', native, endedAt: Date.now(),
+      nativeTerminal: { native, completed: true, error: '', stopped: false } };
+    const document = { id: runId, deviceId: device.id, projectScoped: true, revision: 1,
+      externalAuthority: { hub_event_owner: grant }, works: [{ id: main.workId, project }],
+      bindings: [{ id: main.bindingId, role: 'main', app: 'codex', project, threadId: native.threadId }],
+      attempts: [main, { ...main, id: 'mismatched-native', nativeTerminal: { ...main.nativeTerminal, native: { ...native, turnId: 'different' } } },
+        { ...main, id: 'internal-review', externalRequestId: undefined }] };
+    await core.request('document_commit', { collection: 'workbench-v2', key: runId, owner: device.id,
+      current: runId, legacy_id: runId, revision: 1, identity: { id: runId, deviceId: device.id }, document });
+    await waitFor(async () => visible(await pull(witness.id), main.workId).length === 1);
+    const [mainTerminal] = visible(await pull(witness.id), main.workId);
+    assert.deepEqual(mainTerminal.data, {
+      task_id: main.workId, name: 'fusion.main_terminal', state: 'completed', project_path: project.root,
+      app: 'codex', at: main.endedAt, run_id: runId, attempt_id: main.id, hub_event_owner: grant,
+    });
     const first = 'before-relay-disconnect';
     await complete(first);
     await waitFor(async () => visible(await pull(witness.id), first).length === 1);

@@ -1,0 +1,44 @@
+# RA 自我调整
+
+遇到真实的 RA 缺陷或交互摩擦时，调用 `ra_control` 的 `feedback`，传 `description` 和稳定的 `client_request_id`。在 Hub 上，仅有一台已授权的反馈维护节点时可以省略 `target`。RA 收集同一身份近期的操作引用、目标及版本信息，反馈正文由提交者自由描述。
+
+返回的 `feedback_id` 与原写回执关联。按 `next_call` 订阅既有事件流。Hub 通过 `pull_events` 返回 `feedback.resolved`，直连 Relay 同时支持既有的拉取与 webhook 订阅。结果保留候选、已解释、同一问题与阻塞状态。候选交付的状态不会替代正式发布。
+
+提交回执和按同一 ID 查询的 `operation_status` 同时给出 `result.processing_state`。提交成功后，`waiting_for_batch` 表示正在凑批，`ready_for_batch` 表示已满足阈值，`waiting_for_current_batch` 表示在等当前维护批结束，`dispatching` 表示已选入批次，`in_maintenance` 表示已绑定维护任务，`resolved` 表示已有处理结果。未配置维护者时返回 `maintainer_unconfigured`。暂时无法读取处理进度时显示 `accepted`。等待状态下的 `batch` 提供当前待处理数、触发条数、最长等待毫秒数，以及该批最早反馈的等待截止时间（Unix 毫秒）。
+
+## 维护任务配置
+
+在承担维护任务的 Relay 现有配置文件 `~/.agent-remote/config.json` 中合并以下字段。使用已经授权的本机配对设备 ID，项目路径必须在该 Relay 的工作区内。可通过 `model`、`effort` 和 `fast` 指定维护任务的模型、推理强度和速度档，提交新会话和续接会话时均使用该配置。Codex 的 Standard 对应 `fast: "default"`。
+
+```json
+{
+  "selfAdaptation": {
+    "deviceId": "<existing local paired device ID>",
+    "projectPath": "/home/lihe/atest/ra-dev",
+    "app": "codex",
+    "model": "gpt-6.2-sol",
+    "effort": "high",
+    "fast": "default",
+    "batchSize": 5,
+    "batchMaxWaitMs": 86400000
+  }
+}
+```
+
+Core 在同一事务内写入反馈和事件。待处理反馈达到 5 条，或最早一条已等待 24 小时，即启动一批。两个阈值都可配置。开发期间到达的反馈进入下一批，重启按已保存的提交时间继续计算等待。批次沿原请求键启动普通 RA 开发任务，同一维护者的后续批次续接同一原生会话。开发 Agent 根据运行版本和新增证据决定如何合并反馈。工作区和授权沿用原生任务及发布规则。未配置维护者的直连节点会保留反馈，回执中的 `maintainer_configured` 为 false。配置生效后恢复待处理反馈。
+
+更新 `lib/agent-execution-principles.mjs` 后，运行 `node cli/install-agent-principles.mjs --apply`，同步本机现有的原生全局指令文件。Fusion 通过会话初始化或首轮工作上下文沿用同一原则。
+
+## Work 维护与原会话回传
+
+在承担维护任务的 Relay 配置 `selfAdaptation.workPrincipal`，值为已有控制授权的 Hub OAuth 主体 ID。批次就绪时发布持久事件 `feedback.batch_ready`，维护 Work 用 `ra_control feedback_batch` 读取 `batch_id`，执行该批任务，再按每个原始反馈 ID 提交一次结果。重复提交相同结果会沿原批次收口。
+
+需要提前处理时，使用已配置的 Work 维护主体在固定 Hub 调用 `ra_control feedback_batch`，传 `op: "flush"` 和稳定的 `client_request_id`。有待处理反馈时立即创建一批，并发出正常的 `feedback.batch_ready`。回执返回本批 ID 和条数。已有活动批次时返回该批 ID，空队列时返回 `no_pending_feedback`。常规计数和等待阈值照常生效，调用无需重启 Relay。
+
+在固定 Hub 的原生事件入口登记 `feedback.batch_ready`，选 lihe 和维护项目路径，并将执行方式设置为在专用 Work 会话中运行。该会话选择 GPT-6.2-Sol、High、Standard。MCP 订阅支持在当前会话运行，执行模型和速度由 Work 宿主选择。批次事件只携带路由信息，实际反馈内容由已授权的维护 Work 读取。
+
+反馈提交回执包含 `work_subscription`。在原反馈会话通过宿主 `subscribe_to_events` 订阅该反馈的 `feedback.resolved`，选择在原会话运行。固定 Hub 的 OAuth 主体标识与 Work 会话标识分开。同一 OAuth 下的多个会话通过各自的原生订阅接收结果。普通工具拉取仍可按原反馈 ID 收到相同结果。
+
+## 验收
+
+让新开的 Work 会话执行普通 RA 任务。任务说明只给业务目标。遇到真实摩擦时，核对工具发现、原请求键、反馈 ID、开发任务与原生会话 ID、候选验证及结果事件。保留没有反馈的正常任务记录。隔离的真实原生测试可验证自动调整和续接，正式 Work 的自然发现需要 Work 实际连接候选 MCP。

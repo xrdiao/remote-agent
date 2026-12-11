@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { addDevice, computerId, DATA_DIR } from '../../lib/auth.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { catalogActionDescriptions, dispatchCompact, eventToolDefinitions, forwardedToolDefinitions,
@@ -17,6 +18,7 @@ import { createRustMcpTaskPort } from '../../server/core/rust-mcp.mjs';
 import { installRustHostJournal } from '../../server/core/rust-host-journal.mjs';
 import { rustDriverHandler } from '../../server/core/rust-driver-host.mjs';
 import { createFixture } from '../contract/rust-fixture.mjs';
+import { startSelfAdaptation } from '../../server/core/self-adaptation.mjs';
 
 const home = os.homedir();
 assert.equal(home, process.env.RA_MCP_TEST_ROOT);
@@ -113,7 +115,7 @@ test('the public catalog and detailed describe share the exact callable action b
     assert.equal(entry.inputSchema.oneOf.length, 3);
     assert.match(entry.description, /Ticket issuance is direct-only/);
   }
-  assert.deepEqual(submitGuide.conditions.allOf[0].anyOf, [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }]);
+  assert.deepEqual(submitGuide.conditions.allOf[0].anyOf, [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }, { required: ['session_id'] }]);
   const wrong = toolPayload(await local('ra_control', 'send_terminal', {
     terminal_id: 'fixture', input: 'text', client_request_id: 'wrong-terminal-argument',
   }));
@@ -127,7 +129,7 @@ test('the public catalog and detailed describe share the exact callable action b
   const retry = await read('describe', { action: 'retry_task', detail: true });
   assert.doesNotMatch(retry.description, /\bstart_task\b/);
   const submit = (await read('describe', { action: 'submit_task', detail: true })).inputSchema;
-  assert.deepEqual(submit.allOf[0].anyOf, [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }]);
+  assert.deepEqual(submit.allOf[0].anyOf, [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }, { required: ['session_id'] }]);
   assert(!Object.hasOwn(submit.properties, 'new_session'));
 
   let forwarded = 0;
@@ -256,6 +258,42 @@ async function historicalPort() {
 }
 const readRust = async (action, params) => toolPayload(await local('ra_read', action, params,
   { taskPort: await historicalPort() }));
+
+test('a forwarded feedback flush reuses its receipt and emits one batch and one scoped result', async t => {
+  const taskPort = await historicalPort();
+  const core = { request: historicalCore.call };
+  const maintainer = 'work-maintainer';
+  const reporter = 'original-reporter';
+  t.after(installRustHostJournal(core));
+  t.after(startSelfAdaptation(core, { deviceId: device.id, projectPath: home, app: 'codex', workPrincipal: maintainer }, computerId, () => true));
+  const invoke = async (owner, action, params) => {
+    const { result, error } = await dispatchHubFrame({ type: 'call', tool: 'ra_control', arguments: { action, params } },
+      { access: { ...access, client: owner, hub_event_owner: owner }, authorized: () => true, taskPort });
+    assert.equal(error, undefined);
+    return toolPayload(result);
+  };
+  const initial = await invoke(reporter, 'feedback', { description: 'Observed RA feedback friction', client_request_id: 'flush-fixture-report' });
+  const id = initial.result.feedback_id;
+  const flush = { op: 'flush', client_request_id: 'flush-fixture-start' };
+  assert.equal((await invoke(reporter, 'feedback_batch', flush)).error, 'scope_required');
+
+  const accepted = await invoke(maintainer, 'feedback_batch', flush);
+  assert.deepEqual(accepted.result, { batch_id: id, report_count: 1, processing_state: 'awaiting_work' });
+  assert.equal((await invoke(maintainer, 'feedback_batch', flush)).operation_id, accepted.operation_id);
+  const complete = { op: 'complete', batch_id: id, client_request_id: 'flush-fixture-complete',
+    results: [{ id, disposition: 'explained', summary: 'Checked the original report' }] };
+  assert.equal((await invoke(maintainer, 'feedback_batch', complete)).result.processing_state, 'results_received');
+
+  let delivered;
+  for (let i = 0; i < 30; i++) {
+    delivered = (await core.request('delivery_list', { hub: true })).events
+      .filter(event => event.taskId === id && ['feedback.batch_ready', 'feedback.resolved'].includes(event.name));
+    if (delivered.length === 2) break;
+    await delay(25);
+  }
+  assert.deepEqual(delivered.map(event => [event.name, event.hub_event_owner]),
+    [['feedback.batch_ready', maintainer], ['feedback.resolved', reporter]]);
+});
 
 test('Rust validation failures reserve the original request key without creating a task', async () => {
   const taskPort = await historicalPort();

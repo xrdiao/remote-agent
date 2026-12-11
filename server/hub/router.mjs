@@ -1,4 +1,6 @@
+import { expandSessionId } from '../integrations/ra-mcp/session-id.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { recentFeedbackContext, rememberFeedbackContext } from '../core/feedback-context.mjs';
 import { FUSION_STATUS_WAIT_MS } from '../fusion/contract.mjs';
 import { hubToolDefinitions as relayForwardingDefinitions, describeActions, delegatedWrite, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, isReceiptAction, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { declaredSessionAddress, needsSessionWindow } from '../integrations/ra-mcp/schemas.mjs';
@@ -90,6 +92,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       capability_state: snapshot.observed_at ? 'observed' : 'unknown',
       ...(snapshot.agents && { applications: snapshot.agents }),
       active_tasks: snapshot.active_tasks ?? 0, waiting_approvals: snapshot.waiting_approvals ?? 0,
+      ...(access.effective_access === 'control' && peer?.capabilities.feedback_maintainer && { feedback_maintainer: true }),
       ...(detail && { hardware: snapshot.hardware, agents: snapshot.agents, inbound: node.inbound,
         can_control_peers: node.can_control_peers, peer_targets: node.peer_targets,
         supported_actions: access.effective_access === 'none' ? undefined : peer?.capabilities, relay_version: node.relay_version, last_seen_at: peer?.lastSeenAt ?? node.last_seen_at, latency_ms: peer?.latency }),
@@ -230,7 +233,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       return packet({ error: 'unsupported_tool_action' });
     const effectiveScope = authority.check(subject,computer,'control',policyOptions) ? 'ra:read' : capScope(access.scope,subject.scope);
     const actor = { client, scope: effectiveScope, authority: authority.issue(subject,computer,effectiveScope,policyOptions),
-      event_owner: receiptClient, subject_kind: subject.kind, ...(fromPeer ? {kind:'peer',computer_id:fromComputer} : {oauth_client:access.client}) };
+      event_owner: receiptClient, subject_kind: subject.kind,
+      ...(action === 'feedback' && { feedback_context: recentFeedbackContext(access.device.id, receiptClient) }), ...(fromPeer ? {kind:'peer',computer_id:fromComputer} : {oauth_client:access.client}) };
     let canonicalInput, ticketIntent;
     if (isDelegated) {
       if (!peer || peer.busy() || !authorized()) return unconfirmed(operation);
@@ -437,7 +441,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
   const invoke = async (access, name, envelope, options) => {
     const actor = accessFor(access);
     if (!actor || !options.authorized()) return packet({ error: 'authentication_required' });
-    const { action, target, params = {} } = envelope;
+    const { action, target } = envelope;
+    let { params = {} } = envelope;
     const fields = unexpectedFields(envelope, { action: true, target: true, params: true });
     if (fields.length || !hubObject(params)) return packet({ error: 'invalid_args',
       ...fieldFeedback(fields.length ? fields : ['params'], 'arguments') });
@@ -483,8 +488,12 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       }
       return packet(nativeFailure);
     }
-    const selected = target === undefined ? undefined : store.resolve(target);
-    if (target !== undefined && !selected) return targetFailure(actor, 'unknown_target');
+    const session = expandSessionId(action, params);
+    if (session.error) return packet({ error: session.error, fields: ['session_id'] });
+    const selected = target === undefined && !session.computer ? undefined : store.resolve(target ?? session.computer);
+    if ((target !== undefined || session.computer) && !selected) return targetFailure(actor, 'unknown_target');
+    if (session.computer && selected.id !== session.computer) return packet({ error: 'target_mismatch' });
+    params = session.params;
     if (action === 'list_nodes') {
       const subset = selected ? [selected] : params.targets?.map(value => store.resolve(value));
       if (subset?.includes(undefined)) return targetFailure(actor, 'unknown_target');
@@ -600,6 +609,10 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         return packet({ error: 'invalid_receipt_reference', hint: 'Use the original receipt_ticket to recover this write.' });
       routed = routes.map(row => row.computer_id);
     }
+    if (action === 'feedback' && validHubRequestId(params.client_request_id)) {
+      const routes = await store.routeReceipt(receiptOwner(actor), action, undefined, params.client_request_id);
+      routed = routes.map(row => row.computer_id);
+    }
     if (routed.length && selected && !routed.includes(selected.id))
       return packet({ error: 'target_mismatch', hint: 'Omit target to route by the task or receipt reference.' });
     const eligible = routed.filter(id => {
@@ -621,12 +634,26 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (source.id === selected.id) return packet({ error: 'invalid_transfer_targets', hint: 'Select distinct source and destination nodes.' });
       return dispatch(access, name, { action, computer_id: selected.id, params: input }, options);
     }
-    const computer_id = selected?.id ?? eligible[0];
+    let feedbackTarget;
+    if (action === 'feedback' && !selected && !eligible.length) {
+      const candidates = store.computers().filter(node => !nodeAccess(actor, node, 'control')
+        && connection(node.id)?.capabilities.feedback_maintainer);
+      if (candidates.length !== 1) return packet({ error: candidates.length ? 'ambiguous_target' : 'feedback_maintainer_unavailable',
+        hint: 'Select the authorized feedback maintainer shown by list_nodes.' });
+      feedbackTarget = candidates[0].id;
+    }
+    const computer_id = selected?.id ?? eligible[0] ?? feedbackTarget;
     if (!computer_id && (action === 'operation_status' || taskId))
       return packet({ error: 'target_required', hint: 'Supply the original target. This reference could not be routed by the Hub.' });
     if (!computer_id) return packet({ error: 'target_required', hint: 'Select a target from list_nodes.',
       next_call: { name: 'ra_read', arguments: { action: 'list_nodes' } } });
-    return dispatch(access, name, { action, computer_id, params }, options);
+    const result = await dispatch(access, name, { action, computer_id, params }, options);
+    const body = toolPayload(result);
+    rememberFeedbackContext(access.device.id, receiptOwner(actor), action, {
+      operation_id: body?.operation_id, task_id: body?.task_id ?? params.task_id, state: body?.state,
+      error: body?.error, computer_id, build: connection(computer_id)?.build?.sha256,
+    });
+    return result;
   };
   return { deviceList, nodeViews, peerScope, dispatch: invoke, dispatchPeer, events, indexTasks, nodeAccess, authority };
 }

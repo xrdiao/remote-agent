@@ -143,6 +143,7 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
       app: assignments.get(task.id)?.app, attempt_id: attempt?.id,
       ...(text && { result: text.slice(0, 800), ...(text.length > 800 && { result_truncated: true }) }),
       ...(error && { error: error.slice(0, 300) }),
+      ...(error === 'fusion_permission_update_original_session_unavailable' && { requires_original_session: true }),
       ...(attempt?.remoteObservation && { task_observation: attempt.remoteObservation }),
       ...(detail && { attempts: run.attempts.filter(row => row.taskId === task.id).map(attemptView), reviews: task.reviews }) };
   });

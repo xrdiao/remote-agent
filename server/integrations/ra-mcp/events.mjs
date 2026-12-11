@@ -13,13 +13,18 @@ import { projectRoot, projectScope, taskEventId as eventIdFor } from '../../core
 import { CallbackError, callbackUrl, createWebhookDelivery, webhookSecret } from './webhook.mjs';
 import { WORK_WAKEUP, WAKEUP_RECEIPT } from './work-wakeup.mjs';
 
+export const FUSION_MAIN_TERMINAL = 'fusion.main_terminal';
+
 const events = {
+  [FUSION_MAIN_TERMINAL]: 'A Fusion main agent reaches a confirmed native terminal state. Select the work by task_id and run_id, optionally restricting it to one attempt_id.',
   'task.completed': 'A tracked RA task has a confirmed completion.',
   'task.failed': 'A tracked RA task has a confirmed failure.',
   'task.cancelled': 'A tracked RA task has a confirmed native interruption.',
   'task.question_required': 'A tracked RA task is waiting on a verified native user question.',
   'task.approval_required': 'A tracked RA task is waiting on a verified native approval request.',
   'task.blocked': 'A tracked RA task cannot proceed because of capacity or a confirmed prerequisite.',
+  'feedback.resolved': 'A submitted RA feedback report has a maintainer outcome. Select it by feedback_id in task_id.',
+  'feedback.batch_ready': 'A batch is ready by count, age or an authorized early flush. Load it with ra_control feedback_batch and report outcomes for the original feedback IDs.',
 };
 const string = { type: 'string' };
 const inputSchema = { type: 'object', additionalProperties: false, required: ['target'],
@@ -34,10 +39,14 @@ const inputSchema = { type: 'object', additionalProperties: false, required: ['t
   } };
 const payloadSchema = { type: 'object', additionalProperties: false,
   required: ['computer_id', 'source', 'app', 'task_id', 'state'],
-  properties: { computer_id: string, source: { ...string, enum: ['mcp', 'fusion'] }, app: { ...string, enum: apps },
-    task_id: string, thread_id: string, state: string, run_id: string, attempt_id: string } };
+  properties: { computer_id: string, source: { ...string, enum: ['mcp', 'fusion', 'feedback'] }, app: { ...string, enum: apps },
+    task_id: string, thread_id: string, state: string, run_id: string, work_id: string, attempt_id: string, feedback_id: string, batch_id: string, summary: string } };
 const definitions = Object.entries(events).map(([name, description]) =>
-  ({ name, description, delivery: ['webhook', 'pull'], inputSchema, payloadSchema }));
+  ({ name, description, delivery: ['webhook', 'pull'], inputSchema: name === FUSION_MAIN_TERMINAL
+    ? { type: 'object', additionalProperties: false, required: ['target', 'task_id', 'run_id'],
+      properties: { target: inputSchema.properties.target, project_path: inputSchema.properties.project_path,
+        replay: inputSchema.properties.replay, task_id: { ...string, description: 'Fusion work ID.' },
+        run_id: string, attempt_id: string } } : inputSchema, payloadSchema }));
 definitions.push({
   name: WORK_WAKEUP, description: 'A local RA operator requests a Work scheduling review. This event has no task status.',
   delivery: ['webhook', 'pull'],
@@ -59,17 +68,23 @@ const pullWaitMax = 25000;
 const proofWindow = 5 * 60000;
 
 function filtersFor(args, name) {
-  if (!validFields(args, ['target', 'project_path', 'project_match', 'replay', 'app', 'task_id']) || !ref(args.target, 80)
+  const fusionMain = name === FUSION_MAIN_TERMINAL;
+  const fields = fusionMain ? ['target', 'project_path', 'replay', 'task_id', 'run_id', 'attempt_id']
+    : ['target', 'project_path', 'project_match', 'replay', 'app', 'task_id'];
+  if (!validFields(args, fields) || !ref(args.target, 80)
       || args.app !== undefined && !apps.includes(args.app)
       || args.task_id !== undefined && !ref(args.task_id, 128)
       || args.project_path !== undefined && (!ref(args.project_path, 1024) || !path.isAbsolute(localFilePath(args.project_path)))
       || args.project_match !== undefined && (!args.project_path || !['workspace', 'directory'].includes(args.project_match))
       || args.replay !== undefined && !['retained', 'from_now'].includes(args.replay)
       || args.project_path === undefined && args.task_id === undefined) invalid();
+  if (fusionMain && (!args.task_id || !ref(args.run_id, 100)
+      || args.attempt_id !== undefined && !ref(args.attempt_id, 100))) invalid();
   if (name === WORK_WAKEUP && (!args.project_path || args.app !== undefined || args.task_id !== undefined
       || args.project_match !== undefined || args.replay !== undefined)) invalid();
   return { target: args.target, ...(args.project_path === undefined ? {} : { project_path: path.normalize(localFilePath(args.project_path)) }),
     ...(args.app === undefined ? {} : { app: args.app }), ...(args.task_id === undefined ? {} : { task_id: args.task_id }),
+    ...(fusionMain && { run_id: args.run_id, ...(args.attempt_id !== undefined && { attempt_id: args.attempt_id }) }),
     ...(args.project_match === 'directory' && { project_match: 'directory' }),
     ...(args.replay === 'from_now' && { replay: 'from_now' }) };
 }
@@ -95,7 +110,7 @@ function ownedTaskScopes(device, taskId, identity) {
     }));
 }
 
-function checkedProject({ project, projectScope: storedScope, filters }) {
+function checkLocalProject({ project, projectScope: storedScope, filters }) {
   try {
     const current = filters?.project_match === 'directory' ? projectRoot(project) : projectScope(project);
     return !storedScope || current === storedScope ? current : null;
@@ -115,14 +130,21 @@ const inReplay = (row, task) => !Number.isFinite(row.replayAfter)
 const isPull = row => row?.mode === 'pull';
 const pullPending = 'pull_pending';
 const allTaskEvents = 'task.*';
-const matchesEvent = (row, name) => row.name === name || row.name === allTaskEvents && Object.hasOwn(events, name);
+const matchesEvent = (row, name) => row.name === name || row.name === allTaskEvents && name.startsWith('task.') && Object.hasOwn(events, name);
 const heldLimit = 128, overflowLimit = 1024;
 const capabilities = Object.freeze({ webhook: true, pull: true, ack: true, run_now: false, platform_wake: 'not_observable' });
 
 export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targetId = computerId,
   file = path.join(DATA_DIR, 'ra-mcp-events.json'), taskScopes = ownedTaskScopes, retry = backoff,
   pendingEvents = () => [], recordOutbound = () => { throw Error('kernel_unavailable'); },
-  taskEventPort, continuations = taskEventPort?.continuations || (() => []), fusionRuns = allFusionRuns } = {}) {
+  taskEventPort, continuations = taskEventPort?.continuations || (() => []), fusionRuns = allFusionRuns, eventFeed } = {}) {
+  const definitionsForFeed = definitions.filter(row => eventFeed ? eventFeed.names.has(row.name) : !['feedback.batch_ready', FUSION_MAIN_TERMINAL].includes(row.name))
+    .map(row => eventFeed ? { ...row, delivery: ['webhook'] } : row);
+  const checkedProject = eventFeed?.checkedProject ?? checkLocalProject;
+  const allowedTarget = (owner, filters, name, sourceKey) => eventFeed
+    ? eventFeed.allowedTarget(owner, filters.target, name, sourceKey) : filters.target === targetId();
+  const reporterMatches = (owner, task) => task.source !== 'feedback'
+    || task.reporter === (eventFeed ? owner.device : owner.client);
   const subscriptions = new Map();
   const wakeups = new Map();
   let stored;
@@ -212,17 +234,22 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     try { return auth.canSubscribe(owner) === true; } catch { return false; }
   };
   const fits = (subscription, task, scope) => !!scope && subscription.owner.device === task.owner
+    && reporterMatches(subscription.owner, task)
+    && (!eventFeed || task.computerId === subscription.filters.target
+      && allowedTarget(subscription.owner, subscription.filters, subscription.name, task.sourceKey))
     && (!subscription.project || samePath(checkedProject(subscription),
       subscription.filters.project_match === 'directory' ? task.project : scope))
     && (!subscription.filters.app || subscription.filters.app === task.app)
-    && (!subscription.filters.task_id || subscription.filters.task_id === (task.taskId ?? task.task_id));
+    && (!subscription.filters.task_id || subscription.filters.task_id === (task.taskId ?? task.task_id))
+    && (!subscription.filters.run_id || subscription.filters.run_id === task.runId)
+    && (!subscription.filters.attempt_id || subscription.filters.attempt_id === task.attemptId);
   const sameTask = (row, task) => row.source === task.source && row.app === task.app && row.project === task.project
     && (!task.threadId || row.threadId === task.threadId);
-  const rustTask = task => taskEventPort && ['mcp', 'pwa'].includes(task.source);
-  const originalTask = task => rustTask(task) && task.deliveries ? task
+  const rustTask = task => taskEventPort && ['mcp', 'pwa', 'feedback'].includes(task.source);
+  const originalTask = task => eventFeed || rustTask(task) && task.deliveries ? task
     : taskScopes(task.owner, task.taskId, task).find(row => sameTask(row, task));
   const live = row => !closed && subscriptions.get(row.id) === row && row.expiresAt > Date.now()
-    && allowed(row.owner) && row.filters.target === targetId();
+    && allowed(row.owner) && allowedTarget(row.owner, row.filters, row.name);
   function wakePulls(row) {
     for (const finish of pullWaiters.get(row) || []) finish();
   }
@@ -356,13 +383,18 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     const { computer_id, source, app, task_id, thread_id, run_id, attempt_id } = item.event.data;
     const task = { owner: row.owner.device, source, app, taskId: task_id, threadId: thread_id,
       runId: run_id, attemptId: attempt_id, project: item.project };
-    const rustOriginal = rustTask(task)
-      ? (await taskEventPort.resolveTaskScopes(task.owner, task.taskId)).find(value => sameTask(value, task)) : undefined;
+    const persistedOriginal = rustTask(task) || eventFeed && row.name === FUSION_MAIN_TERMINAL;
+    const originalEvent = persistedOriginal
+      ? (await taskEventPort.resolveTaskScopes(task.owner, task.taskId, computer_id))
+        .find(value => sameTask(value, task) && (!eventFeed || value.name === item.event.name)
+          && (row.name !== FUSION_MAIN_TERMINAL || value.runId === task.runId && value.attemptId === task.attemptId))
+      : undefined;
     const authorized = () => {
       if (!live(row) || computer_id !== row.filters.target) return false;
-      const original = rustTask(task) ? rustOriginal : originalTask(task);
+      const original = persistedOriginal ? originalEvent : originalTask(task);
       const scope = original && checkedProject(original);
-      return (!item.projectScope || item.projectScope === scope) && fits(row, task, scope);
+      return (!item.projectScope || item.projectScope === scope)
+        && fits(row, eventFeed ? original : task.source === 'feedback' ? { ...task, ...original } : task, scope);
     };
     let status, failure, transient;
     if (!item.settlement) {
@@ -503,7 +535,10 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         if (pull && (prior?.state === 'handled' || row.pullHandled?.some(item => item.event.eventId === eventId))) continue;
         const data = { computer_id: row.filters.target, source: task.source, app: task.app, task_id: task.taskId, state: task.state,
           ...(ref(task.threadId, 256) ? { thread_id: task.threadId } : {}),
-          ...(task.source === 'fusion' ? { run_id: task.runId, attempt_id: task.attemptId } : {}) };
+          ...(task.name === 'feedback.batch_ready' && { batch_id: task.taskId }),
+          ...(task.name === 'feedback.resolved' && { feedback_id: task.taskId, summary: task.summary }),
+          ...(task.source === 'fusion' ? { run_id: task.runId, attempt_id: task.attemptId } : {}),
+          ...(task.name === FUSION_MAIN_TERMINAL && { work_id: task.taskId }) };
         const event = { eventId, name: task.name, timestamp: new Date(task.at ?? Date.now()).toISOString(), data, cursor: null };
         if (row.seen.includes(eventId) && !prior) continue;
         if (pull || prior || row.queue.length >= 64) {
@@ -558,7 +593,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       else flushOutbound();
     } catch { console.warn('[ra-events] durable event recovery failed'); }
   }
-  const unsubscribeSource = subscribeTaskEvents(consumer);
+  const unsubscribeSource = (eventFeed?.subscribe ?? subscribeTaskEvents)(consumer);
   void recoverDurableEvents();
   schedule();
 
@@ -761,7 +796,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!access || !hasRead(access.scope) || !authorized()) forbidden();
     if (method === 'events/list') {
       if (!validFields(params, ['cursor', '_meta']) || params.cursor != null) invalid();
-      return { events: definitions };
+      return { events: definitionsForFeed };
     }
     if (method === 'events/status' || method === 'events/pull' || method === 'events/ack')
       return retention(method, params, { device: access.device.id, client: access.client }, authorized, signal, fromTool);
@@ -769,15 +804,15 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!validFields(params, subscribing ? ['name', 'arguments', 'delivery', 'cursor', 'ttlMs', '_meta']
       : ['name', 'arguments', 'delivery', '_meta'])) invalid();
     if (typeof params.name !== 'string') invalid();
-    if (params.name !== WORK_WAKEUP && !Object.hasOwn(events, params.name) && !(fromTool && params.name === allTaskEvents))
+    if (!definitionsForFeed.some(row => row.name === params.name) && !(fromTool && !eventFeed && params.name === allTaskEvents))
       throw new McpError(-32023, 'Unknown event', { kind: 'event' });
     const filters = filtersFor(params.arguments, params.name);
-    if (filters.target !== targetId()) forbidden();
     const owner = { device: access.device.id, client: access.client };
-    if (!allowed(owner)) forbidden();
+    if (!allowed(owner) || !allowedTarget(owner, filters, params.name)) forbidden();
+    if (eventFeed && params.name === 'feedback.resolved' && !filters.task_id) invalid();
     if (!validFields(params.delivery, subscribing ? ['mode', 'url', 'secret'] : ['mode', 'url'])) invalid();
     const { mode } = params.delivery;
-    if (mode !== 'webhook' && mode !== 'pull') throw new McpError(-32026, 'Unsupported delivery mode');
+    if (mode !== 'webhook' && (eventFeed || mode !== 'pull')) throw new McpError(-32026, 'Unsupported delivery mode');
     const pull = mode === 'pull';
     if (pull && !validFields(params.delivery, ['mode'])) invalid();
     const url = pull ? null : callbackUrl(params.delivery.url);
@@ -785,8 +820,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     let project, requestedProject;
     if (filters.project_path) {
       try {
-        requestedProject = projectRoot(filters.project_path);
-        project = filters.project_match === 'directory' ? requestedProject : projectScope(requestedProject);
+        requestedProject = eventFeed ? filters.project_path : projectRoot(filters.project_path);
+        project = eventFeed || filters.project_match === 'directory' ? requestedProject : projectScope(requestedProject);
       } catch { if (subscribing) forbidden(); }
     }
     const canonical = project ? { ...filters, project_path: project } : filters;
@@ -797,17 +832,22 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       && row.owner.client === owner.client && isPull(row) === pull && (pull || row.url === url.href) && row.name === params.name
       && row.filters.target === filters.target && row.filters.app === filters.app && row.filters.task_id === filters.task_id
       && row.filters.project_match === filters.project_match && row.filters.replay === filters.replay
+      && row.filters.run_id === filters.run_id && row.filters.attempt_id === filters.attempt_id
       && checkedProject(row) === project);
     const id = existing?.id || (!subscribing && subscriptions.has(requestedId) ? requestedId : canonicalId);
     if (!subscribing) return unsubscribe(id);
     if ((!pull && !webhookSecret(params.delivery.secret))
         || params.cursor != null || params.ttlMs != null && (!Number.isSafeInteger(params.ttlMs) || params.ttlMs <= 0)) invalid();
     const rustScopes = filters.task_id && taskEventPort
-      ? await taskEventPort.resolveTaskScopes(owner.device, filters.task_id) : [];
-    const taskAllowed = () => !filters.task_id || [...rustScopes, ...taskScopes(owner.device, filters.task_id)]
+      ? await taskEventPort.resolveTaskScopes(owner.device, filters.task_id, filters.target) : [];
+    const fusionMain = params.name === FUSION_MAIN_TERMINAL;
+    const authorizedWork = fusionMain && await eventFeed?.authorizeFusionWork(access, filters, { authorized, signal });
+    const taskAllowed = () => fusionMain ? authorizedWork
+      : !filters.task_id || [...rustScopes, ...taskScopes(owner.device, filters.task_id)]
       .some(task => {
         const scope = checkedProject(task);
-        return scope && (!project || samePath(filters.project_match === 'directory' ? task.project : scope, project))
+        return scope && reporterMatches(owner, task) && (!eventFeed || allowedTarget(owner, filters, params.name, task.sourceKey))
+          && (!project || samePath(filters.project_match === 'directory' ? task.project : scope, project))
           && (!filters.app || task.app === filters.app);
       });
     if (!taskAllowed()) forbidden();
@@ -817,7 +857,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     const operation = requests.get(id) || { count: 0, cancelled: false };
     operation.count++;
     requests.set(id, operation);
-    const stillAllowed = () => !closed && !operation.cancelled && authorized() && allowed(owner) && taskAllowed();
+    const stillAllowed = () => !closed && !operation.cancelled && authorized() && allowed(owner) && allowedTarget(owner, filters, params.name) && taskAllowed();
     const requested = { id, owner, filters: canonical, project, projectScope: project, requestedProject, name: params.name,
       ...(filters.replay === 'from_now' && { replayAfter: Date.now() }),
       ...(pull ? { mode } : { url: url.href, secret: params.delivery.secret }) };

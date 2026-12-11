@@ -1,3 +1,4 @@
+import { createHubFeedbackEvents } from './feedback-events.mjs';
 import { commandPath, commandHttp } from '../command.mjs';
 import http from 'node:http';
 import https from 'node:https';
@@ -33,6 +34,7 @@ function discoveredCapabilities(capabilities) {
   return { ra_read: listed('ra_read'), ra_control: listed('ra_control'), receipt_lookup: true,
     ...(capabilities?.agent_transfer === true && { agent_transfer: true }),
     canonical_write: capabilities?.canonical_write === true,
+    ...(capabilities?.feedback_maintainer === true && { feedback_maintainer: true }),
     file_transfer: capabilities?.file_transfer === true,
     phone_routing: { key: ['computer_id', 'phone_id'], available: false } };
 }
@@ -108,8 +110,9 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
   const oauthDir = path.join(dataDir, 'oauth');
   hubPrivateDirectory(oauthDir);
   auth = createMcpAuthorization(issuer, { storeDir: oauthDir, pairing });
+  const feedbackEvents = createHubFeedbackEvents({ auth, store, router, dataDir });
   const mcp = createRemoteMcpServer(issuer, {
-    auth, events: null, definitions: hubToolDefinitions, dispatch: router.dispatch, diagnostics: false,
+    auth, events: feedbackEvents, definitions: hubToolDefinitions, dispatch: router.dispatch, diagnostics: false,
   });
   const command = mcp.command;
   const mobile = createMobileGateway({ issuer: new URL(issuer).origin, store, connection,
@@ -212,8 +215,18 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
               if(!item||typeof item.task_id!=='string'||!item.task_id||item.task_id.length>256||
                 !/^evt_[a-f0-9]{64}$/.test(item.event_id)||typeof item.name!=='string'||item.name.length>80||
                 (item.hub_event_owner!==undefined&&(typeof item.hub_event_owner!=='string'||item.hub_event_owner.length>100)))return;
+              const scopedEvent = item.hub_event_owner && typeof item.project_path === 'string' && item.project_path.length <= 2048
+                && typeof item.app === 'string' && item.app.length <= 40 && Number.isSafeInteger(item.at) && item.at > 0;
+              const feedback = scopedEvent && ['feedback.received','feedback.resolved','feedback.batch_ready'].includes(item.name);
+              const fusionMain = item.name === 'fusion.main_terminal';
+              if (fusionMain && (!scopedEvent || !['completed', 'failed', 'cancelled'].includes(item.state)
+                  || ![item.run_id, item.attempt_id].every(id => typeof id === 'string' && id.length > 0 && id.length <= 100))) continue;
               rows.push({source_id:item.event_id,type:['task.approval_required','task.question_required'].includes(item.name)?'approval_needed':'task_event',
                 data:{task_id:item.task_id,name:item.name,state:item.state,
+                  ...((feedback || fusionMain) && {project_path:item.project_path, app:item.app, at:item.at}),
+                  ...(feedback && item.name === 'feedback.batch_ready' && {batch_id:item.task_id}),
+                  ...(item.name === 'feedback.resolved' && typeof item.summary === 'string' && item.hub_event_owner
+                    && { feedback_id: item.task_id, summary: item.summary.slice(0, 1200) }),
                   ...Object.fromEntries(['previous_state','run_id','attempt_id','hub_event_owner'].flatMap(key =>
                     typeof item[key] === 'string' && item[key].length <= 100 ? [[key,item[key]]] : [])) }});
             }
@@ -553,6 +566,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
     async close() {
       if(closing)return;closing=true;
       clearInterval(heartbeat);
+      feedbackEvents.close();
       mobile.close();
       for (const socket of wss.clients) socket.terminate();
       await Promise.all([new Promise(resolve=>wss.close(resolve)),new Promise(resolve=>server.close(resolve))]);

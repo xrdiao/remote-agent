@@ -1,3 +1,4 @@
+import { fusionExecutionPrinciples } from '../../lib/agent-execution-principles.mjs';
 import { collaborationTasks, collaborationState } from './collaboration.mjs';
 import { normalizeFusionQuestionOptions } from './contract.mjs';
 import crypto from 'node:crypto';
@@ -847,8 +848,9 @@ export function applyFusionControl(controller, action, native, { providers = fus
   });
 }
 
-export function fusionControllerPrompt() {
-  return '你是 Fusion 主 Agent，负责用户目标和交付。按任务独立性、预期收益、关键路径耗时和协调成本自主决定是否并行。'
+export function fusionControllerPrompt(controller) {
+  const principles = fusionExecutionPrinciples(controller?.main?.app);
+  return (principles ? principles + '\n\n' : '') + '你是 Fusion 主 Agent，负责用户目标和交付。按任务独立性、预期收益、关键路径耗时和协调成本自主决定是否并行。'
     + '派工只交代目标、必要输入和验收标准。可用 communicate 交换进展、处理求助和等待结果。'
     + 'scope 属于 Worker 执行工作区；本机 Worker 的远端文件用 peerGrants 指定电脑和实际路径。核对授权范围和实际结果，完成时用 deliver 登记交付。';
 }
@@ -875,7 +877,8 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
     && row.native?.threadId === binding.threadId && row.submission === 'accepted' && row.acceptedAt && row.endedAt);
   const collaboration = binding?.remote ? '本远端会话通过后续轮次的 inbox 接收协作消息。'
     : '挂载 ra_fusion_collaborate 时，可查看队友分工、读取收件箱、共享中间成果、求助或向主 Agent 建议新任务及协作调整，按需使用。';
-  const rules = WORKER_RULES + collaboration + '\n';
+  const principles = fusionExecutionPrinciples(attempt.app, { worker: true, remote: Boolean(binding?.remote) });
+  const rules = WORKER_RULES + collaboration + '\n' + (principles ? principles + '\n\n' : '');
   const policy = contextHash(rules), known = previous?.promptContext?.version === 1 && previous.promptContext.policy === policy;
   const sameTask = known && previous.taskId === task.id;
   const changed = Object.fromEntries(Object.entries(fields).filter(([key]) => !sameTask || previous.promptContext.fields[key] !== hashes[key]));

@@ -82,6 +82,10 @@ export function batchReviewReady(run, row) {
   return run.tasks.some(task => task.workId === row.workId && task.status === 'queued' && task.dependsOn.includes(row.taskId));
 }
 
+export function fusionCanResumeRecoveredWork(run) {
+  return run.stopRequested && ['reconciled_stale_after_restart', 'reconciled_native_idle'].includes(run.blockedReason);
+}
+
 export class FusionRunner {
   constructor(run, { scheduler = new FusionScheduler(), adapterRegistry, agent, controller, authorizeDispatch, getAgentPeer,
     onDispose = () => {} } = {}) {
@@ -522,7 +526,9 @@ export class FusionRunner {
       if (this.writeBlocked || this.closed) return false;
       if (recovering) return true;
       if (run.stopRequested || attempt().endedAt || attempt().submission !== 'not_submitted') return false;
-      if (main) return !run.attempts.some(value => value.id !== attemptId && value.kind === 'main' && NATIVE_UNSETTLED.includes(value.status));
+      if (main) return !run.attempts.some(value => value.id !== attemptId && value.kind === 'main' && !value.endedAt
+        && (NATIVE_UNSETTLED.includes(value.status)
+          || !row.externalRequestId && value.externalRequestId && value.status === 'queued'));
       const assignment = run.assignments.find(value => value.id === row.assignmentId);
       const workerBusy = assignment?.workerSelection?.serial && run.attempts.some(value => !value.endedAt
         && value.id !== attemptId && NATIVE_UNSETTLED.includes(value.status)
@@ -586,7 +592,7 @@ export class FusionRunner {
     };
     const job = this.scheduler.submit({
       runId: run.id, lane: main ? 'main' : 'worker', app: row.app, attemptId,
-      priority: main ? 0 : task().priority, dispatch,
+      priority: main ? Number(Boolean(row.externalRequestId)) : task().priority, dispatch,
       ready, claim, execute: async () => {
         if (!ready()) {
           if (!main && this.workIsBlocked(work(), task()))
@@ -934,8 +940,9 @@ export class FusionRunner {
   }
   async resume({ workId, taskId } = {}) {
     if (workId || taskId) {
+      const recoverRun = Boolean(workId && !taskId && fusionCanResumeRecoveredWork(this.run));
       this.commit(next => {
-        if (next.stopRequested) throw Error('fusion_stopped');
+        if (next.stopRequested && !recoverRun) throw Error('fusion_stopped');
         const task = taskId && next.tasks.find(row => row.id === taskId && (!workId || row.workId === workId));
         const work = next.works.find(row => row.id === (workId || task?.workId));
         if (!work || taskId && !task) throw Error('fusion_work_not_found');
@@ -943,8 +950,15 @@ export class FusionRunner {
         if (!task && work.status === 'stopped') work.status = 'running';
         for (const row of next.tasks.filter(value => task ? value.id === task.id : value.workId === work.id))
           delete row.stopRequested;
+        if (recoverRun) {
+          delete next.reviewBlock;
+          Object.assign(next, { stopRequested: false, blockedReason: '', status: 'recovering' });
+        }
       });
-      this.wake();
+      if (recoverRun) {
+        this.writeBlocked = false;
+        await this.recover();
+      } else this.wake();
       return;
     }
     this.commit(next => {

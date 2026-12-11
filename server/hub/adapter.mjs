@@ -18,8 +18,9 @@ import { observeMcpServerBuild } from '../integrations/ra-mcp/protocol.mjs';
 import { agentTransferSupported } from '../http/transfer/agent-path.mjs';
 
 export const localHubBindingPath = dir => path.join(dir, 'hub-adapter', 'binding.json');
-export const hubIdentityCapabilities = ({ mobile, platform = process.platform, tools = hubAdapterCapabilities }) => ({
+export const hubIdentityCapabilities = ({ mobile, platform = process.platform, tools = hubAdapterCapabilities, feedbackMaintainer }) => ({
   ...tools, peer_invocation: true,
+  ...(feedbackMaintainer && { feedback_maintainer: true }),
   ...(mobile && { mobile_proxy: 'enabled' }),
   file_transfer: true, ...(agentTransferSupported(platform) && { agent_transfer: true }),
 });
@@ -36,7 +37,7 @@ function readPrivateJson(file) {
 }
 
 export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name = computerName, findDevice = paired,
-  defaultUrl = '', tls, onPaired, mobileUrl, dispatch = dispatchHubFrame, tools, getReceiptTickets, taskPort } = {}) {
+  defaultUrl = '', tls, onPaired, mobileUrl, dispatch = dispatchHubFrame, tools, getReceiptTickets, taskPort, feedbackMaintainer = false } = {}) {
   const bindingPath = localHubBindingPath(dir);
   const delegatePath = path.join(path.dirname(bindingPath), 'mobile-delegates.json');
   let binding = readPrivateJson(bindingPath), delegates;
@@ -128,6 +129,9 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     let eventCursor=0,eventReading=false,eventBatch,eventSent=0;
     const eventNames=new Set(['task.completed','task.failed','task.cancelled','task.question_required','task.approval_required','task.blocked']);
     const projectEvent=event=>({event_id:taskEventId(event),task_id:event.taskId,name:event.name,state:event.state,
+      ...((event.source === 'feedback' || event.name === 'fusion.main_terminal')
+        && { project_path: event.project, app: event.app, at: event.at }),
+      ...(event.name === 'feedback.resolved' && { summary: event.summary }),
       ...(typeof event.previous_state==='string'&&{previous_state:event.previous_state}),
       ...(typeof event.runId==='string'&&{run_id:event.runId}),
       ...(typeof event.attemptId==='string'&&{attempt_id:event.attemptId}),
@@ -144,7 +148,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         const page=await taskPort.hubEvents(eventCursor);
         if(socket!==ws||!registered||!Number.isSafeInteger(page?.cursor)||page.cursor<=eventCursor)return;
         eventBatch={from:eventCursor,cursor:page.cursor,events:page.events
-          .filter(event=>event.taskId&&workspaceAllowsSession({workspace:event.project}))
+          .filter(event => event.taskId && workspaceAllowsSession({ workspace: event.project })
+            && (event.source !== 'feedback' || event.hub_event_owner))
           .map(projectEvent)};
         sendBatch();
       }finally{eventReading=false;}
@@ -261,7 +266,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         if (frame.type === 'challenge' && nonce === undefined) {
           if (frame.protocol_version !== HUB_VERSION || typeof frame.nonce !== 'string') return ws.close(4406);
           nonce = frame.nonce;
-          const capabilities = hubIdentityCapabilities({ mobile: Boolean(mobile), tools });
+          const capabilities = hubIdentityCapabilities({ mobile: Boolean(mobile), tools, feedbackMaintainer });
           const build = await observeMcpServerBuild();
           if (socket !== ws || abort.signal.aborted) return;
           const identity = {
@@ -474,6 +479,12 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         try {
           const pairedHub = {
             ...adapter,
+            async refreshTransferAuthority() {
+              if (socket !== ws || abort.signal.aborted) throw Error('transfer_source_unavailable');
+              if (findDevice(current.deviceId) && !currentAuthority(actor.authority))
+                await authorizeGrant(actor.authority, { fresh: true });
+              if (socket !== ws || abort.signal.aborted) throw Error('transfer_source_unavailable');
+            },
             readAgentTransfer(requestDevice, source, read, options) {
               if (socket !== ws || abort.signal.aborted) throw Error('transfer_source_unavailable');
               return readAgentTransfer(requestDevice, source, read, { ...options, authorization: { payload, proof: frame.proof } });
@@ -484,7 +495,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             && currentAuthority(actor.authority);
           const proof = payload.arguments?.params;
           const receiptTickets = proof?.receipt_ticket || proof?.cancel_ticket || proof?.write_ticket ? await getReceiptTickets?.() : undefined;
-          send(await dispatch(payload, { receiptTickets, access: { scope, client, device, hub_grant:actor.authority, hub_event_owner:actor.event_owner }, authorized,
+          send(await dispatch(payload, { receiptTickets, access: { scope, client, device, hub_grant:actor.authority, hub_event_owner:actor.event_owner, feedback_context: actor.feedback_context }, authorized,
             signal: abort.signal, operationOwner, pairedHub, authorizeBackground, taskPort, pairedAuthority: true }));
         } finally { submitted--; }
       } catch {

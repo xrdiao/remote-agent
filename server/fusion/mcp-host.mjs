@@ -10,9 +10,9 @@ import { validateExecution } from './cost.mjs';
 import { resolveHubWorkerTargets } from './hub-worker.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveFusionPeerGrants } from './peer-tools.mjs';
-import { fusionRunner, fusionRuntime } from './runner.mjs';
+import { fusionCanResumeRecoveredWork, fusionRunner, fusionRuntime } from './runner.mjs';
 import { fusionWorkflowAttention, fusionWorkflowView } from './presenter.mjs';
-import { assertFusionReady, savedFusion, fusionProject, fusionState, flushFusion, newFusionRun, fusionAttemptWorkIds } from './state.mjs';
+import { assertFusionReady, savedFusion, fusionProject, fusionState, flushFusion, newFusionRun, fusionAttemptWorkIds, NATIVE_UNSETTLED } from './state.mjs';
 
 function localProject(value) {
   const root = workspaceRoot();
@@ -40,6 +40,32 @@ function summary(run) {
   return { run_id: run.id, project_path: run.project.root, status: run.status, updated: run.updated,
     main: { app: run.main.app, model: run.main.model, effort: run.main.effort, thread_id: binding?.threadId },
     ...(run.blockedReason && { blocked_reason: run.blockedReason }) };
+}
+
+function workObservation(run, workId) {
+  if (!workId) return {};
+  const work = run.works.find(row => row.id === workId);
+  const current = run.attempts.filter(row => row.kind === 'main' && !row.endedAt
+    && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued' && row.workId === workId));
+  const nextRead = { name: 'ra_read', arguments: { action: 'fusion_status',
+    params: { run_id: run.id, work_id: workId, wait_ms: FUSION_STATUS_WAIT_MS } } };
+  const update = (op, scoped) => ({ name: 'ra_control', arguments: { action: 'fusion_update',
+    params: { run_id: run.id, op, ...(scoped && { work_id: workId }),
+      client_request_id: `fusion-${op}:${scoped ? workId : run.id}:${run.revision}` } } });
+  let nextCall;
+  if (current.some(row => row.status === 'unknown')) nextCall = update('reconcile', false);
+  else if (work?.status === 'stopped') nextCall = update('resume', !run.stopRequested || fusionCanResumeRecoveredWork(run));
+  else if (work && ['running', 'stopping'].includes(work.status)
+    && (current.length || work.status === 'stopping')) nextCall = nextRead;
+  return {
+    main_activity: current.map(row => ({
+      attempt_id: row.id, status: row.status, submission: row.submission,
+      origin: row.externalRequestId ? 'submitted' : row.origin === 'events' ? 'event' : row.origin,
+      ...(row.workId && { work_id: row.workId }),
+      ...(row.native?.turnId && { native_turn_id: row.native.turnId }),
+    })),
+    ...(nextCall && { next_call: nextCall }),
+  };
 }
 
 function waitForWork(run, id, duration, signal) {
@@ -194,7 +220,7 @@ export async function readFusion(device, args, signal, controllerClient) {
   if (signal?.aborted) throw Error('request_cancelled');
   const { nativeInteractions, attention, ...view } = fusionWorkflowView(run, { workId: work_id, detail });
   if (work_id && !view.works.length) throw Error('fusion_work_not_found');
-  return { ...summary(run), revision: run.revision, ...view,
+  return { ...summary(run), revision: run.revision, ...view, ...workObservation(run, work_id),
     attention: fusionInteractionCalls(run.id, attention, nativeInteractions),
     ...(detail && { native_interactions: nativeInteractions }),
   };
@@ -278,7 +304,8 @@ export async function submitFusion(device, args, options) {
   if (!options.authorized()) throw Error('device_pairing_revoked');
   const submitted = await runner.submitGoal({ workId: work_id, title: args.title, prompt, requestId: id, batch: args.batch, peerGrants,
     ...(args.worker_targets !== undefined && { workerTargets: run.workerTargets }) });
-  return { ...submitted, next_call: { name: 'ra_read',
+  const { main_activity } = workObservation(run, submitted.work_id);
+  return { ...submitted, main_activity, next_call: { name: 'ra_read',
     arguments: { action: 'fusion_status', params: { work_id: submitted.work_id, wait_ms: FUSION_STATUS_WAIT_MS } } } };
 }
 
@@ -325,6 +352,6 @@ export async function updateFusion(device, args, options) {
     }
   }
   await flushFusion(run);
-  return { run_id: run.id, status: run.status,
-    ...(run.attempts.some(row => row.status === 'unknown') && { unresolved: 'fusion_native_unknown' }) };
+  return { run_id: run.id, status: run.status, ...workObservation(run, workId),
+    ...(run.attempts.some(row => row.status === 'unknown' && !row.endedAt) && { unresolved: 'fusion_native_unknown' }) };
 }

@@ -82,6 +82,34 @@ test('Fusion reload settles idle waiting and stopping records without a native w
   assert.equal(attempt.native.turnId, 'native-turn');
 });
 
+test('resuming a work stopped by restart keeps sibling work stopped and UNKNOWN native evidence', async () => {
+  const state = new FusionState({ store: new FusionStore(path.join(root, 'scoped-resume.json')) });
+  state.initialize();
+  const run = persistRun(state, 'stopped', { pending: true });
+  const runner = new FusionRunner(run, { agent: {}, controller: {} });
+  const attemptId = run.attempts[0].id;
+  runner.commit(next => {
+    next.stopRequested = true;
+    next.blockedReason = 'operator_stop';
+    next.works.push(...['requested', 'sibling'].map(id => ({
+      id, status: 'stopped', project: workspace, plans: [], deliveries: [],
+    })));
+    next.attempts[0].status = 'unknown';
+  });
+  runner.recover = async () => {};
+  await assert.rejects(runner.resume({ workId: 'requested' }), /fusion_stopped/);
+  runner.commit(next => { next.blockedReason = 'reconciled_stale_after_restart'; });
+  let recovered = 0;
+  runner.recover = async () => { recovered++; };
+  await runner.resume({ workId: 'requested' });
+  assert.equal(recovered, 1);
+  assert.equal(run.stopRequested, false);
+  assert.deepEqual(run.works.map(work => work.status), ['running', 'stopped']);
+  assert.equal(run.attempts[0].id, attemptId);
+  assert.equal(run.attempts[0].status, 'unknown');
+  assert.equal(run.attempts[0].native.turnId, 'native-turn');
+});
+
 test('periodic Fusion check preserves unavailable or busy runs and settles a later idle read', async t => {
   const state = new FusionState({ store: new FusionStore(path.join(root, 'periodic.json')) });
   let observation = null;

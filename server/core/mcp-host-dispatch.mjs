@@ -41,6 +41,8 @@ async function mutating(device,name,args,action,semantics,options) {
   if(previous){
     if (!operationMatches(previous, device, options, [key, legacyKey]))
       throw Error('operation_id_conflict');
+    if (name === 'feedback' && options?.publicCall)
+      return readHostOperationStatus(device, 'ra:read', id, { ...options, receiptAction: name });
     if (name === 'send_message' && (previous.result?.native_append || previous.late_send)) {
       return options?.publicCall ? readHostOperationStatus(device, 'ra:read', id, { ...options, receiptAction: name })
         : reconcileSendReceipt(device, id, operationOwner, client);
@@ -114,10 +116,14 @@ async function mutating(device,name,args,action,semantics,options) {
   }finally{locks.delete(id);}
 }
 
+import { handleFeedbackBatch, submitFeedback } from './self-adaptation.mjs';
+
 const eventOperationOwner = client => client && 'event-client:' + client;
 
 async function exec(device,name,args,options) {
   const mutate = (action, semantics) => mutating(device,name,args,action,semantics,options);
+  if (name === 'feedback') return mutate(() => submitFeedback(device, args, options));
+  if (name === 'feedback_batch') return mutate(() => handleFeedbackBatch(args, options));
   if (eventActions.has(name)) {
     if (!options?.eventCall) throw Error('unknown_action');
     if (name !== 'update_event_subscription') return options.eventCall(name, args);

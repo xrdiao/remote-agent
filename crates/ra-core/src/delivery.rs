@@ -28,6 +28,21 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
     if !transition_projection {
         db.execute_batch(include_str!("hub_task_events.sql"))?;
     }
+    let projected: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_metadata WHERE key='fusion_main_webhook_v1')",
+        [], |row| row.get(0),
+    )?;
+    if !projected {
+        {
+            let mut stmt = db.prepare("SELECT key,payload FROM documents WHERE collection='workbench-v2'")?;
+            let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (key, document) = row?;
+                write_fusion_outbox(db, &key, &parse(document)?)?;
+            }
+        }
+        db.execute("INSERT INTO core_metadata VALUES ('fusion_main_webhook_v1','1')", [])?;
+    }
     Ok(())
 }
 
@@ -36,6 +51,40 @@ pub(super) fn write_fusion_outbox(db: &Connection, key: &str, run: &Value) -> Re
         (run["deviceId"].as_str(),run["id"].as_str(),run["attempts"].as_array(),run["works"].as_array(),run["bindings"].as_array())
         else { return Ok(()); };
     for attempt in attempts {
+        if attempt["kind"] == "main" {
+            let authority = &run["externalAuthority"];
+            let (Some(hub_owner), Some(work_id), Some(binding_id), Some(attempt_id), Some(app), Some(at)) = (
+                authority["hub_event_owner"].as_str(), attempt["workId"].as_str(), attempt["bindingId"].as_str(),
+                attempt["id"].as_str(), attempt["app"].as_str(), attempt["endedAt"].as_u64(),
+            ) else { continue; };
+            if hub_owner.is_empty() || !run["projectScoped"].as_bool().unwrap_or(false)
+                || !attempt["externalRequestId"].is_string() { continue; }
+            let Some(work) = works.iter().find(|row| row["id"] == work_id) else { continue; };
+            let project = &work["project"];
+            let Some(root) = project["root"].as_str() else { continue; };
+            let Some(binding) = bindings.iter().find(|row| row["id"] == binding_id) else { continue; };
+            let native = &attempt["native"];
+            let terminal = &attempt["nativeTerminal"];
+            let observed = &terminal["native"];
+            if project["host"].as_str().is_some_and(|host| !host.is_empty())
+                || binding["remote"].is_object() || binding["remote"] == true
+                || binding["role"] != "main" || binding["app"] != app || binding["project"]["id"] != project["id"]
+                || native["threadId"] != binding["threadId"] || !native["threadId"].is_string()
+                || !native["turnId"].is_string() || !native["messageId"].is_string()
+                || ["threadId", "turnId", "messageId"].iter().any(|id| native[*id] != observed[*id])
+                || !terminal["supersededBy"].is_null() { continue; }
+            let state = if terminal["confirmedCancellation"] == true { "cancelled" }
+                else if terminal["completed"] == true && terminal["error"].as_str() == Some("") { "completed" }
+                else if terminal["stopped"] == false && terminal["error"].as_str().is_some_and(|error| !error.is_empty()) { "failed" }
+                else { continue; };
+            let name = "fusion.main_terminal";
+            let id = format!("evt_{}", crate::wire::hash(&json!([owner, "fusion", work_id, run_id, attempt_id, name, attempt_id])));
+            let event = json!({"owner":owner,"source":"fusion","app":app,"project":root,"hub_event_owner":hub_owner,
+                "taskId":work_id,"runId":run_id,"attemptId":attempt_id,"name":name,"state":state,"occurrence":attempt_id,"at":at});
+            db.execute("INSERT INTO outbox(id,task_id,payload,fusion_key,hub_only) VALUES(?1,NULL,?2,?3,1) ON CONFLICT(id) DO NOTHING",
+                params![id,event.to_string(),key])?;
+            continue;
+        }
         let saved = &attempt["outboundEvent"];
         let (Some(task_id),Some(attempt_id),Some(app),Some(kind),Some(state),Some(at)) =
             (attempt["taskId"].as_str(),attempt["id"].as_str(),attempt["app"].as_str(),
@@ -66,6 +115,42 @@ pub(super) fn write_fusion_outbox(db: &Connection, key: &str, run: &Value) -> Re
 }
 
 
+pub(super) fn write_feedback_outbox(db: &Connection, key: &str, report: &Value) -> Result<()> {
+    let resolved = report["resolution"].is_object();
+    let name = if resolved { "feedback.resolved" } else { "feedback.received" };
+    let state = if resolved { &report["resolution"]["disposition"] } else { &json!("received") };
+    let at = if resolved { &report["resolvedAt"] } else { &report["at"] };
+    let owner = required(report, "owner")?;
+    let id = format!("evt_{}", crate::wire::hash(&json!([owner, "feedback", key, null, null, name, name])));
+    let mut event = json!({
+        "owner": owner, "source": "feedback", "taskId": key, "app": report["app"],
+        "project": report["project"], "reporter": report["reporter"], "at": at, "name": name, "state": state,
+        "occurrence": name, "deliveries": {}
+    });
+    if resolved { event["summary"] = report["resolution"]["summary"].clone(); }
+    if let Some(owner) = string(report, "hubOwner") { event["hub_event_owner"] = json!(owner); }
+    db.execute(
+        "INSERT INTO outbox(id,task_id,payload,fusion_key) VALUES(?1,NULL,?2,?3) ON CONFLICT(id) DO NOTHING",
+        params![id, event.to_string(), key])?;
+    Ok(())
+}
+
+pub(super) fn write_work_feedback_outbox(db: &Connection, key: &str, batch: &Value) -> Result<()> {
+    let Some(id) = batch["reports"].as_array().and_then(|rows| rows.first()).and_then(Value::as_str) else { return Ok(()); };
+    let owner = required(batch, "owner")?;
+    let name = "feedback.batch_ready";
+    let event_id = format!("evt_{}", crate::wire::hash(&json!([owner, "feedback", id, null, null, name, name])));
+    let event = json!({
+        "owner": owner, "source": "feedback", "taskId": id, "app": batch["app"],
+        "project": batch["project"], "at": batch["readyAt"], "name": name, "state": "ready",
+        "occurrence": name, "hub_event_owner": required(batch, "workPrincipal")?
+    });
+    db.execute(
+        "INSERT INTO outbox(id,task_id,payload,fusion_key,hub_only) VALUES(?1,NULL,?2,?3,1) ON CONFLICT(id) DO NOTHING",
+        params![event_id, event.to_string(), key])?;
+    Ok(())
+}
+
 impl Ledger {
     pub fn delivery(&mut self, action: &str, input: &Value) -> Result<Value> {
         match action {
@@ -78,7 +163,7 @@ impl Ledger {
                 let mut query = self.db.prepare_cached(
                     "SELECT o.rowid, o.payload, t.device, t.app, t.payload, o.fusion_key, o.hub_only FROM outbox o
                      LEFT JOIN tasks t ON t.id = o.task_id WHERE o.rowid > ?1 AND
-                       ((o.fusion_key IS NOT NULL AND ?3) OR
+                       ((o.fusion_key IS NOT NULL AND (?3 OR json_extract(o.payload,'$.source')='feedback')) OR
                         (o.task_id IS NOT NULL AND (?3 OR (t.archived = 0 AND o.hub_only = 0))))
                      ORDER BY o.rowid LIMIT ?2")?;
                 let mut rows = query.query(params![after,limit,hub])?;
@@ -144,7 +229,16 @@ impl Ledger {
                 let raw: Option<String> = self.db.query_row(
                     "SELECT payload FROM tasks WHERE id=?1 AND device=?2 AND archived=0",
                     params![task, owner], |row| row.get(0)).optional()?;
-                let Some(raw) = raw else { return Ok(json!([])); };
+                let Some(raw) = raw else {
+                    let feedback = self.db.query_row(
+                        "SELECT payload FROM documents WHERE collection='ra-feedback' AND key=?1
+                         AND json_extract(payload,'$.kind')='report' AND json_extract(payload,'$.owner')=?2",
+                        params![task,owner], |row| row.get::<_,String>(0)).optional()?;
+                    let Some(feedback) = feedback else { return Ok(json!([])); };
+                    let row = parse(feedback)?;
+                    return Ok(json!([{"taskId":task,"owner":owner,"source":"feedback",
+                        "reporter":row["reporter"],"project":row["project"],"app":row["app"]}]));
+                };
                 let row = parse(raw)?;
                 Ok(json!([{"taskId":task,"owner":owner,"source":"mcp",
                     "project":row["project"],"projectScope":row["project_scope"],"app":row["app"],"threadId":row["thread_id"]}]))
@@ -160,7 +254,24 @@ impl Ledger {
                     "SELECT o.payload,t.payload FROM outbox o JOIN tasks t ON o.task_id=t.id
                      WHERE o.id=?1 AND t.id=?2 AND t.device=?3 AND t.archived=0 AND o.hub_only=0",params![id,task,owner],
                     |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?))).optional()?;
-                let Some((event,record)) = row else { return Err(Error::invalid("outbound_event_identity_changed")); };
+                let Some((event,record)) = row else {
+                    let feedback = tx.query_row(
+                        "SELECT payload FROM outbox WHERE id=?1 AND fusion_key=?2
+                         AND json_extract(payload,'$.source')='feedback'
+                         AND json_extract(payload,'$.owner')=?3",
+                        params![id,task,owner], |row| row.get::<_,String>(0)).optional()?;
+                    let Some(feedback) = feedback else { return Err(Error::invalid("outbound_event_identity_changed")); };
+                    let mut event = parse(feedback)?;
+                    if event["name"] != "feedback.resolved" || event["name"] != posted["name"]
+                        || event["app"] != posted["data"]["app"] || event["source"] != posted["data"]["source"]
+                        || event["at"] != input["at"] {
+                        return Err(Error::invalid("outbound_event_identity_changed"));
+                    }
+                    event["deliveries"][subscription] = input["outcome"].clone();
+                    tx.execute("UPDATE outbox SET payload=?2 WHERE id=?1",params![id,event.to_string()])?;
+                    tx.commit()?;
+                    return Ok(Value::Null);
+                };
                 let mut event = parse(event)?;
                 let mut record = parse(record)?;
                 if event["name"] != posted["name"] || event["app"] != posted["data"]["app"]

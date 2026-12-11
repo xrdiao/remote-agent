@@ -219,6 +219,8 @@ Hub MCP 用顶层 `target` 选择订阅节点，参数只携带操作和订阅�
 
 `list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。调用 `list_sessions` 或 `read_session` 时，可用 `detail:true` 查看已有的原生传输和路由证据。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 10。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
 
+精确会话可直接使用 `list_sessions` 返回的 `session_id`。将它传给 `send_message`、`read_session` 或 `submit_task`。Hub 可从该 ID 选择节点，显式 `target` 需要指向同一节点。使用 `send_message` 取得原操作回执，使用 `submit_task` 在该会话中开始一个受跟踪的轮次，再用返回的 task ID 或事件订阅观察。ID 随原生会话地址稳定，解析后仍执行现有节点、工作区及会话校验。精确原生地址与 `continue_task_id` 仍可独立使用。
+
 `read_session` 和 `set_session_setting` 可用 `app`、`thread_id` 与该传输所需的 `project_path` 寻址。Codex 的后台窗口由注册表确定。存在多个窗口传输时，中继按授权目录和原生线程查找唯一窗口。无法确认唯一窗口时，按错误中的 `list_sessions` 建议查找精确 `window_id`，再保留原视图、设置类别和线程。显式窗口仍决定传输归属。所传项目路径必须与原生会话一致。
 
 设置优先使用 `read_session(view:"settings", kind:...)` 返回的原生 `items[].value`。速度也接受唯一候选的显示标签，大小写不影响标签匹配。例如原生返回 `label:"Standard"` 和 `value:"default"` 时，`standard` 与 `default` 选中同一档位。多个候选匹配时拒绝操作。已绑定的写入继续沿原请求 ID 查回执。根据信息修正参数后发起新的写入时，使用新的 `client_request_id`。

@@ -56,7 +56,11 @@ export function agentTransferStatus({ device, id }) {
 }
 
 export async function startAgentTransfer({ device, pairedHub, id, prepared, authorized }) {
-  checkAccess(device, authorized);
+  const check = async () => {
+    await pairedHub?.refreshTransferAuthority?.();
+    checkAccess(device, authorized);
+  };
+  await check();
   if (!validOperationId(id)) throw transferError('invalid_transfer_id');
   let upload = uploadBinding(device.id, id);
   if (upload && !upload.agent || runningPeerTransfer(device, id) && !upload?.agent)
@@ -70,8 +74,8 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
   if (previous && (terminal(previous.state) || previous.state === 'RUNNING')) return previous;
   if (!pairedHub?.readAgentTransfer) throw transferError('transfer_hub_required');
   if (!upload) {
-    const confirmed = await inspectAgentDestination(location, expected, () => checkAccess(device, authorized));
-    checkAccess(device, authorized);
+    const confirmed = await inspectAgentDestination(location, expected, check);
+    await check();
     if (confirmed !== parent) throw transferError('workspace_path_changed');
     if (runningPeerTransfer(device, id) && !uploadBinding(device.id, id)?.agent)
       throw transferError('operation_id_conflict');
@@ -84,21 +88,25 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
   if (upload.agent.etag !== etag || upload.total !== size) throw transferError('transfer_source_changed');
 
   const controller = new AbortController(), { signal } = controller;
-  const check = () => checkAccess(device, authorized, signal);
+  const checkRunning = async () => {
+    signal.throwIfAborted();
+    await check();
+    signal.throwIfAborted();
+  };
   const { ticket } = upload.agent;
   const read = async read => {
-    check();
+    await checkRunning();
     const value = await pairedHub.readAgentTransfer(device, source, { ticket, ...read }, { signal });
-    check();
+    await checkRunning();
     return value;
   };
   const work = async () => {
     try {
-      check();
+      await checkRunning();
       openAgentParent(location, upload.agent.parent).close();
       const receive = (offset, source, sha256, checkSource) => receiveUploadChunk({
         deviceId: device.id, id, destination, mode: 'replace', total: size, offset, sourceKey, source,
-        agent: { sha256, check, signal, checkSource },
+        agent: { sha256, check: checkRunning, signal, checkSource },
       });
       if (upload.agent.phase === 'publishing') {
         await receive(upload.offset, [], upload.agent.sha256);

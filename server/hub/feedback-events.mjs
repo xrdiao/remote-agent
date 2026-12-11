@@ -1,0 +1,99 @@
+import path from 'node:path';
+import { hubDigest } from './protocol.mjs';
+import { createMcpEvents, FUSION_MAIN_TERMINAL } from '../integrations/ra-mcp/events.mjs';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+
+const subscriptionNames = new Set(['feedback.batch_ready', 'feedback.resolved', FUSION_MAIN_TERMINAL]);
+const sourceNames = new Set([...subscriptionNames, 'feedback.received']);
+
+export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery }) {
+  const records = new Map();
+  const resolved = new Set();
+  let consumer;
+  const isWebhookEvent = event => event.type === 'task_event' && sourceNames.has(event.data?.name)
+    && event.source_key && event.data.hub_event_owner && event.data.project_path
+    && event.data.app && Number.isSafeInteger(event.data.at);
+  const scopeKey = (node, task) => JSON.stringify([node, task]);
+  const remember = event => {
+    const data = event.data;
+    const fusion = data.name === FUSION_MAIN_TERMINAL;
+    const task = { owner: data.hub_event_owner, reporter: data.hub_event_owner, source: fusion ? 'fusion' : 'feedback',
+      taskId: data.task_id, name: data.name, state: data.state, occurrence: fusion ? data.attempt_id : data.name,
+      summary: data.summary, app: data.app, project: data.project_path, at: data.at, sourceKey: event.source_key,
+      computerId: event.computer_id, cursor: event.event_seq, ...(fusion && { runId: data.run_id, attemptId: data.attempt_id }) };
+    const key = scopeKey(task.computerId, task.taskId);
+    if (task.name === 'feedback.resolved') resolved.add(key);
+    const entries = records.get(key) ?? new Map();
+    records.set(key, entries);
+    const occurrenceKey = fusion ? JSON.stringify([task.name, task.attemptId]) : task.name;
+    if ((entries.get(occurrenceKey)?.cursor ?? -1) < task.cursor) entries.set(occurrenceKey, task);
+    return task;
+  };
+  const deliverable = task => subscriptionNames.has(task.name)
+    && (task.name !== 'feedback.batch_ready' || !resolved.has(scopeKey(task.computerId, task.taskId)));
+  const unsubscribe = router.events.subscribe(event => {
+    if (isWebhookEvent(event)) {
+      const task = remember(event);
+      if (deliverable(task)) consumer?.publish(task);
+    }
+  });
+  const loaded = (async () => {
+    let cursor = 0;
+    while (true) {
+      const page = await router.events.replay(cursor, isWebhookEvent, 128);
+      for (const event of page.events) remember(event);
+      if (page.events.length < 128 || cursor === page.cursor) return;
+      cursor = page.cursor;
+    }
+  })();
+
+  return createMcpEvents({
+    auth, delivery, file: path.join(dataDir, 'feedback-webhooks.json'), taskScopes: () => [], fusionRuns: () => [],
+    taskEventPort: {
+      async pendingEvents() {
+        await loaded;
+        return [...records.values()].flatMap(entries => [...entries.values()].filter(deliverable));
+      },
+      async resolveTaskScopes(owner, id, node) {
+        await loaded;
+        const found = [...(records.get(scopeKey(node, id))?.values() ?? [])].filter(task => task.owner === owner);
+        if (found.length) return found;
+        // The reporter can subscribe before the Relay's signed event batch arrives.
+        const computer = store.computer(node);
+        if (!computer?.root) return [];
+        const routes = await store.routeReceipt(owner, 'feedback', id, undefined);
+        if (!routes.some(route => route.computer_id === node && !route.ticket_required)) return [];
+        return [{ owner, reporter: owner, source: 'feedback', name: 'feedback.received', app: 'codex',
+          taskId: id, project: computer.root, sourceKey: hubDigest(computer.public), computerId: node }];
+      },
+    },
+    eventFeed: {
+      names: subscriptionNames,
+      async authorizeFusionWork(access, filters, options) {
+        await loaded;
+        const target = filters.target, owner = access.device.id;
+        const retained = records.get(scopeKey(target, filters.task_id));
+        if ([...(retained?.values() ?? [])].some(task => task.name === FUSION_MAIN_TERMINAL
+          && task.owner === owner && task.runId === filters.run_id
+          && (!filters.attempt_id || task.attemptId === filters.attempt_id)
+          && (!filters.project_path || task.project === filters.project_path)
+          && store.computer(target)?.public && hubDigest(store.computer(target).public) === task.sourceKey)) return true;
+        const result = toolPayload(await router.dispatch(access, 'ra_read', { action: 'fusion_status', target,
+          params: { run_id: filters.run_id, work_id: filters.task_id,
+            ...(filters.project_path && { project_path: filters.project_path }) } }, options));
+        return result?.run_id === filters.run_id && result.works?.some(work => work.id === filters.task_id);
+      },
+      checkedProject: ({ project, projectScope }) => project && (!projectScope || project === projectScope) ? project : null,
+      allowedTarget(owner, node, name, sourceKey) {
+        const actor = store.principal(owner.device);
+        const required = name === 'feedback.batch_ready' ? 'control' : 'read';
+        return !!actor && (required === 'read' || auth.canDispatch(owner) === true)
+          && !router.nodeAccess(actor, store.computer(node), required, { historical: true, sourceKey });
+      },
+      subscribe(listener) {
+        consumer = listener;
+        return unsubscribe;
+      },
+    },
+  });
+}

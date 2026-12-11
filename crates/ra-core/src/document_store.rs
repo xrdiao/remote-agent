@@ -118,6 +118,13 @@ impl Ledger {
             }
         }
         if name == LEGACY_WORKBENCH { super::delivery::write_fusion_outbox(&tx,key,document)?; }
+        if name == "ra-feedback" {
+            if document["kind"] == "report" {
+                super::delivery::write_feedback_outbox(&tx, key, document)?;
+            } else if document["kind"] == "coordinator" && document["worker"] == "work" {
+                super::delivery::write_work_feedback_outbox(&tx, key, document)?;
+            }
+        }
         tx.commit()?;
         Ok(json!({"recorded":true}))
     }

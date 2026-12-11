@@ -213,6 +213,14 @@ export const definitions=[
     ['transfer_id', 'action', 'operation_id'], mutation), { host: true, transfer: true, routedWriteOrder: 4 }),
   tool('list_terminals','List RA terminals belonging to this paired client.'),
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
+  taskTool('feedback', 'Describe a real RA defect, friction, redundancy or missing capability encountered during your work. RA attaches recent operation references and the running build. Optional, continue your original work after reporting.',
+    { ...operation, description: text(2000) }, ['description', 'operation_id'], mutation),
+  taskTool('feedback_batch', 'An authorized Work maintainer reads or completes a batch by batch_id. Use op=flush without batch_id to start one pending batch early and emit feedback.batch_ready. The regular batch policy is unchanged.',
+    { ...operation, op: { type: 'string', enum: ['read', 'complete', 'flush'] }, batch_id: operation.operation_id,
+      results: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false,
+        required: ['id', 'disposition', 'summary'], properties: { id: operation.operation_id,
+          disposition: { type: 'string', enum: ['candidate', 'explained', 'duplicate', 'blocked'] }, summary: text(1200) } } } },
+    ['op', 'operation_id'], mutation),
   withPolicy(taskTool('run_command','Run a short non-interactive shell command with cwd inside the authorized terminal scope. Commands run with the host account’s OS permissions. Capture stdout and stderr separately (up to 64 KiB each). The receipt state is RA operation status; result.process_state and exit_code describe the command. Set timeout_ms to 1–60000 ms (default 15000). On timeout, the result reports the effective timeout_ms and adjustable range.',
     { cwd: { ...text(1024), description: 'Existing directory on the target host, absolute within the authorized terminal scope or relative to its paired root. Use . for that root.' },
       command: text(8192), timeout_ms: commandTimeout, ...operation },
@@ -371,6 +379,12 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
       continue;
     }
     if (schema.type === 'array') {
+      if (def.name === 'feedback_batch' && name === 'results') {
+        if (!Array.isArray(value) || value.length < schema.minItems || value.length > schema.maxItems)
+          throw Error('invalid_results');
+        for (const result of value) checkArgs({ name: 'feedback_result', inputSchema: schema.items }, result);
+        continue;
+      }
       if (def.name === 'fusion_update' && name === 'answers') {
         if (!Array.isArray(value) || !value.length || value.length > schema.maxItems
             || value.some(row => !Array.isArray(row) || row.length > schema.items.maxItems

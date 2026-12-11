@@ -550,3 +550,44 @@ test('Hub v3 persists subscriptions, original-owner events and control request i
   assert.equal(await store.revoke('agent',owner.id),true);
   assert.equal(await store.controlState.subscription(sub.id),undefined);
 });
+
+test('Hub routes feedback to its authorized maintainer and preserves cross-node operation evidence', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(source, { alias: 'work-node', inbound: 'control' });
+  await enroll(target, { alias: 'maintainer', inbound: 'control' });
+  const principal = await enrollFixture(store, 'agent', 'feedback-client', { scope: 'control' },
+    { label: 'Feedback reporter', scope: 'ra:read ra:control' });
+  const access = { device: { id: principal.id }, scope: 'ra:read ra:control', client: 'feedback-client' };
+  const failedId = randomUUID(), feedbackId = randomUUID();
+  const build = 'b'.repeat(64);
+  const sourcePeer = {
+    build: { sha256: build }, busy: () => false,
+    capabilities: { ra_read: [], ra_control: ['run_command'], canonical_write: true },
+    request: async frame => frame.type === 'canonical_write' ? { canonical_input: 'a'.repeat(64) }
+      : { result: hubPacket({ operation: 'run_command', operation_id: failedId, state: 'FAILED', error: 'invalid_command' }) },
+  };
+  let captured;
+  const maintenancePeer = {
+    busy: () => false, capabilities: { ra_read: [], ra_control: ['feedback'], feedback_maintainer: true },
+    async request(_frame, actor) {
+      captured = actor.feedback_context;
+      return { result: hubPacket({ operation: 'feedback', operation_id: feedbackId, state: 'SUCCEEDED',
+        result: { feedback_id: feedbackId } }) };
+    },
+  };
+  const peers = { [source]: sourcePeer, [target]: maintenancePeer };
+  const router = createHubRouter(store, id => peers[id]);
+  const call = (name, action, params, target) =>
+    router.dispatch(access, name, { action, params, target }, { authorized: () => true }).then(toolPayload);
+  const failed = await call('ra_control', 'run_command', { cwd: '.', command: 'true', client_request_id: 'work-command' }, 'work-node');
+  assert.equal(failed.operation_id, failedId);
+  const params = { description: 'The last command produced a confusing validation error.', client_request_id: 'friction' };
+  const sent = await call('ra_control', 'feedback', params);
+  assert.equal(sent.result?.feedback_id, feedbackId, JSON.stringify(sent));
+  assert.deepEqual(captured.map(({ at, ...entry }) => entry), [{
+    action: 'run_command', operation_id: failedId, state: 'FAILED', error: 'invalid_command', computer_id: source, build,
+  }]);
+  delete maintenancePeer.capabilities.feedback_maintainer;
+  assert.equal((await call('ra_control', 'feedback', { ...params, client_request_id: 'new-report' })).error, 'feedback_maintainer_unavailable');
+  assert.equal((await call('ra_control', 'feedback', params)).operation_id, feedbackId);
+});

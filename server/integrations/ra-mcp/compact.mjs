@@ -1,3 +1,4 @@
+import { expandSessionId, projectSessionId, sessionIdSchema, supportsSessionId } from './session-id.mjs';
 import { FUSION_STATUS_WAIT_MS } from '../../fusion/contract.mjs';
 import { timing } from '../../task-timing.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -26,6 +27,8 @@ import { observeNativeTaskChanges, subscribeTaskEvents } from '../../core/driver
 const publicDefinitions = definitions.filter(def => !actionPolicy(def.name).internal);
 const publicActionDefinition = action => actionPolicy(action).internal ? undefined : definitionForAction(action);
 const read = publicDefinitions.filter(def => def.annotations.readOnlyHint === true).map(def => def.name);
+import { rememberFeedbackContext } from '../../core/feedback-context.mjs';
+
 const control = publicDefinitions.filter(def => def.annotations.readOnlyHint === false).map(def => def.name);
 if (read.length + control.length !== publicDefinitions.length || new Set([...read, ...control]).size !== publicDefinitions.length
     || publicActionDefinition('describe'))
@@ -67,8 +70,22 @@ function schemaFor(def) {
   if (submit) required = required.filter(key => key !== 'app' && key !== 'project_path');
   if (rules.longPoll) properties.wait_ms = wait;
   if (rules.receipt === 'task') properties.detail = detail;
-  return publicSessionSchema(def.name, { ...input, properties, required,
+  const schema = publicSessionSchema(def.name, { ...input, properties, required,
     ...(submit && { allOf: [{ anyOf: [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }] }] }) });
+  if (!supportsSessionId(def.name)) return schema;
+  const address = ['app', 'thread_id', 'window_id', 'project_path', 'continue_task_id', 'transport'];
+  const sessionOnly = { if: { required: ['session_id'] }, then: {
+    not: { anyOf: [...address.map(key => ({ required: [key] })),
+      { required: ['session_policy'], properties: { session_policy: { const: 'new' } } }] },
+  } };
+  const sessionRequired = { required: ['session_id'] };
+  const withSession = { ...schema, properties: { ...schema.properties, session_id: sessionIdSchema } };
+  if (submit) return { ...withSession, allOf: [{ anyOf: [...schema.allOf[0].anyOf, sessionRequired] }, sessionOnly] };
+  return { ...withSession, required: schema.required.filter(key => !address.includes(key)), allOf: [sessionOnly],
+    oneOf: [...schema.oneOf.map(branch => ({ ...branch,
+      required: [...new Set([...schema.required, ...(branch.required ?? [])])],
+    })), sessionRequired],
+  };
 }
 
 const actionDescriptions = publicDefinitions.map(def => ({
@@ -83,7 +100,7 @@ const addressing = {
     devicesGoal: 'Read this computer’s identity and file root',
   },
   hub: {
-    guidance: 'This Hub can address multiple computers. Put target (alias or computer_id) beside action and params. Omit target for Hub-wide discovery and auto-routed task or receipt IDs.',
+    guidance: 'This Hub can address multiple computers. Put target (alias or computer_id) beside action and params. Omit target for Hub-wide discovery and auto-routed session, task or receipt IDs.',
     devicesGoal: 'Find Hub computers. Call list_devices with a target for its file root',
   },
   worker: {
@@ -105,18 +122,20 @@ const signatures = {
   list_app_capabilities: 'list_app_capabilities(app?) checks readiness and dispatch slots.',
   list_files: 'list_files(path) lists files.', read_file: 'read_file(path) returns text and sha256.',
   list_tasks: 'list_tasks(app?, limit?, cursor?) finds tasks.', list_sessions: 'list_sessions(app?, limit?, cursor?) finds reusable sessions.',
-  read_session: 'read_session(app, thread_id, project_path?, window_id?, view?) reads an exact session.',
+  read_session: 'read_session(session_id, view?) reads an exact session.',
   get_task: 'get_task(task_id, if_version?, wait_ms?) reads a task and its next step.',
   operation_status: 'operation_status(operation_id or action+client_request_id, if_version?, wait_ms?) reads the original receipt.',
+  send_message: 'send_message(session_id, message, when?) sends to an exact session.',
   run_command: 'run_command(cwd, command, timeout_ms?) runs a short command.',
-  submit_task: 'submit_task(prompt, app+project_path or continue_task_id) reuses a matching session by default.',
+  submit_task: 'submit_task(prompt, session_id or continue_task_id or app+project_path) reuses a matching session by default.',
   create_file: 'create_file(path, content) creates exclusively.',
   save_file: 'save_file(path, content, expected_sha256) replaces a checked version.',
   patch_file: 'patch_file(path, old_text, new_text, expected_sha256) edits a checked version.',
   transfer_file: 'transfer_file(source_computer_id, source_path, destination_path) copies to the selected receiver.',
+  feedback: 'feedback(description) optionally reports real RA friction as encountered. RA links recent operations and the current build.',
 };
 const quickActions = ['list_nodes', 'list_app_capabilities', 'list_files', 'read_file', 'list_tasks', 'list_sessions',
-  'get_task', 'operation_status', 'read_session', 'submit_task', 'run_command', 'create_file', 'save_file', 'patch_file', 'transfer_file'];
+  'get_task', 'operation_status', 'read_session', 'send_message', 'submit_task', 'run_command', 'create_file', 'save_file', 'patch_file', 'transfer_file', 'feedback'];
 
 
 function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay', hostActions) {
@@ -128,6 +147,7 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = [!readOnlyHint && 'Put a stable client_request_id in params for writes.',
       ...quickActions.filter(action => actions.includes(action)).map(action => signatures[action]),
+      topology === 'hub' && actions.includes('feedback') && 'Omit target for feedback when one authorized maintainer is available.',
       readOnlyHint ? 'For in-progress work, follow next_call to wait for changes (up to 25000 ms). Use describe with params.action for other actions.'
         : 'Use ra_read describe with params.action for other actions. On UNKNOWN keep the original request ID.']
       .filter(Boolean).join(' ');
@@ -170,7 +190,7 @@ function addressingForTools(tools) {
 function recipeTarget(entry, params, tools) {
   const surface = addressingForTools(tools);
   if (surface === addressing.relay || entry.execution === 'hub' || entry.action === 'describe') return {};
-  if (surface === addressing.hub && (params.task_id || params.continue_task_id || entry.action === 'operation_status')) return {};
+  if (surface === addressing.hub && (params.task_id || params.continue_task_id || params.session_id || entry.action === 'operation_status')) return {};
   return { target: '<target from list_nodes>' };
 }
 
@@ -181,7 +201,9 @@ function examplesFor(entry, tools) {
 
 export const mcpGuidance = tools => addressingForTools(tools).guidance + '\n' +
   (tools.some(tool => tool.inputSchema.properties.action.enum.includes('submit_task')) ? RA_MCP_GUIDANCE
-    : 'Use list_devices for the paired root and describe for supported actions. Recover uncertain writes by the original request ID.');
+    : 'Use list_devices for the paired root and describe for supported actions. Recover uncertain writes by the original request ID.')
+  + (tools.some(tool => tool.inputSchema.properties.action.enum.includes('feedback'))
+    ? '\nIf real RA friction comes up during your task, feedback is available in ra_control. Reporting is optional; continue your task.' : '');
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');
@@ -229,12 +251,18 @@ const quickCalls = [
 ];
 
 const quickExamples = {
+  send_message: [{ goal: 'Send to a listed session',
+    params: { session_id: '<session_id from list_sessions>', message: '<message>', client_request_id: newRequestId } }],
+  read_session: [{ goal: 'Read a listed session',
+    params: { session_id: '<session_id from list_sessions>', view: 'summary' } }],
   set_session_setting: [{ goal: 'Set a native session setting using the value from read_session(view=settings)',
     params: { app: 'codex', project_path: '<project path>', thread_id: '<thread_id>', kind: 'fast',
       value: '<native value>', client_request_id: '<new stable request ID>' } }],
   submit_task: [
     { goal: 'Submit work', params: { app: 'codex', project_path: '<project path>',
       prompt: '<goal and acceptance>', client_request_id: '<new stable request ID>' } },
+    { goal: 'Start a tracked turn in a listed session', params: { session_id: '<session_id from list_sessions>',
+      prompt: '<next goal>', client_request_id: newRequestId } },
     { goal: 'Continue an owned task', params: { continue_task_id: '<task ID>',
       prompt: '<next goal>', client_request_id: '<new stable request ID>' } },
   ],
@@ -522,7 +550,10 @@ function parameterError(action, input, params) {
     const missing = required.filter(key => params[key] === undefined);
     if (missing.length) fail('missing_required_argument', missing);
   }
-  const missing = input.required.filter(key => !Object.hasOwn(params, key));
+  const nativeRequired = supportsSessionId(action) && !Object.hasOwn(params, 'session_id')
+    ? [...input.required, ...publicActionDefinition(action).inputSchema.required.filter(key => key === 'thread_id' || key === 'app' && action !== 'submit_task')]
+    : undefined;
+  const missing = (nativeRequired ?? input.required).filter(key => !Object.hasOwn(params, key));
   if (missing.length) fail('missing_required_argument', missing);
 }
 
@@ -883,8 +914,12 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     inputSchema = describedByAction.get(action).inputSchema;
     rejectUnknown();
     if (!reading && !Object.hasOwn(envelope, 'params')) fail('missing_required_argument', ['params']);
-    const params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
+    let params = Object.hasOwn(envelope, 'params') ? envelope.params : {};
     parameterError(action, inputSchema, params);
+    const session = expandSessionId(action, params);
+    if (session.error) fail(session.error, ['session_id']);
+    if (session.computer && session.computer !== computerId()) fail('invalid_session_ref', ['session_id']);
+    params = session.params;
     validateDetail(params);
     if (params.recovery_ticket !== undefined && params.write_ticket === undefined) fail('invalid_receipt_reference');
     if (delegatedWrite(action, params)) {
@@ -1112,7 +1147,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     args = await normalizeCallArgs(action, args, access.device, settingBinding);
     if (!authorized()) fail('device_pairing_revoked');
     const options = { compact: true, publicCall: true, sessionPolicy, continuation: params.continue_task_id, signal, authorized,
-      controllerClient: access.client, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground, pairedAuthority,
+      controllerClient: access.client, hubEventOwner: access.hub_event_owner, feedbackContext: access.feedback_context, clientRequestId, source, operationOwner, pairedHub, eventCall, authorizeBackground, pairedAuthority,
       beforeKernelWrite: () => { kernelWriteStarted = true; } };
     if (action === 'fusion_submit' && taskPort?.fusionAuthority)
       options.fusionAuthority = () => taskPort.fusionAuthority(access, options);
@@ -1166,6 +1201,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       result ??= await run();
     }
     if (reading) {
+      if (args.task_id) rememberFeedbackContext(access.device.id, access.client, action, { task_id: args.task_id, state: result.state });
       if (!hasControl(access.scope)) {
         if (action === 'list_app_capabilities' && result.apps)
           result = { ...result, apps: Object.fromEntries(Object.entries(result.apps).map(([app, row]) => [app, readOnlyAppView(row)])) };
@@ -1176,6 +1212,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
             ...(node.agents && { agents: node.agents.map(readOnlyAppView) }) })) };
       }
       if (['get_task', 'read_task_output'].includes(action)) return respond(taskReadView(result));
+      if (action === 'list_sessions')
+        return respond({ ...result, sessions: result.sessions.map(row => projectSessionId(computerId(), row)) });
       if (action === 'list_tasks') return respond({ ...result, tasks: result.tasks.map(safeReceipt) });
       if (action === 'phone_screenshot' && result.image) {
         return toolResult({ screen: result.screen }, false, [{ type: 'image', mimeType: 'image/jpeg', data: result.image }]);
@@ -1186,6 +1224,9 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       try { archiveRequestKey(requestKeyDigest(access, action, clientRequestId), result); }
       catch (error) { console.error('[ra-mcp] request binding archive', id, error.code || 'archive_failed'); }
     }
+    rememberFeedbackContext(access.device.id, access.client, action, {
+      operation_id: result.id, task_id: result.task_id || result.result?.task_id, state: result.state, error: result.error,
+    });
     const failed = ['FAILED', 'UNKNOWN', 'BLOCKED'].includes(result.state);
     const response = presentReceipt(safeReceipt(result), params.detail);
     if (result.error) {
@@ -1211,6 +1252,17 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     if (!response.next_call && action === 'manage_transfer' && result.result?.state === 'RUNNING' && result.result.transfer_id)
       response.next_call = observationCall('operation_status', { operation_id: result.result.transfer_id }, wait.maximum, undefined, params.detail);
+    if (action === 'feedback' && result.result?.feedback_id && !failed) {
+      const feedbackId = result.result.feedback_id;
+      if (options.pairedAuthority && access.hub_event_owner) response.work_subscription = {
+        event: 'feedback.resolved', params: { target: result.computer_id, task_id: feedbackId },
+        run_in_current_thread: true,
+      };
+      response.next_call = { name: 'ra_control', arguments: { action: 'update_event_subscription', params: {
+        op: 'subscribe', task_id: feedbackId, replay: 'retained', client_request_id: 'subscribe-feedback:' + feedbackId,
+        ...(!options.pairedAuthority && { name: 'feedback.resolved' }),
+      } } };
+    }
     if (!response.next_call && response.task_id && ['submit_task', 'retry_task'].includes(action)
         && (canObserveTask(result.result) || canObserveTask(result.current_task)))
       response.next_call = observationCall('get_task', { task_id: response.task_id }, wait.maximum, undefined, params.detail);
@@ -1238,6 +1290,9 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         console.error('[ra-mcp] rejected write receipt:', journalError.code || journalError.message);
       }
     }
+    rememberFeedbackContext(access.device?.id, access.client, envelope?.action, {
+      operation_id: operationId, task_id: envelope?.params?.task_id, error: code,
+    });
     if (name === 'ra_control' && !mayHaveReserved && !recorded && !signal?.aborted) onPreflightRejected?.();
     const lostBinding = envelope?.action === 'operation_status' && code === 'operation_not_found';
     const hint = name === 'ra_read'
