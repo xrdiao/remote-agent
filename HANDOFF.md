@@ -4,7 +4,8 @@
 
 - 以已上线验收的冻结包 `4db34b4d3e04982abe3604fd91b852dfeccd27302bfb6026681a316b4a6ac4bd` 为发布基准，926 项运行文件摘要与 dev、lihe 实际运行目录一致；全部开发变更与冻结归档一致（仅 HANDOFF 为上线后记录）。
 - 冻结包回归 709/0，静态、Core 契约与差分均通过；真实 ChatGPT Hub 复验完成会话续接、跨机命令、双端传输摘要、原键恢复、只读拒绝。
-- Hub、lihe、sysu 已运行 `1.0.0+sha256.63235edebc89`，无需再次重启。NUC/Windows 节点同步另行记录；保留现有权限及历史。
+- Hub、lihe、sysu 已运行 `1.0.0+sha256.63235edebc89`，无需再次重启。NUC 增量重建后 926 项运行文件一致，切换独立单元报告 RELAY_CUTOVER_OK，PID 2196899、NRestarts=0，Hub 在线、只读，保留绑定及原网络配置。
+- Windows 新 Core SHA-256 `4b493eaa9a2fdb5fd4732f85dd25fc0bf2fdf76a22defde79cba97679281d4de`，暂存目录 `D:\\jupyter\\remote-agent\\release-v618-20261211` 的 926 项文件、Core build commit 与 manifest SHA-256 均已实机验证。独立计划任务 `RemoteAgent v618 rollout` 已启动；随后 Windows Hub 离线且公开 MCP 返回 502，最终切换/回退结果无法从远端确认。待节点恢复后检查 `.runtime/v618-release-20261211/cut-status.jsonl`、`cut.status` 与计划任务，不宣称 Windows 已上线。原安装保留，未修改 Hub 权限或配对。
 - 本地正式 main 快进及 v618 tag，不向远端推送。冻结归档和证据见 `_shots/mcp-final-close/final/`。
 
 ## 2026-12-11 · MCP 最终交互候选正式上线
