@@ -14,6 +14,18 @@ export function mobilePath(method, value, mediaOnly = false) {
   return method === 'POST' && writable.test(route);
 }
 
+// Read-only phone sockets are display channels, not native-control channels.
+const displayCommands = new Set(['ping', 'latency', 'visible', 'operationLookup', 'windows',
+  'connAgents', 'compatibility', 'projectWindows', 'sessionActions']);
+export function mobileDisplayCommand(raw) {
+  if (!mobileSocketData(raw)) return false;
+  const split = raw.indexOf('\n');
+  if (split < 0 || !/^[1-9][0-9]{0,15}\.[A-Za-z0-9_-]{86}$/.test(raw.slice(0, split))) return false;
+  try {
+    const value = JSON.parse(raw.slice(split + 1));
+    return value && typeof value === 'object' && !Array.isArray(value) && displayCommands.has(value.t);
+  } catch { return false; }
+}
 export function mobileSocketData(value) {
   return typeof value === 'string' && Buffer.byteLength(value) <= MOBILE_SOCKET_SIZE;
 }

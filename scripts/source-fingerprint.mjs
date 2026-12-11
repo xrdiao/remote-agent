@@ -6,7 +6,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const runtime = ['app', 'server', 'lib', 'package.json', 'package-lock.json'];
+const runtime = ['app', 'server', 'lib', 'cli', 'schemas', 'ubuntu_start', 'window_start',
+  'crates/ra-core', 'crates/ra-hub', 'package.json', 'package-lock.json'];
 const qa = ['scripts'];
 const regression = ['test/regression', ':(exclude)test/regression/README.md', ':(exclude)test/regression/.gitignore'];
 const pathsFromGit = stdout => stdout.split('\0').filter(Boolean);
@@ -64,8 +65,8 @@ export async function legacySourceDiff(root) {
 
 // The watch adds an early stop signal. Fingerprinting at both boundaries remains authoritative.
 export function watchSource(root, onChange) {
-  const folders = ['app', 'server', 'lib', 'scripts'];
-  const boundary = new Set([...folders, 'package.json', 'package-lock.json']);
+  const boundary = new Set([...runtime, ...qa]);
+  const folders = [...boundary].filter(name => !name.endsWith('.json'));
   const subscriptions = [];
   const close = () => subscriptions.forEach(subscription => subscription.close());
   try {

@@ -5,7 +5,8 @@ const terminalTool = new Set(['completed', 'error']);
 const timestamp = value => Number.isFinite(value) && value > 0;
 
 export function isOpenCodeTaskCancellation(row) {
-  return row.app === 'opencode' && row.state === 'UNKNOWN' && row.note === 'native_cancel_requested_unconfirmed'
+  return row.app === 'opencode' && (row.cancel_requested === true
+    || row.state === 'UNKNOWN' && ['native_cancel_requested_unconfirmed', 'native_cancel_confirmation_timeout'].includes(row.note))
     && !!row.cancel_operation_id && !!row.native_message_id && row.native_request_id === row.task_id;
 }
 

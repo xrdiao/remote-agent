@@ -1,261 +1,96 @@
 import assert from 'node:assert/strict';
+import { createHash, generateKeyPair, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
+import { createServer, request } from 'node:http';
+import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { peerNativeAction } from '../../server/drivers/opencode/peer.mjs';
-import { readPeerFile, writePeerFile } from '../../server/peer/access.mjs';
-import { dispatchCapacity, otherDispatchHolder, reconcileDispatchClaims } from '../../server/core/dispatch-capacity.mjs';
+import { promisify } from 'node:util';
+import { computerId, DATA_DIR } from '../../lib/auth.mjs';
+import { handleApi } from '../../server/http/api.mjs';
+import { scopedClaudeOptions } from '../../server/drivers/claude/task-scope.mjs';
+import { checkScopedApproval, installTaskScope } from '../../server/drivers/opencode/task-scope.mjs';
 
-assert.equal(os.homedir(), process.env.RA_MCP_TEST_ROOT);
-
-function peerFixture(t, { atProjectRoot = false, submitReceiptLost = false } = {}) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-peer-'));
-  const root = path.join(base, 'grant');
-  fs.mkdirSync(root);
-  fs.writeFileSync(path.join(root, 'fixture.txt'), 'fixture');
-  const grant = { id: randomUUID(), root };
-  const threadId = 'ses_peer_' + randomUUID();
-  const jobId = randomUUID();
-  const calls = [], messages = [], requests = [], questions = [];
-  const defaultModel = 'fixture/family/model';
-  const originalFetch = globalThis.fetch;
-  let phase = 'busy', missing = false, rawStatus, hiddenHistory = false;
-  const grantsFile = 'peer-workspace-grants.json';
-  writePeerFile(grantsFile, [...readPeerFile(grantsFile, []), grant]);
-  globalThis.fetch = async (target, { method, body }) => {
-    const url = new URL(target);
-    assert.equal(url.origin, 'http://127.0.0.1:4096');
-    assert.equal(url.searchParams.get('directory'), root);
-    const route = url.pathname;
-    const value = body && JSON.parse(body);
-    calls.push({ route, method, value });
-    if (route === '/config') return Response.json({ model: defaultModel });
-    if (route === '/project/current') return Response.json({ worktree: atProjectRoot ? root : base, sandboxes: [] });
-    if (route === '/session' && method === 'POST') return Response.json({ id: threadId, directory: root });
-    if (route === '/session/status') return Response.json(rawStatus ?? { [threadId]: { type: phase } });
-    if (route === '/permission') return Response.json(requests);
-    if (route === '/question') return Response.json(questions);
-    if (route === '/question/quest-peer-1/reply') {
-      questions.length = 0;
-      return Response.json(true);
-    }
-    if (route === '/permission/perm-peer-1/reply') {
-      assert.equal(method, 'POST');
-      assert.deepEqual(value, { reply: 'once' });
-      requests.length = 0;
-      return Response.json(true);
-    }
-    assert(route === '/session/' + threadId || route.startsWith('/session/' + threadId + '/'));
-    if (route.endsWith('/message')) return Response.json(hiddenHistory ? [] : messages);
-    if (route.endsWith('/prompt_async')) {
-      assert.equal(method, 'POST');
-      messages.push({ info: { role: 'user', id: value.messageID }, parts: value.parts });
-      requests.push({ id: 'perm-peer-1', sessionID: threadId, permission: 'edit',
-        patterns: [atProjectRoot ? 'fixture.txt' : 'grant/fixture.txt'] });
-      if (submitReceiptLost) throw new Error('OpenCode response dropped after acceptance');
-      return new Response(null, { status: 204 });
-    }
-    if (route.endsWith('/abort')) return new Response(null, { status: 204 });
-    if (method === 'PATCH' || method === 'DELETE') return Response.json(true);
-    if (method === 'GET') return missing ? Response.json({}, { status: 404 }) : Response.json({ id: threadId, directory: root });
-    assert.fail('unexpected peer API call ' + method + ' ' + route);
-  };
-  const invoke = (action, args) => peerNativeAction(grant, action, { jobId, ...args });
-  t.after(async () => {
-    try {
-      if (calls.some(call => call.route === '/session' && call.method === 'POST')) await invoke('agent-close');
-    } finally {
-      globalThis.fetch = originalFetch;
-      writePeerFile(grantsFile, readPeerFile(grantsFile, []).filter(row => row.id !== grant.id));
-      fs.rmSync(base, { recursive: true, force: true });
-    }
-  });
-  return { invoke, threadId, calls, defaultModel,
-    setQuestions(...rows) { requests.length = 0; questions.push(...rows); }, setNativeIdle() { phase = 'idle'; requests.length = 0; },
-    deleteNativeSession() { missing = true; },
-    hideHistory(value) { hiddenHistory = value; },
-    changeObservedPrompt(text) { messages[0].parts[0].text = text; },
-    setStatusShape(value) { rawStatus = value; },
-    addReply(messageId, { finish, parts = [], replyThreadId = threadId, error } = {}) {
-      messages.push({ info: { id: randomUUID(), role: 'assistant', sessionID: replyThreadId, parentID: messageId,
-        finish, error, time: { completed: Date.now() } }, parts });
-    } };
-}
-
-test('peer advertises OpenCode only and checks explicit model against native config before send', async t => {
-  const { invoke, calls, defaultModel } = peerFixture(t);
-  const catalog = await invoke('agent-catalog');
-  assert.deepEqual([catalog.app, catalog.ready, catalog.defaultModel], ['opencode', true, defaultModel]);
-  await invoke('agent-open');
-  await assert.rejects(invoke('agent-submit', { text: 'fixture', model: 'fixture/mismatch' }), /原生配置确认/);
-  await assert.rejects(invoke('agent-set-setting', { model: defaultModel }), /未知远程 Agent 操作/);
-  assert(!calls.some(call => ['PATCH', 'DELETE'].includes(call.method) || call.route.endsWith('/prompt_async')));
-});
-
-test('peer sends once, authorizes the exact native request, and aborts the same job only once', async t => {
-  const { invoke, threadId, calls, defaultModel } = peerFixture(t);
-  assert.equal((await invoke('agent-open')).threadId, threadId);
-  const args = { text: 'fixture', model: defaultModel, scope: ['fixture.txt'], access: 'write' };
-  const first = await invoke('agent-submit', args);
-  assert.equal(first.state, 'submitted');
-  assert.deepEqual(await invoke('agent-submit', args), first);
-  const submitted = calls.filter(call => call.route.endsWith('/prompt_async'));
-  const scoped = calls.find(call => call.method === 'PATCH');
-  assert.equal(scoped.route, '/session/' + threadId);
-  assert(scoped.value.permission.some(row => row.permission === 'edit' && row.pattern === 'grant/fixture.txt' && row.action === 'ask'));
-  assert.equal(calls.indexOf(scoped) < calls.indexOf(submitted[0]), true);
-  assert.deepEqual(submitted.map(call => call.value), [{ messageID: first.messageId, parts: [{ type: 'text', text: 'fixture' }],
-    model: { providerID: 'fixture', modelID: 'family/model' } }]);
-  assert.equal((await invoke('agent-status')).waiting.id, 'perm-peer-1');
-  const approval = { kind: 'permission', requestId: 'perm-peer-1', reply: 'once' };
-  await assert.rejects(invoke('agent-answer', { ...approval, requestId: 'wrong-request' }), /不属于当前会话/);
-  await assert.rejects(invoke('agent-answer', { ...approval, reply: 'always' }), /只能单次允许或拒绝/);
-  assert.equal((await invoke('agent-answer', approval)).state, 'answered');
-  assert.equal((await invoke('agent-answer', approval)).state, 'answered');
-  assert.equal(calls.filter(call => call.route.endsWith('/reply')).length, 1);
-  assert.equal((await invoke('agent-stop')).state, 'stopped');
-  assert.equal((await invoke('agent-stop')).state, 'stopped');
-  assert.equal(calls.filter(call => call.route.endsWith('/abort')).length, 1);
-});
-
-test('peer accepts a verified native project root and preserves the named file approval boundary', async t => {
-  const { invoke, calls, defaultModel } = peerFixture(t, { atProjectRoot: true });
-  await invoke('agent-open');
-  await assert.rejects(invoke('agent-submit', { text: 'outside', scope: ['../fixture.txt'] }), /无效路径/);
-  const sent = await invoke('agent-submit', { text: 'write fixture', model: defaultModel, scope: ['fixture.txt'], access: 'write' });
-  const rules = calls.find(call => call.method === 'PATCH').value.permission;
-  assert(rules.some(row => row.permission === 'edit' && row.pattern === 'fixture.txt' && row.action === 'ask'));
-  assert(rules.some(row => row.permission === 'bash' && row.action === 'deny'));
-  assert(!rules.some(row => row.action !== 'deny' && ['', '*', '/*'].includes(row.pattern)));
-  const status = await invoke('agent-status');
-  assert.equal(status.messageId, sent.messageId);
-  assert.equal(status.state, 'awaiting_user');
-  const answer = { kind: 'permission', requestId: status.waiting.id, reply: 'once' };
-  assert.equal((await invoke('agent-answer', answer)).state, 'answered');
-});
-
-test('peer reconciles a lost native submission receipt from the original message without resending', async t => {
-  const { invoke, calls, addReply, hideHistory, changeObservedPrompt, setNativeIdle } = peerFixture(t, { submitReceiptLost: true });
-  await invoke('agent-open');
-  const args = { text: 'irreversible fixture', scope: ['fixture.txt'], access: 'write' };
-  await assert.rejects(invoke('agent-submit', args), /原生服务不可用/);
-  const replay = await invoke('agent-submit', args);
-  assert.equal(replay.state, 'submitting');
-  hideHistory(true);
-  const unverified = await invoke('agent-status');
-  assert.equal(unverified.state, 'unknown');
-  assert.equal(unverified.messageId, undefined);
-  hideHistory(false);
-  changeObservedPrompt('different native input');
-  assert.equal((await invoke('agent-status')).state, 'unknown');
-  changeObservedPrompt(args.text);
-  const recovered = await invoke('agent-status');
-  assert.equal(recovered.state, 'awaiting_user');
-  assert.equal(recovered.messageId, replay.messageId);
-  assert.equal(recovered.submitted, true);
-  addReply(replay.messageId, { finish: 'stop' });
-  setNativeIdle();
-  const completed = await invoke('agent-status');
-  assert.equal(completed.state, 'completed');
-  assert.equal(completed.messageId, replay.messageId);
-  assert.equal((await invoke('agent-status')).messageId, replay.messageId);
-  assert.equal(calls.filter(call => call.route.endsWith('/prompt_async')).length, 1);
-});
-
-test('peer projects a complete native question and submits the answer to the original request', async t => {
-  const { invoke, threadId, calls, setQuestions } = peerFixture(t);
-  await invoke('agent-open');
-  await invoke('agent-submit', { text: 'peer question fixture' });
-  const id = 'quest-peer-1';
-  const questions = [
-    { header: 'Color', question: 'Pick one', custom: false, options: [{ label: 'Blue', description: 'a'.repeat(1790) }] },
-    { header: 'Checks', question: 'Pick several', multiple: true, options: [{ label: 'Tests' }, { label: 'Lint' }] },
-    { question: 'Notes?', options: [] },
-  ];
-  setQuestions({ id: 'quest-foreign', sessionID: 'other', questions: [{ question: 'Unrelated' }] },
-    { id, sessionID: threadId, questions });
-  const { waiting } = await invoke('agent-status');
-  assert.equal(waiting.kind, 'question');
-  assert.equal(waiting.id, id);
-  assert.equal(waiting.detail.length, 1800);
-  assert.deepEqual(waiting.questions, questions);
-  const answers = [['Blue'], ['Tests', 'Lint'], ['Custom note']];
-  await assert.rejects(invoke('agent-answer', { kind: 'question', requestId: 'quest-foreign', answers }), /不属于当前会话/);
-  const submitted = { kind: 'question', requestId: id, answers };
-  assert.equal((await invoke('agent-answer', submitted)).state, 'answered');
-  assert.equal((await invoke('agent-answer', submitted)).state, 'answered');
-  assert.deepEqual(calls.filter(call => call.route.startsWith('/question/')), [
-    { route: '/question/' + id + '/reply', method: 'POST', value: { answers } },
+test('signed historical Peer grants cannot reach the Relay execution routes', async t => {
+  assert(path.basename(os.homedir()).startsWith('.test-'));
+  const root = fs.mkdtempSync(path.join(os.homedir(), 'archived-workspace-'));
+  const filename = path.join(root, 'private.txt');
+  fs.writeFileSync(filename, 'historical fixture');
+  const { privateKey, publicKey } = await promisify(generateKeyPair)('ed25519');
+  const targetKeys = await promisify(generateKeyPair)('ed25519');
+  const der = publicKey.export({ type: 'spki', format: 'der' });
+  const target = computerId(), source = 'aaaaaaaaaaaaaaaa', grant = randomUUID();
+  const preset = randomUUID(), presetFile = path.join(root, 'preset-executed');
+  const archivedKey = der.toString('base64url');
+  const fingerprint = key => 'SHA256:' + createHash('sha256').update(key.export({ type: 'spki', format: 'der' })).digest('base64url');
+  const historical = new Map([
+    ['peer-workspace-grants.json', JSON.stringify([{ id: grant, source, root, publicKey: archivedKey }])],
+    ['peer-workspace-trust/' + source + '.json', JSON.stringify(fingerprint(publicKey))],
+    ['peer-key.pem', targetKeys.privateKey.export({ type: 'pkcs8', format: 'pem' })],
+    ['peer-grants.json', JSON.stringify([{ id: preset, source, task: 'fixture', publicKey: archivedKey }])],
+    ['peer.json', JSON.stringify({ tasks: { fixture: { name: 'historical preset', cwd: root, argv: ['/usr/bin/touch', presetFile] } } })],
   ]);
+  for (const [name, content] of historical) {
+    const file = path.join(DATA_DIR, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, content, { mode: 0o600 });
+  }
+  const workspace = (action, args) => [grant, randomUUID(), fingerprint(targetKeys.publicKey), action, args];
+  const server = createServer((req, res) => handleApi(req, res, req.url));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  for (const [route, domain, args] of [
+    ['/api/peer-workspace','ra-peer-workspace-v2',workspace('read-file',{ path:'private.txt' })],
+    ['/api/peer-workspace','ra-peer-workspace-v2',workspace('save-file',{ path:'private.txt', text:'replaced' })],
+    ['/api/peer-task','ra-peer-task-v1',['start', Date.now() + '-' + randomUUID(), 'fixture', preset]],
+    ['/api/ra-core/invoke','ra-peer-workspace-v2',workspace('read-file',{ path:'private.txt' })],
+  ]) {
+    const payload=JSON.stringify([domain,source,target,Date.now(),...args]);
+    const body=JSON.stringify({ payload, signature: sign(null,Buffer.from(payload),privateKey).toString('base64url') });
+    const result=await new Promise((resolve,reject)=>{
+      const req=request({ hostname:'127.0.0.1',port:server.address().port,path:route,method:'POST',
+        headers:{'content-type':'application/json','content-length':Buffer.byteLength(body)} },res=>{
+        const chunks=[];
+        res.on('data',chunk=>chunks.push(chunk));
+        res.on('end',()=>resolve({ code:res.statusCode,text:Buffer.concat(chunks).toString() }));
+      });
+      req.on('error',reject);
+      req.end(body);
+    });
+    assert([401,403,404,405].includes(result.code), JSON.stringify(result));
+    assert(!result.text.includes('historical fixture'));
+  }
+  assert.equal(fs.readFileSync(filename,'utf8'),'historical fixture');
+  assert.equal(fs.existsSync(presetFile), false);
+  for (const [name, content] of historical) assert.equal(fs.readFileSync(path.join(DATA_DIR, name), 'utf8'), content);
 });
 
-test('peer occupancy follows the original native job and releases when idle without a result', async t => {
-  const { invoke, threadId, calls, setNativeIdle } = peerFixture(t);
-  await invoke('agent-open');
-  const sent = await invoke('agent-submit', { text: 'peer idle fixture' });
-  const sweep = () => reconcileDispatchClaims({ app: 'opencode', threadId, occupancy: true });
-  await sweep();
-  const active = dispatchCapacity('opencode', { details: true, pool: 'fusion' }).holders.flat().find(row => row.threadId === threadId);
-  assert.equal(active.source, 'native-peer');
-  assert.equal(active.nativeMessageId, sent.messageId);
-  assert.ok(active.nativeObservedAt > 0);
-  setNativeIdle();
-  await sweep();
-  assert.equal(otherDispatchHolder({ app: 'opencode', threadId }), false);
-  const job = await invoke('agent-status');
-  assert.equal(job.state, 'unknown');
-  assert.equal(job.reason, 'native_idle_without_terminal_result');
-  assert.equal(calls.filter(row => row.route.endsWith('/prompt_async')).length, 1);
-});
-
-test('peer releases a deleted native session on its first confirmed missing read', async t => {
-  const { invoke, threadId, deleteNativeSession } = peerFixture(t);
-  await invoke('agent-open');
-  await invoke('agent-submit', { text: 'peer deleted session fixture' });
-  deleteNativeSession();
-  await reconcileDispatchClaims({ app: 'opencode', threadId, occupancy: true });
-  const isolated = dispatchCapacity('opencode', { details: true, pool: 'fusion' }).isolated.find(row => row.threadId === threadId);
-  assert.equal(isolated.reason, 'native_session_missing');
-});
-
-test('OpenCode Peer settles an exact tool-only finish and ignores stale tools from earlier reply rows', async t => {
-  const { invoke, threadId, addReply, setNativeIdle } = peerFixture(t);
-  await invoke('agent-open');
-  const { messageId } = await invoke('agent-submit', { text: 'isolated tool result' });
-  addReply(messageId, { finish: 'tool-calls', parts: [{ type: 'tool', tool: 'read', state: { status: 'running' } }] });
-  addReply(messageId, { finish: 'stop', parts: [{ type: 'tool', tool: 'read', state: { status: 'completed' } }] });
-  assert.equal((await invoke('agent-status')).state, 'awaiting_user');
-  setNativeIdle();
-  const result = await invoke('agent-status');
-  assert.equal(result.state, 'completed');
-  assert.equal(result.text, '');
-  assert.equal(otherDispatchHolder({ app: 'opencode', threadId }), false);
-  assert.equal((await invoke('agent-status')).state, 'completed');
-});
-
-test('OpenCode Peer recovers the original terminal only after a known idle status and exact reply', async t => {
-  const { invoke, setNativeIdle, addReply, setStatusShape } = peerFixture(t);
-  await invoke('agent-open');
-  const { messageId } = await invoke('agent-submit', { text: 'isolated final reply' });
-  addReply(messageId, { parts: [{ type: 'text', text: 'partial' }] });
-  setNativeIdle();
-  assert.equal((await invoke('agent-status')).state, 'running');
-  addReply(messageId, { finish: 'stop', parts: [{ type: 'text', text: 'finished' }] });
-  setStatusShape([]);
-  assert.equal((await invoke('agent-status')).reason, 'native_status_unverified');
-  setStatusShape(undefined);
-  const result = await invoke('agent-status');
-  assert.deepEqual([result.state, result.text], ['completed', 'finished']);
-});
-
-test('OpenCode Peer saves a terminal failure from the original native message', async t => {
-  const { invoke, setNativeIdle, addReply } = peerFixture(t);
-  await invoke('agent-open');
-  const { messageId } = await invoke('agent-submit', { text: 'isolated native error' });
-  addReply(messageId, { error: { name: 'NativeError', data: { message: 'isolated driver failure' } } });
-  setNativeIdle();
-  const result = await invoke('agent-status');
-  assert.deepEqual([result.state, result.error], ['failed', 'isolated driver failure']);
+test('Core scoped drivers enforce paths and preserve explicit native approval', async () => {
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(),'driver-scope-')));
+  fs.writeFileSync(path.join(root,'allowed.txt'),'original');
+  fs.symlinkSync(path.join(root,'allowed.txt'),path.join(root,'shortcut'));
+  const binding={ projectPath:root, threadId:'native-scope' };
+  let permission;
+  const driver={ runtime:{ async readProject(){return { worktree:root };} },
+    settings:{ async setPermissionRules(_binding,rules){permission=rules;} },
+    session:{ async readSession(){return { id:binding.threadId,permission };} },
+  };
+  const scope={ access:'write', paths:['allowed.txt'] };
+  await installTaskScope(driver,binding,scope,{});
+  assert.deepEqual(permission[0],{ permission:'*',pattern:'*',action:'deny' });
+  assert(permission.some(rule=>rule.permission==='edit'&&rule.action==='ask'));
+  await checkScopedApproval(driver,binding,scope,{permission:'edit',patterns:['allowed.txt']},{});
+  for(const value of ['outside.txt','shortcut','../outside.txt','*.txt'])
+    await assert.rejects(checkScopedApproval(driver,binding,scope,{permission:'edit',patterns:[value]},{}),/native_task_scope_unconfirmed/);
+  await installTaskScope(driver,binding,{ access:'read', paths:['.'] },{});
+  assert(permission.some(rule => rule.permission === 'read' && rule.pattern === root + '/*'));
+  assert(permission.every(rule => !(rule.pattern === '*' && rule.permission === 'read') && rule.permission !== 'edit'));
+  const options=scopedClaudeOptions({cwd:root},scope);
+  const hook=options.hooks.PreToolUse[0].hooks[0];
+  assert.deepEqual(options.tools,['Read','AskUserQuestion','Edit','Write']);
+  assert.equal((await hook({tool_name:'Write',tool_input:{file_path:'allowed.txt'}})).hookSpecificOutput.permissionDecision,'ask');
+  for(const [tool_name,file_path] of [['Bash','allowed.txt'],['Write','outside.txt'],['Read','shortcut']])
+    assert.equal((await hook({tool_name,tool_input:{file_path}})).hookSpecificOutput.permissionDecision,'deny');
 });

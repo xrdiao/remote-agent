@@ -8,7 +8,7 @@ const read = name => fs.readFileSync(new URL('../../app/' + name, import.meta.ur
 test('Fusion renders an Agent result and delivery as escaped, read-only content', () => {
   const source = read('js/fusion.js');
   const run = { title: 'workbench', project: { root: '/fixture' }, main: { app: 'codex' }, workflow: {
-    works: [{ id: 'work-id', title: 'goal', phase: 'delivered', delivery: { summary: '<verified>' } }],
+    works: [{ id: 'work-id', title: 'goal', goal: '<distinct-goal>', phase: 'delivered', delivery: { summary: '<verified>' } }],
     tasks: [{ work_id: 'work-id', app: 'codex', goal: 'worker task', status: 'accepted', result: '<actual>' }],
     attention: [],
   } };
@@ -20,6 +20,8 @@ test('Fusion renders an Agent result and delivery as escaped, read-only content'
   assert.match(html, /已交付/);
   assert.match(html, /待验收|已验收/);
   assert.match(html, /worker task/);
+  assert.match(html, /&lt;distinct-goal&gt;/);
+  assert.doesNotMatch(html, /\bnull\b/);
   assert.match(html, /&lt;actual&gt;/);
   assert.match(html, /&lt;verified&gt;/);
   assert.doesNotMatch(html, /<(?:button|input|form)\b/);
@@ -40,7 +42,7 @@ test('opening a failed session or using its read action clears only that turn fr
     sheetKind: 'agent-actions', closeSheet: noop, currentApp: 'claude', projectEntry: null, native,
     paint: () => effects.push('render'), open: target => effects.push(target),
   });
-  vm.runInContext(source.slice(0, source.indexOf('\novLayout();')) + `
+  vm.runInContext(read('js/ui-helpers.js') + '\n' + source.slice(0, source.indexOf('\novLayout();')) + `
     const entry = { id: 'local', foreign: true };
     ovList = [entry];
     ovSt.set(entry.id, { fetched: true, dataStatus: 'online', first: new Map(), data: { sessions: [native] } });

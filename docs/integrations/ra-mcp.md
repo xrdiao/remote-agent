@@ -4,7 +4,7 @@
 
 ChatGPT / Codex / 其他 Remote MCP Harness → HTTPS 入口 → RA Relay 的 `/mcp` → 原有 RA 配对与设备撤销 → 原生 Agent / 文件 / 终端。
 
-RA MCP 不要求单独的 RA 账号。OAuth 用于兼容远程 MCP 客户端，支持 DCR、Authorization Code、PKCE S256、令牌刷新和撤销。授权绑定现有 RA 设备；使用令牌时仍复核设备配对与二次验证状态。MCP 接入不会替代手机端原有配对、PWA 或 WebSocket 工作流。
+RA MCP 不要求单独的 RA 账号。OAuth 用于兼容远程 MCP 客户端，支持 DCR、Authorization Code、PKCE S256、令牌刷新和撤销。OAuth 通过本机或 Hub 机主的登记窗口批准，并绑定原 client、redirect URI 和 PKCE。手机使用公钥签名登记。两种入口分别保留自己的身份，使用时复核当前授权。
 
 默认不启用 MCP 入口。Node 维护 HTTPS、OAuth、设备授权和 MCP v3 客户端投影。Rust `ra-core` 持有任务、操作回执、原请求键和持久事件。原生执行由 Node Driver Host 完成，Linux 通过私有 Unix socket 与核心通信，Windows 通过继承的 stdio 管道通信。见 [Core RPC 与外部状态](../refactor/kernel-contract.md)。
 
@@ -14,7 +14,7 @@ Fusion 工作台通过同一 OAuth 入口发现、提交和续接。提交后可
 
 ## 每台电脑单独启用
 
-每台 Windows 或 Ubuntu 电脑运行自己的 RA Relay，使用独立的 HTTPS 地址。在 ChatGPT 中为每台电脑添加一个自定义 MCP 连接，填入该电脑的 `https://<域名>/mcp`，再用该电脑生成的配对码授权。建议用电脑名命名连接，便于发送前核对目标。
+每台 Windows 或 Ubuntu 电脑运行自己的 RA Relay，使用独立的 HTTPS 地址。在 ChatGPT 中为每台电脑添加一个自定义 MCP 连接，填入该电脑的 `https://<域名>/mcp`，再在该电脑的登记窗口批准 OAuth 请求。建议用电脑名命名连接，便于发送前核对目标。
 
 在目标电脑的 `~/.agent-remote/config.json` 增加 `mcp` 项。Windows 对应 `%USERPROFILE%\.agent-remote\config.json`。编辑时保留文件里的其他设置。以下是 Windows 项目目录示例：
 
@@ -35,35 +35,21 @@ Ubuntu 使用本机的绝对目录，例如 `/home/alex/projects/my-project`。`
 
 手机动作只有 `mcp.phones` 为布尔值 `true` 时才进入该目录的 `tools/list` 和 `describe`。省略或 `false` 都不暴露 `list_phones` 及 7 个 `phone_*` 动作。其他类型同样不暴露这些动作，并记一条不回显配置内容的诊断；MCP、OAuth、持久派发和 Work 唤醒仍启动。联网、登录和 Armed 仍是运行状态，不改变目录。OAuth scope 不变：读权限看不到控制工具，手机写入仍要求 `ra:control`。
 
-## 已配对 Relay 直连
+## 跨节点通用动作
 
-两台电脑已交换并登记的互控签名身份可以直接使用 MCP v3。发起机在 RA 数据目录的 `peer.json` 的 `targets` 中登记目标电脑 ID 和 HTTPS 根地址。接收机将 `agentControlDevice` 设为本机已有且有效的配对设备 ID，并将 `agentWorkspaceRoot` 设为允许直连使用的绝对目录。若 MCP 已配置 `workspaceRoot`，可沿用它，或为直连设置其下的目录。源、目标分别保留既有对方公钥指纹。管理员也可通过 `npm run peer -- status` 和 `npm run peer -- trust` 在两台电脑本机完成首次信任登记。
-
-用 `list_cluster_overview` 发现目标，然后在工具顶层传 `computer_id`。文件、短命令和有原生 Agent 的任务使用与本机一样的参数。接收机核验签名、请求时效、配对和工作区；命令进程沿用宿主操作系统权限。Linux 两端可通过 `transfer_file` 传输二进制。每台接收机可清除 `agentControlDevice` 停止直连控制，也可运行 `npm run peer -- revoke-trust <对方电脑 ID>` 撤销指定信任。原来已授权的互控工作区在撤销对应机器信任后也会失效。
-
-`cli/peer-mcp.mjs` 的 `list_peer_computers` 和 `ra_read` / `ra_control` 可直接复用此配对。原有专用工作区工具仍可供已绑定的会话使用。
+Hub v3 的跨节点 MCP 使用已登记的 Hub 授权和 `ra_read` / `ra_control`。Fusion 远端 Worker 同样向目标 Core 提交普通任务。已退役的签名直连、工作区和预设 API 返回拒绝或不存在，已有工作记录可按原归属只读查询。
 
 ## 同一自建 Hub 的电脑互控
 
-两台已登记并启用操控的电脑默认互通。Agent 可在原有 `ra_read` / `ra_control` 顶层传 `computer_id`。Hub 机主可用单向授权缩小权限或撤销互控。先在 Hub 主机上运行 `devices` 核对 ID，并将 `RA_HUB_DATA_DIR` 设为该 Hub 数据目录。
+用 `list_nodes` 查看有权访问的节点与能力。选中节点后，在 `ra_read` 或 `ra_control` 顶层用 `target` 传入别名或节点 ID。目标权限由 Hub inbound 和当前主体共同决定。机主可用 `npm run hub -- nodes` 核对 ID，并用 `npm run hub -- set-node "$NODE" '{"inbound":"read"}'` 把目标改为只读。可选择 `off`、`read` 或 `control`。
 
-```sh
-node server/hub/main.mjs devices
-node server/hub/main.mjs peer-grant "$A" "$B" 'ra:read'
-node server/hub/main.mjs peer-grant "$A" "$B" 'ra:read ra:control'
-node server/hub/main.mjs peer-grants "$A"
-node server/hub/main.mjs peer-revoke "$A" "$B"
-```
-
-`peer-grant` 可以更新现有权限。反向调用需要另授 B → A。目标适配器须支持跨机回执隔离，写入还要求 B 在其「自建 Hub」设置内启用操控并支持该动作。撤销从下一次调用起生效，已被 B 接受的操作按原回合结算。手机的「自建 Hub」列表随 Hub 目录刷新显示在线电脑的有效权限。
-
-在 A 上管理 Hub 绑定的已配对设备可按原有设备签名规则向 A 发送 `POST /api/hub/invoke`。请求体示例：
+CLI 和 HTTP 与同一 OAuth 主体的 MCP 共用动作和回执。OAuth 客户端向目标入口的 `POST /api/command` 发送下列 JSON。CLI 用 `RA_COMMAND_TOKEN=<access-token> node cli/command.mjs <HTTPS-origin>` 从 stdin 读取同一 JSON。Standalone 本机省略 `target`。
 
 ```json
-{"computer_id":"bbbbbbbbbbbbbbbb","tool":"ra_read","action":"list_app_capabilities","params":{}}
+{"v":1,"target":"build-node","action":"list_app_capabilities","params":{"app":"opencode"}}
 ```
 
-返回 RA 紧凑工具回执。写操作使用稳定的 `client_request_id`，`operation_id` 由回执返回。断线或等待超时后收到 `UNKNOWN`，用同一目标和原 ID 发起 `ra_read` 的 `operation_status`。只持有请求 ID 时同时传原 action。确定性的参数或执行失败也会绑定合法的请求 ID。通过原选择器查看失败回执。修正参数后使用新的请求 ID。不同源电脑各自查询自己的操作回执。`submit_task` 的 RA 持久排队需要原有 OAuth 续派授权。Hub 电脑授权只覆盖当前调用。
+写操作在 `params` 传稳定的 `client_request_id`。响应超时或接到 UNKNOWN 时，用原授权和 `operation_status` 查询原 `operation_id`，或原 `action` 和 `client_request_id`。目标与请求参数有变化时，按明确的失败回执决定是否创建新请求。已确认的 Core 任务可以沿原 `task_id` 观察和续接。
 
 ### 在备用链路继续原操作
 
@@ -73,15 +59,9 @@ node server/hub/main.mjs peer-revoke "$A" "$B"
 
 ## 手机直连 Hub
 
-Hub 机主可在 Hub 主机上生成三分钟有效的一次性配对码。先把 `RA_HUB_DATA_DIR` 设为现有 Hub 的数据目录。
+Hub 机主通过本地管理接口开启机主登记窗口，再在终端核对申请并批准。打开手机网页的「菜单 → Agent 与连接 → 自建 Hub」，填写 Hub HTTPS 根地址并申请。网页入口在登记兑换时证明同一公钥和 PKCE verifier。已有手机入口保持原签名身份。
 
-```sh
-node server/hub/main.mjs code admin
-```
-
-手机打开 RA 网页，在「菜单 → Agent 与连接 → 自建 Hub」填写 Hub 的 HTTPS 根地址和机主配对码。没有配对电脑时，从配对页右上角打开同一菜单。手机用当前网页入口的签名密钥配对。Hub 地址和机主登记独立保存，同一电脑有两种连接时优先使用已有的直连配对。
-
-电脑通过原有「这台电脑的 Hub 接入」流程登记。打开该电脑的操控开关后，手机可经 Hub 打开会话、发送消息、使用终端和传输文件。管理弹窗可生成电脑或 OAuth 邀请码、处理待审批请求、撤销电脑和 OAuth 客户端，以及设置 A → B 的只读或可控授权。图形视图显示 Hub、在线电脑及带箭头的互控授权线。
+在已直配的电脑网页打开「菜单 → Agent 与连接 → 这台电脑的 Hub 接入」申请节点登记，由 Hub 机主核对指纹后批准。打开该电脑的操控开关后，手机可经 Hub 打开会话、发送消息、使用终端和传输文件。机主管理弹窗可开启电脑或 OAuth 授权窗口、处理待审批请求、撤销电脑和 OAuth 客户端，以及设置 A → B 的只读或可控授权。图形视图显示 Hub、在线电脑及带箭头的互控授权线。
 
 网页通过已签名的 `/c/<computer_id>/api/*` 请求和 `/c/<computer_id>/ws` 握手访问指定电脑。代理只接受已支持的电脑操作路由，文件块继续通过目标中继核对摘要。设备和机主撤权会使对应通道失效。可以在管理弹窗断开当前手机，或在 Hub 主机用 `node server/hub/main.mjs admins` 查询登记后执行 `node server/hub/main.mjs revoke admin <id>`。
 
@@ -96,7 +76,7 @@ node server/hub/main.mjs code admin
 使用支持远程 MCP、OAuth 和 DCR 的客户端，配置实际 HTTPS MCP 地址。客户端的安装、刷新和修改连接入口以其当前界面为准；本说明不假定特定菜单名称。
 
 1. 在目标电脑启动对应环境的 RA 配对流程。
-2. 在 RA OAuth 页面输入该电脑生成的完整手动配对码，不将配对码发送到聊天或写入验收报告。
+2. 在 RA OAuth 页面点击申请授权。机主终端或本机登记窗口显示该请求的客户端、来源和核对码。
 3. 核对 OAuth 页面与电脑授权窗口的六位确认码、客户端名称及目标环境，再批准本次配对。过期后重新生成配对请求。
 4. 首次连接后，通过 `ra_read` 的 `list_devices` 核对电脑身份和项目根；需要选择应用时用 `list_app_capabilities` 查看就绪态。已核对且未变化的目标与能力可复用，不要求每次派发前重新扫描。
 5. 在已授权的测试项目中验证需要的读取与控制操作。工具发现成功、OAuth 成功、原生应用完成任务是不同的验收项。
@@ -118,13 +98,13 @@ node server/hub/main.mjs code admin
 
 示例中的尖括号内容须替换为实际目标、路径、ID 或证据。
 
-电脑由 `computer_id` 标识，OAuth 绑定的配对设备由 `device_id` 标识。直连本机调用省略 `computer_id`。直连入口已具备配对 Hub 权限时，可用 `list_cluster_overview` 发现带 `route:"paired_hub"` 的节点，把该节点的 `computer_id` 放在顶层，与 `action`、`params` 并列。调用复用同一个已授权的签名 Peer 路由。查询与控制分别核验 OAuth scope、来源配对身份、Hub 授权以及目标操控设置。
+用 `list_nodes` 选电脑。可按 `app`、`capability`、`online` 或 `effective_access` 筛选，再用一次带 `target` 的查询读取选中节点详情。`target` 使用节点别名或 `computer_id`。`device_id` 对应 OAuth 配对身份。Standalone 直连省略目标，远端候选的 `execution_surface:"hub"` 指向 Hub 入口。`list_cluster_overview` 留作显式资源诊断。
 
-Hub MCP 同样在顶层指定目标。Hub 的 `list_devices`、`list_cluster_overview` 和 `describe` 可省略目标，浏览 Hub 范围的目录。带目标的 `describe` 返回该电脑经当前入口可转发的契约。直连缺已配对 Hub、Peer 授权缺失或目标离线时，根据明确的业务错误恢复原路由，或改用已授权的目标直连进行独立的新操作。签名 Hub／Peer 目前转发桌面动作，任务事件订阅和手机动作使用对应设备直连。
+Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由索引的任务和回执可以用原 ID 自动寻址。目录已经满足选机条件时，可以直接执行目标动作。只有需要原生模型或细节时才调用能力查询。按 `client_request_id` 查回执时优先沿用原目标，恢复调用见 `next_call`。带目标的 `describe` 按当前授权和 Relay 公布的动作生成示例。`list_app_capabilities` 可按 `app` 查看选定软件，按需读取 `include_models:true`。配置信息和已观测可用性分别标注。只读令牌的目录与示例使用只读 scope。
 
-跨机二进制传输现由 RA 的配对 PWA 通道提供，要求源、目标连接同一 Hub 并启用文件传输，该通道由现有设备配对验证。它使用目标绑定票据、分块校验和持久上传进度。MCP 同样使用这条数据通道。在目标 Relay 调用 `transfer_file`，传 `source_computer_id`、`source_path`、`destination_path` 和 `client_request_id`。Hub 路由把目标电脑放在顶层 `computer_id`。源机按自己的配对工作区检查读取，目标按本机配对工作区检查落盘。覆盖已有文件须传目标原始 `expected_sha256`。
+跨机二进制传输要求源、目标连接同一 Hub 并满足各自的文件授权。数据通道使用目标绑定票据、分块校验和持久上传进度。调用 Hub 的 `transfer_file` 时，顶层 `target` 是接收节点，`params` 包含 `source_computer_id`、`source_path`、`destination_path` 和 `client_request_id`。源机按自己的配对工作区检查读取，接收节点按其工作区检查落盘。覆盖已有文件须传目标原始 `expected_sha256`。
 
-传输文件保持在机器间通道。回执只包含原传输 ID、路径、确认进度、状态及完整文件摘要。沿 `operation_status` 查 `current_transfer`，暂停后将原 `operation_id` 作为 `transfer_id` 并调用 `manage_transfer(action="resume")`。取消使用 `manage_transfer(action="cancel")`。两者都以各自的 `client_request_id` 防止重复控制，底层复用原分片检查点。候选的 descriptor-relative 安全发布实现在 Linux，其他平台返回 `transfer_platform_unsupported`。原有 PWA 传送沿其各自的平台实现。
+传输文件保持在机器间通道。启动回执的 `next_call` 沿原 `operation_id` 等待变化。进度、终态和完成后的 SHA-256 都在 `current_transfer`，原路径与配对身份按需用 `detail:true` 读取。暂停后将原 `operation_id` 作为 `transfer_id` 并调用 `manage_transfer(action="resume")`。取消使用 `manage_transfer(action="cancel")`。两者都以各自的 `client_request_id` 防止重复控制，底层复用原分片检查点。候选的 descriptor-relative 安全发布实现在 Linux，其他平台返回 `transfer_platform_unsupported`。原有 PWA 传送沿其各自的平台实现。
 
 参数错误返回业务码和需修正的字段，并可附 `fields`、`field_scope`、`unknown_field_count` 和 `example`。字段名经过限制，示例使用固定占位值。已知动作选错双工具时可附 `correct_tool` 和所需的 `required_scope`，这些提示不赋予权限。路径错误指向目标配对根，按原授权边界修正路径。
 
@@ -177,6 +157,10 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 订阅写操作使用 `ra:control`，拉取和查找使用读权限。已有 `events/list`、`events/subscribe`、`events/status`、`events/pull`、`events/ack`、`events/unsubscribe` 自定义 RPC 及 webhook 契约继续可用。宿主自行决定何时调用工具。`task.*` 仅通过工具入口订阅，回执使用各事件的原名称。
 
+Hub MCP 用顶层 `target` 选择订阅节点，参数只携带操作和订阅条件。ACK、拉取和退订沿原订阅 ID。
+`describe` 默认给常用入口。需调用陌生动作时，传具体动作名；`detail:true` 返回完整契约。
+动作被拒绝时，MCP 正文保留 `error`、适用的 `next_call` 和安全恢复要求。OAuth 质询仍使用标准 MCP 认证错误。
+
 ## 任务级工作流
 
 下表中的名称用作 `action`，原参数放在 `params`：
@@ -227,7 +211,9 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 历史操作的 `ACKNOWLEDGED` 记录该次操作确认。读取回执只查原始操作和关联账本，保留记录的操作 ID、状态及历史结果。任务当前状态、事件处理和业务验收分别核对。
 
-`get_task`、`list_tasks`、`read_session` 和 `list_app_capabilities` 返回可供重复查询使用的 `version`。保持同一目标、查询和展示范围，将版本传给 `if_version`。相同投影返回 `unchanged:true`，附需要的状态及观察来源。部分结果、超时和不可用历史保持显式。原生历史增长仍按既有分页边界读取，任务运行优先使用原有真实事件。
+任务与长操作使用原 `task_id` 或 `operation_id` 观察。可继续观察时，直接执行回执中的 `next_call`。手动调用 `get_task` 或 `operation_status` 时可传上次的 `version` 作为 `if_version`，并设 `wait_ms`（0–25000）。窗口内无变化时返回 `unchanged:true` 和 `timed_out:true`。窗口超时只结束当次观察，任务与传输继续执行。终态不再建议等待。权限或机主授权错误不会建议重复调用。
+
+`list_tasks`、`read_session` 和 `list_app_capabilities` 也支持基于 `version` 的简版重复查询。保持同一目标、过滤条件和展示范围。原生历史继续分页，后台持续观察可使用现有事件订阅。
 
 `read_task_output` 返回台账当前保留的 `progress` 与 `output` 字符串。后续传上一回执的 `if_version`，正文相同就返回 `unchanged:true`，同时保留当前状态、错误和更新时间。正文变化时返回整个当前保留快照。版本绑定原任务及两段正文，可以在重连后使用。`stored_char_limit` 是台账字符串上限。`progress_at_limit`、`output_at_limit` 表示已达到上限，旧记录仅凭长度无法判断是否有更多内容。需要验证原始内容时，沿绑定会话使用 `read_session` 的历史分页，并检查其原生保留边界。
 
@@ -281,11 +267,11 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 直连文件写在请求绑定前按配对根归一化路径，同一文件的授权绝对路径和相对路径可使用同一请求 ID。Hub 目标同样先归一再绑定。已持久恢复的既有回执仍可直接按原 ID 读取。
 
-同一 ID 携带不同参数时返回 MCP 工具错误 `isError: true`，JSON 文本中的业务码为 `operation_id_conflict`。原操作与回执仍可用。上层客户端若只显示通用错误，可查询原操作 ID 核对回执。
+同一 ID 携带不同参数时返回 MCP 工具错误 `isError: true`，JSON 文本中的业务码为 `operation_id_conflict`。原操作与回执仍可用。上层客户端若只显示通用错误，可查询原操作 ID 核对回执。同主体、同目标、同意图的并发写等待原派发，不同 detail 投影会在原派发返回后读取对应的回执。
 
-`UNKNOWN` 表示副作用尚未确认。使用写回执的 `next_call` 读取原操作，或用原 `task_id` 查看任务证据。收到 `review_unconfirmed_operation` 时核对原连接、请求身份和实际效果，再决定是否有依据执行新操作。原生证据不足会保留 UNKNOWN。
+`UNKNOWN` 表示副作用尚未确认。使用写回执的 `next_call` 读取原操作，或用原 `task_id` 查看任务证据。收到 `review_unconfirmed_operation` 时核对原连接、请求身份和实际效果，再决定是否有依据执行新操作。原生证据不足会保留 UNKNOWN。直接连接 Hub 的普通写入已派发但未收到回复时，Hub 在同一连接上按原键读取一次权威回执，最多额外等待一秒。经配对源 Relay 发起的 Fusion 写入沿用发起端的原键恢复。若仍无法确认，返回原身份的查询动作。写入等待期间若被撤权，返回当前权限问题。原写可能已经到达目标，仍保留原键，恢复授权后再核对。
 
-传输完成时，`operation_status.state` 为 `SUCCEEDED`，`result.state` 为 `COMPLETED`，并附已确认的 `offset` 和 `sha256`。失败或取消在这两层均给出对应终态。传输中断并保留检查点时，`PAUSED` 回执给出原 `transfer_id` 和已确认偏移。用 `manage_transfer` 的 `resume` 动作和新的稳定请求 ID 续传同一文件。
+传输完成时，`operation_status.state` 为 `SUCCEEDED`，`current_transfer.state` 为 `COMPLETED`，并附已确认的 `offset` 和 `sha256`。失败或取消会给出对应终态。传输中断并保留检查点时，`current_transfer` 为 `PAUSED` 并带已确认偏移。用 `manage_transfer` 的 `resume` 动作和新的稳定请求 ID 续传同一文件。
 
 普通 MCP/PWA 自动派发按目标电脑、配对设备和软件计数，默认配额 `dispatchConcurrency=3`。Fusion Worker 按宿主和软件使用独立的 `fusionWorkerConcurrency`，默认 3，配置在 Relay 启动时载入。Fusion 主控轮次按 `runId` 串行，保留同轮等待 Worker 的 `wake=inline`。普通任务、主控和 Worker 对同一原生会话仍保持互斥。
 

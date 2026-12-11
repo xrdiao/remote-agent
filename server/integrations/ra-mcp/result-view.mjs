@@ -24,8 +24,13 @@ function errorView(row) {
   return { error, ...(typeof row.hint === 'string' && { hint: row.hint }), ...(note && note !== 'operation_failed' && note !== error && { reason: note }) };
 }
 
-function taskView(task, keys, { summary = false } = {}) {
+function taskView(task, keys, { summary = false, detail = false } = {}) {
   const result = { ...pick(task, keys), ...errorView(task) };
+  if (!detail && result.project_scope === result.project) delete result.project_scope;
+  if (!detail && canObserveTask(task)) {
+    delete result.suggested_wait_ms;
+    if (result.next_action === 'await_task_update') delete result.next_action;
+  }
   if (task.pending) result.pending = summary ? pick(task.pending, ['id', 'kind']) : task.pending;
   return result;
 }
@@ -36,7 +41,7 @@ const taskDecisionDetails = [...statusKeys, 'thread_id', 'window_id', 'transport
   'cancel_acknowledged', 'cancel_native_turn_id', 'cancel_deadline_at', 'cancelled', 'native_result_id'];
 
 function taskDetails(task) {
-  const result = taskView(task, taskDecisionDetails);
+  const result = taskView(task, taskDecisionDetails, { detail: true });
   if (task.dispatch_boundary?.phase) result.dispatch_boundary = pick(task.dispatch_boundary,
     ['phase', 'at', 'thread_id', 'message_id']);
   if (Object.hasOwn(task, 'pending') && task.pending === null) result.pending = null;
@@ -60,7 +65,7 @@ export function presentReceipt(row, detail) {
   const state_source = row.original_receipt ? 'reconciled_operation_receipt' : 'operation_receipt';
   const displayed = row.state === 'STARTED' ? { ...fields, state: 'UNKNOWN', error: 'unconfirmed_outcome' } : fields;
   const base = detail ? { operation_id, operation, state_source, ...displayed }
-    : { operation_id, operation, state_source, ...pick(displayed, ['state', 'at', 'completedAt', 'computer_id', 'device_id', 'hint', 'candidates', 'original_receipt', 'setting_feedback', 'kernel_available']),
+    : { operation_id, operation, state_source, ...pick(displayed, ['state', 'computer_id', 'hint', 'candidates', 'original_receipt', 'setting_feedback', 'kernel_available', 'timed_out']),
       ...errorView(displayed) };
   const id = task_id || result?.task_id;
   let snapshot = result;
@@ -81,12 +86,17 @@ export function presentReceipt(row, detail) {
     const { native_error, ...brief } = snapshot;
     snapshot = brief;
   }
+  if (!detail && operation === 'transfer_file' && current_transfer) snapshot = undefined;
+  const transfer = !detail && current_transfer
+    ? pick(current_transfer, ['state', 'offset', 'total', 'sha256', 'error']) : current_transfer;
+  if (!detail && transfer && current_transfer.transfer_id !== operation_id)
+    transfer.transfer_id = current_transfer.transfer_id;
+  if (!detail && transfer && transfer.error === base.error) delete transfer.error;
   const canResume = operation === 'transfer_file' && current_transfer &&
     (current_transfer.state === 'PAUSED' || current_transfer.state === 'UNKNOWN' && Number.isSafeInteger(current_transfer.offset));
   return { ...base, ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
     ...(current_task && { current_task: detail ? taskDetails(current_task) : taskView(current_task, taskSummaryKeys) }),
-    ...(current_transfer && { current_transfer: detail ? current_transfer
-      : pick(current_transfer, ['transfer_id', 'state', 'offset', 'total', 'sha256', 'error']) }),
+    ...(transfer && { current_transfer: transfer }),
     ...(observed_receipt && { observed_receipt }),
     ...(canResume ? { next_action: 'resume_transfer',
       hint: 'Call manage_transfer with action=resume, the original transfer_id and a new client_request_id.' }
@@ -136,14 +146,29 @@ export function presentResult(action, data, detail) {
   return data;
 }
 
-const observations = new Set(['if_version', 'wait_ms', 'observed_at', 'state_observed_at', 'index_loaded_at']);
+const observations = new Set(['if_version', 'wait_ms', 'observed_at', 'state_observed_at', 'index_loaded_at', 'timed_out']);
+const liveTaskStates = new Set(['RUNNING', 'ACKNOWLEDGED', 'STARTING', 'CREATED', 'SUBMITTING', 'QUEUED', 'WAITING']);
+
+export const canObserveTask = task => liveTaskStates.has(task?.state) && !task?.pending;
+export const canObserveReceipt = receipt => receipt?.current_transfer
+  ? receipt.current_transfer.state === 'RUNNING'
+  : canObserveTask(receipt?.current_task);
+
+export function observationCall(action, reference, wait_ms, version, detail) {
+  return { name: 'ra_read', arguments: { action, params: { ...reference, wait_ms,
+    ...(version && { if_version: version }), ...(detail && { detail: true }) } } };
+}
+
 
 export function conditionalResult(action, data, params) {
   if (!actionPolicy(action).versioned) return data;
-  const version = createHash('sha256').update(JSON.stringify([action, params, data],
+  const receipt = action === 'operation_status';
+  const version = createHash('sha256').update(JSON.stringify([action, receipt ? null : params, data],
     (key, value) => observations.has(key) ? undefined : value)).digest('hex');
-  if (params.if_version !== version || data.partial || data.timed_out || data.history_status === 'unavailable')
+  if (params.if_version !== version || data.partial ||
+      (!receipt && action !== 'get_task' && data.timed_out) || data.history_status === 'unavailable')
     return { ...data, version };
   return { version, unchanged: true,
-    ...pick(data, ['task_id', 'state', 'state_source', 'state_observed_at', 'fresh', 'observed_at']) };
+    ...pick(data, receipt || action === 'get_task' ? ['operation_id', 'task_id', 'state', 'timed_out']
+      : ['task_id', 'state', 'state_source', 'state_observed_at', 'fresh', 'observed_at', 'timed_out']) };
 }

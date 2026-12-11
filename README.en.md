@@ -39,6 +39,8 @@ install -D -m 755 crates/ra-core/target/release/ra-core bin/ra-core
 
 For a Git-free Linux release, run `scripts/deploy/build-rust-release.sh /absolute/path/ra-release.tgz` from a clean Git checkout. Keep `ra-release.json` and the bundled binary together when unpacking, then install the Node dependencies and launch. The host verifies the source, manifest and binary. See [Core architecture](docs/refactor/core-unify.md).
 
+For local validation, run `scripts/deploy/build-rust-release.sh --candidate /absolute/path/ra-candidate.tgz` to freeze the current working tree. The manifest marks the package as a candidate and records its base commit. Prepare the locked dependency cache and matching Node headers for offline installation. See [Hub v3 candidate verification](docs/architecture/hub-v3.md).
+
 Rust `ra-core` owns task state, operation receipts, scheduling and durable events. The Node host provides HTTP, WebSocket, OAuth, MCP v3, the same-origin PWA and native Driver Host. Linux uses private Unix sockets and Windows uses inherited stdio. Set `RA_DRIVERS` to a comma-separated list to enable selected installed drivers, or to an empty string for a host with no execution drivers. See the [driver guide](docs/refactor/adding-an-app.md) and [documentation index](docs/README.md).
 
 ### Native agents and pairing
@@ -69,7 +71,7 @@ If you have configured a personal fixed entry, use `npm run pair`. The `npm run 
 
 ### Complete pairing and reconnect
 
-1. Keep the computer's pairing window open. Scan the QR code with your phone or open the pairing link; alternatively, enter the full manual pairing code at the corresponding entry page. Pairing information is valid for **3 minutes**. Generating new information invalidates the previous unexpired link.
+1. Keep the computer’s registration window open. Scan the QR code, open the registration link, or paste the complete link into the web app. Submit the request within the **3-minute** window.
 2. Compare the verification codes on the phone and in the computer's pairing window, then click “Allow connection” on the computer. If two-step verification is enabled, also enter the Authenticator code. Scanning alone does not grant control.
 3. Once connected, view session cards in Overview, or use Projects to open a project and create or switch sessions. The computer row provides access to projects, files, the RA terminal and file transfer.
 4. Reuse the same authorized entry later. On iPhone, add the page to the home screen in Safari; on Android, install the PWA. Browser, PWA and native-shell entries have their own authorizations. You can invite additional entries from an already paired entry, verify the code and approve them.
@@ -171,7 +173,7 @@ npm run devices
 npm run devices -- remove <device-id>
 ```
 
-RA can operate real files and terminals accessible to the computer's current user. Pair only trusted entries and protect `~/.agent-remote/`, pairing links, manual pairing codes, and tokens. Device groups organize entries; each entry still requires authentication. See the [security guide](docs/security.en.md).
+RA can operate real files and terminals accessible to the computer's current user. Pair only trusted entries and protect `~/.agent-remote/`, local approval credentials and tokens. Device groups organize entries; each entry still requires authentication. See the [security guide](docs/security.en.md).
 
 ## Documentation and development
 

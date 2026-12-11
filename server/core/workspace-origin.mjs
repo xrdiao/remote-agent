@@ -15,25 +15,19 @@ export function createOriginRegistry({ computerId, sessions, agents }) {
     const projectId = project.length ? hash(project) : undefined;
     const origin = { id: hash([computerId, deviceId, app, threadId, projectId || null]), deviceId, computerId, app, threadId,
       ...(projectId ? { projectId } : {}) };
-    return { origin, session, binding };
+    return origin;
   }
 
   const candidates = deviceId => [...sessions(deviceId)].map(session => candidate(deviceId, session)).filter(Boolean);
   const find = (deviceId, id) => {
     if (!digestId(id)) throw new RaCoreError(400, 'invalid_origin');
-    const row = candidates(deviceId).find(({ origin }) => origin.id === id);
+    const row = candidates(deviceId).find(origin => origin.id === id);
     if (!row) throw new RaCoreError(403, 'origin_unavailable');
     return row;
   };
 
   return {
-    list: deviceId => [...new Map(candidates(deviceId).map(({ origin }) => [origin.id, origin])).values()],
-    require: (deviceId, id) => find(deviceId, id).origin,
-    async verify(deviceId, id) {
-      const { origin, session, binding } = find(deviceId, id);
-      if (!binding.isCurrent(session) || ![...sessions(deviceId)].includes(session) || candidate(deviceId, session)?.origin.id !== id)
-        throw new RaCoreError(409, 'origin_stale');
-      return origin;
-    },
+    list: deviceId => [...new Map(candidates(deviceId).map(origin => [origin.id, origin])).values()],
+    require: find,
   };
 }

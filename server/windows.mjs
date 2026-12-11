@@ -1,12 +1,11 @@
 import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
 
 export async function listWindows(report = null, app = null) {
-  const { getUiAdapter } = await import('./agents/registry.mjs');
+  const { CONNECTION_AGENTS } = await import('./agents/registry.mjs');
   const wins = [];
-  for (const id of connectionAgentIds) {
+  for (const { id, ui } of CONNECTION_AGENTS) {
     if (app && app !== id) continue;
-    const ui = getUiAdapter(id);
-    if (ui?.discover) wins.push(...await ui.discover(report));
+    if (ui.discover) wins.push(...await ui.discover(report));
   }
   if (!wins.length) throw Error('连不上已启用的 Agent');
   return wins;

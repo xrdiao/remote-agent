@@ -1,6 +1,8 @@
+import { enrollFixture } from './fixtures/hub-enrollment.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { request } from 'node:https';
@@ -14,6 +16,7 @@ import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
 import { createPairedHubAdapter, localHubBindingPath } from '../../server/hub/adapter.mjs';
 import { createSelfHostedHub } from '../../server/hub/hub-server.mjs';
 import { hubKeyPair } from '../../server/hub/protocol.mjs';
+import { hubAdminRequest, listenHubAdmin } from '../../server/hub/admin-ipc.mjs';
 import { openHubStore } from '../../server/hub/storage.mjs';
 import { openRustExecutionCore } from '../../server/core/lifecycle.mjs';
 import { createRustHubAuthority, createRustMcpTaskPort } from '../../server/core/mcp.mjs';
@@ -31,7 +34,7 @@ async function listen(server, port = 0) {
 async function waitFor(predicate) {
   const limit = Date.now() + 4000;
   while (Date.now() < limit) {
-    if (predicate()) return;
+    if (await predicate()) return;
     await delay(15);
   }
   assert.fail('isolated relay did not reconnect');
@@ -72,9 +75,12 @@ async function authorize(http, store) {
   assert.equal(reply.status, 200);
   const cookie = reply.headers['set-cookie'][0].split(';')[0];
   const tx = cookie.split('=')[1];
-  assert.equal((await http('/oauth/pair', { cookie, body: { tx, code: store.createInvite('oauth') } })).status, 202);
-  const [{ id: grant }] = store.pending();
-  store.decide(grant, true);
+  await store.enrollment.open(store.cli,'agent',{scope:'control'},client_id);
+  const consent=await http('/oauth/consent',{cookie,body:{tx}});
+  assert.equal(consent.status,202);
+  await store.decide(consent.json.request_id,true);
+  const grant = store.grants().find(row => row.client === client_id)?.id;
+  assert.ok(grant, 'owner-approved OAuth enrollment creates a principal');
   const approved = await http('/oauth/status?tx=' + tx, { cookie });
   assert.equal(approved.json.state, 'approved');
   const code = new URL(approved.json.redirect).searchParams.get('code');
@@ -99,6 +105,12 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
   let store = openHubStore(dir, { initialize: true });
   let hub, adapters = [];
   const { device } = addDevice('isolated relay owner');
+  const originalBin = process.env.RA_AGY_BIN;
+  process.env.RA_AGY_BIN = path.join(root, 'missing-agy-wrapper');
+  t.after(() => {
+    if (originalBin === undefined) delete process.env.RA_AGY_BIN;
+    else process.env.RA_AGY_BIN = originalBin;
+  });
   const hubAuthority = createRustHubAuthority();
   const core = await openRustExecutionCore(DATA_DIR, { binary: process.env.RA_RUST_CORE_BIN, transport: 'stdio',
     authorizeDispatch: authority => hubAuthority.permits(authority) });
@@ -107,32 +119,31 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
 
   const credentials = new Map([source, target].map(id => [id, hubKeyPair()]));
   for (const [id, { publicKey }] of credentials) {
-    const entry = store.request('device', id, { code: store.createInvite('device'), key: publicKey, label: id });
-    store.decide(entry.id, true);
+    const preset = { alias: id === source ? 'source' : 'target', inbound: 'control',
+      can_control_peers: id === source, peer_targets: [target] };
+    const entry = await enrollFixture(store,'node',id,preset,{key:publicKey,label:id});
+    assert.equal(entry.state, 'approved');
   }
-  store.grantPeer(source, target, 'ra:read ra:control');
-  function adaptersForStore() {
-    return [source, target].map(id => {
-      const dir = fs.mkdtempSync(path.join(root, 'relay-'));
-      const binding = localHubBindingPath(dir);
-      fs.mkdirSync(path.dirname(binding), { mode: 0o700 });
-      fs.writeFileSync(binding, JSON.stringify({ ...credentials.get(id), url: issuer.replace('https:', 'wss:') + '/adapter',
-        hubKey: store.key().public, deviceId: device.id, control: true }), { mode: 0o600 });
-      return createPairedHubAdapter({ dir, taskPort, id: () => id, name: () => id, tls: { ca: tls.cert },
-        findDevice: owner => owner === device.id ? device : undefined });
-    });
+  function adapterFor(id) {
+    const dir = fs.mkdtempSync(path.join(root, 'relay-'));
+    const binding = localHubBindingPath(dir);
+    fs.mkdirSync(path.dirname(binding), { mode: 0o700 });
+    fs.writeFileSync(binding, JSON.stringify({ ...credentials.get(id), url: issuer.replace('https:', 'wss:') + '/adapter',
+      hubKey: store.key().public, deviceId: device.id }), { mode: 0o600 });
+    return createPairedHubAdapter({ dir, taskPort, id: () => id, name: () => id, tls: { ca: tls.cert },
+      findDevice: owner => owner === device.id ? device : undefined });
   }
   async function start() {
     hub = createSelfHostedHub({ issuer, dataDir: dir, store, tls, requestTimeout: 400 });
     await listen(hub.server, port);
-    adapters = adaptersForStore();
+    adapters = [source, target].map(adapterFor);
     await waitFor(() => adapters[0].describe(device).devices.some(row => row.computer_id === target && row.peer_access === 'control'));
   }
   async function stop() {
     adapters.forEach(adapter => adapter.close());
     if (hub) await hub.close();
     hub = undefined;
-    store.close();
+    await store.close();
   }
   t.after(stop);
   await start();
@@ -146,18 +157,37 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     assert.equal(reply.json.error, undefined, JSON.stringify(reply.json.error));
     return reply.json.result;
   }
-  const call = (tool, action, params) => rpc('tools/call', { name: tool, arguments: { action, computer_id: target, params } });
-  const viaPeer = (tool, action, params) => adapters[0].invokePeer(device, { tool, action, computer_id: target, params });
+  const call = (tool, action, params) => rpc('tools/call', { name: tool, arguments: { action, target: 'target', params } });
+  const viaPeer = (tool, action, params) => adapters[0].invokePeer(device, { tool, action, computer_id: target, params, task_scope: 'ra:read ra:control' });
   const status = (invoke, params) => invoke('ra_read', 'operation_status', params).then(packet => toolPayload(packet));
   const send = WebSocket.prototype.send;
   const writes = [];
+  let lastAuthority,sourceDelegation,lastActor,targetSocket;
   const reported = new Map();
-  let omitNext, hidePreflightProof;
+  let omittedResponse, hidePreflightProof, mixedWrites = 0;
   t.mock.method(WebSocket.prototype, 'send', function (data, ...args) {
     const frame = JSON.parse(data);
-    if (frame.type === 'invoke' && frame.payload.type === 'call' && frame.payload.arguments?.action === 'create_file') writes.push(frame.payload.arguments.params);
-    if (omitNext && frame.type === 'result' && toolPayload(frame.result)?.result?.path === omitNext) {
-      omitNext = undefined;
+    if(frame.type==='invoke' && frame.payload.computer_id===target) targetSocket=this;
+    if(frame.type==='invoke'&&frame.payload.computer_id===source&&frame.payload.arguments?.action==='list_files')
+      sourceDelegation=frame.payload.actor.authority;
+    if (frame.type === 'invoke' && frame.payload.type === 'call' && frame.payload.arguments?.action === 'create_file') {
+      const params = frame.payload.arguments.params;
+      writes.push(params);lastAuthority=frame.payload.actor.authority;lastActor=frame.payload.actor;
+      if (params.client_request_id === 'concurrent-same-key') {
+        // Keep the original request in the real Hub connection queue before
+        // Core has created a receipt, so an early lookup cannot pass by luck.
+        setTimeout(() => send.call(this, data, ...args), 110);
+        return;
+      }
+    }
+    if (frame.type === 'invoke' && frame.payload.type === 'call' &&
+        frame.payload.arguments?.params?.client_request_id === 'mixed-detail-same-key') {
+      mixedWrites++;
+      setTimeout(() => send.call(this, data, ...args), 110);
+      return;
+    }
+    if (omittedResponse && frame.type === 'result' && toolPayload(frame.result)?.result?.path === omittedResponse.path) {
+      if (--omittedResponse.count === 0) omittedResponse = undefined;
       return;
     }
     if (hidePreflightProof && frame.type === 'result' && toolPayload(frame.result)?.error === 'invalid_content') {
@@ -178,7 +208,202 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       clientInfo: { name: 'isolated-hub', version: '1' } });
     assert.equal(Object.hasOwn(init.capabilities, 'events'), false);
     const listed = await rpc('tools/list', {});
-    assert(!listed.tools.some(tool => tool.inputSchema.properties.action.enum.includes('pull_events')));
+    assert.equal(listed.tools.length, 2);
+    assert(listed.tools[0].inputSchema.properties.action.enum.includes('pull_events'));
+    assert.equal(listed.tools[0].inputSchema.properties.computer_id, undefined);
+  });
+
+  await t.test('eight concurrent duplicate writes observe one dispatched generation without UNKNOWN or extra receipt calls', async t => {
+    const params = { path: 'concurrent-same-key.txt', content: 'only one write', client_request_id: 'concurrent-same-key' };
+    const original = call('ra_control', 'create_file', params);
+    await waitFor(() => writes.some(row => row.client_request_id === params.client_request_id));
+    const concurrent = Array.from({ length: 7 }, () => call('ra_control', 'create_file', params));
+    const replies = (await Promise.all([original, ...concurrent])).map(toolPayload);
+    assert(replies.every(row => row.state === 'SUCCEEDED'), JSON.stringify(replies));
+    assert(replies[0].operation_id);
+    assert(replies.every(row => row.operation_id === replies[0].operation_id));
+    assert.equal(writes.filter(row => row.client_request_id === params.client_request_id).length, 1);
+    assert.equal(fs.readFileSync(path.join(root, params.path), 'utf8'), params.content);
+    const replay = toolPayload(await call('ra_control', 'create_file', params));
+    assert.equal(replay.operation_id, replies[0].operation_id);
+    assert.equal((await status(call, { action: 'create_file', client_request_id: params.client_request_id })).operation_id, replay.operation_id);
+    const conflicting = toolPayload(await call('ra_control', 'create_file', { ...params, content: 'different' }));
+    assert.equal(conflicting.error, 'operation_id_conflict');
+    assert.equal(writes.filter(row => row.client_request_id === params.client_request_id).length, 1);
+    t.diagnostic(JSON.stringify({ callers: replies.length, successful: replies.length, physical_writes: 1, operation_id: replay.operation_id }));
+  });
+
+  await t.test('different detail projections wait on the same durable write generation', async () => {
+    const input = { app: 'agy', project_path: root, prompt: 'Blocked synthetic fixture', session_policy: 'new',
+      client_request_id: 'mixed-detail-same-key' };
+    const original = call('ra_control', 'submit_task', input);
+    await waitFor(() => mixedWrites === 1);
+    const detailed = call('ra_control', 'submit_task', { ...input, detail: true });
+    const [compact, full] = (await Promise.all([original, detailed])).map(toolPayload);
+    assert.equal(compact.state, 'FAILED');
+    assert.equal(full.state, 'FAILED');
+    assert.equal(full.operation_id, compact.operation_id);
+    assert.equal(full.task_id, compact.task_id);
+    assert.equal(compact.result.state, undefined);
+    assert.equal(full.result.state, compact.state);
+    assert.equal(mixedWrites, 1);
+  });
+
+  await t.test('a contended Hub write leaves HTTPS and JS timers responsive', async t => {
+    const ready = path.join(dir, 'writer-locked');
+    const db = path.join(dir, 'hub.sqlite');
+    const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+      import {DatabaseSync} from 'node:sqlite';
+      import {writeFileSync} from 'node:fs';
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec('BEGIN IMMEDIATE');
+      writeFileSync(process.argv[2], 'locked');
+      setTimeout(() => { db.exec('ROLLBACK'); db.close(); }, 950);
+    `, db, ready], { stdio: 'ignore' });
+    const stopped = once(holder, 'exit');
+    try {
+      await waitFor(() => fs.existsSync(ready));
+      const start = performance.now();
+      let settled = false;
+      const write = call('ra_control', 'create_file', {
+        path: 'lock-isolation.txt', content: 'one write after lock release', client_request_id: 'lock-isolation',
+      }).then(result => { settled = true; return toolPayload(result); });
+      const timer = delay(10).then(() => performance.now() - start);
+      // Let the command reach the contended write before probing the host.
+      await delay(100);
+      assert.equal(settled, false);
+      const probeStart = performance.now();
+      const probe = 'sqlite-lock-probe';
+      const pong = once(targetSocket, 'pong', { signal: AbortSignal.timeout(900) });
+      targetSocket.ping(probe);
+      const [health, nodes, timerMs, [ping]] = await Promise.all([
+        http('/healthz'), call('ra_read', 'list_nodes', {}), timer, pong,
+      ]);
+      const probeMs = performance.now() - probeStart;
+      assert.equal(health.status, 200);
+      assert.equal(toolPayload(nodes).nodes[0].online, true);
+      assert.equal(ping.toString(), probe);
+      assert.equal(settled, false, 'read probes finish before the SQLite writer releases');
+      assert.equal((await write).state, 'SUCCEEDED');
+      const writeMs = performance.now() - start;
+      t.diagnostic(JSON.stringify({ timer_ms: timerMs, probes_ms: probeMs, write_ms: writeMs }));
+      assert(timerMs < 250 && probeMs < 400 && writeMs > 500);
+    } finally {
+      if (holder.exitCode === null) holder.kill();
+      await stopped;
+    }
+  });
+
+  await t.test('durable Core completion can be read and ACKed with its Relay offline', async t => {
+    const update = params => call('ra_control', 'update_event_subscription', params).then(toolPayload);
+    const subscribe = key => update({ op: 'subscribe', client_request_id: key });
+    const pull = (id, cursor) => call('ra_read', 'pull_events', { id, ...(cursor === undefined ? {} : { cursor }) }).then(toolPayload);
+    const project = { id: 'isolated-event-project', root };
+    async function complete(task) {
+      const id = 'run-' + task;
+      const document = { id, deviceId: device.id, revision: 1, externalAuthority: { hub_event_owner: grant },
+        works: [{ id: 'work', project }],
+        bindings: [{ id: 'binding', app: 'opencode', project, threadId: 'thread-' + task }],
+        attempts: [{ id: 'attempt', kind: 'task', taskId: task, workId: 'work', bindingId: 'binding', app: 'opencode',
+          native: { threadId: 'thread-' + task, turnId: 'turn-' + task },
+          outboundEvent: { type: 'completed', state: 'completed', at: Date.now(), occurrence: 'turn-' + task } }] };
+      await core.request('document_commit', { collection: 'workbench-v2', key: id, owner: device.id,
+        current: id, legacy_id: id, revision: 1, identity: { id, deviceId: device.id }, document });
+    }
+    const sub = await subscribe('offline-sub');
+    const witness = await subscribe('offline-witness');
+    const online = async () => toolPayload(await call('ra_read', 'list_nodes', {})).nodes[0].online;
+    const visible = (page, task) => page.events.filter(event => event.data.task_id === task);
+    const first = 'before-relay-disconnect';
+    await complete(first);
+    await waitFor(async () => visible(await pull(witness.id), first).length === 1);
+    adapters[1].close();
+    await waitFor(async () => !await online());
+    const offline = await pull(sub.id);
+    const [event] = visible(offline, first);
+    assert.equal(event.data.name, 'task.completed');
+    assert.equal(event.data.hub_event_owner, grant);
+    const ack = { op: 'ack', id: sub.id, cursor: offline.cursor, client_request_id: 'offline-ack' };
+    assert.equal((await update(ack)).cursor, offline.cursor);
+    adapters[1] = adapterFor(target);
+    await waitFor(online);
+    assert.deepEqual(visible(await pull(sub.id), first), []);
+    assert.deepEqual(await update(ack), { id: sub.id, cursor: offline.cursor });
+    assert.deepEqual(visible(await pull(sub.id, sub.cursor), first).map(row => row.event_id), [event.event_id]);
+
+    const second = 'subject-revocation';
+    await complete(second);
+    await waitFor(async () => visible(await pull(witness.id), second).length === 1);
+    await hub.admin({ command: 'set-node', args: ['target', '{"inbound":"off"}'] });
+    assert.deepEqual(visible(await pull(sub.id), second), []);
+    await hub.admin({ command: 'set-node', args: ['target', '{"inbound":"control"}'] });
+    await hub.admin({ command: 'set-principal', args: [grant, '{"targets":["source"]}'] });
+    assert.deepEqual(visible(await pull(sub.id), second), []);
+    await hub.admin({ command: 'set-principal', args: [grant, '{"targets":["*"]}'] });
+    const recovered = visible(await pull(sub.id), second);
+    assert.equal(recovered.length, 1);
+    t.diagnostic(JSON.stringify({ offline_event: event.event_id, ack_cursor: offline.cursor, restored_event: recovered[0].event_id }));
+  });
+
+  await t.test('Hub compact discovery and explicit filtered aggregation', async () => {
+    const invoke = (action, params = {}, target) => rpc('tools/call', { name: 'ra_read',
+      arguments: { action, params, ...(target && { target }) } }).then(toolPayload);
+    const { nodes } = await invoke('list_nodes');
+    assert.equal(nodes.length, 2);
+    assert(nodes.every(row => row.online && row.effective_access === 'control' && row.root === root));
+    assert(nodes.every(row => row.hardware === undefined));
+    const detail = await invoke('list_nodes', {}, 'target');
+    assert.equal(detail.nodes[0].inbound, 'control');
+    assert.equal(detail.nodes[0].computer_id, target);
+    assert.equal((await invoke('list_tasks')).error, 'target_required');
+    assert.equal((await invoke('list_sessions', { detail: true })).error, 'target_required');
+    const summary = await invoke('list_tasks', { app: 'agy' });
+    assert.equal(summary.limit_per_target, 5);
+    assert.equal(summary.nodes.length, 2);
+    assert(summary.nodes.every(row => Array.isArray(row.tasks)));
+    assert.equal((await invoke('list_nodes', {}, 'missing')).next_call.arguments.action, 'list_nodes');
+    await hub.admin({ command: 'set-node', args: ['target', '{"inbound":"read"}'] });
+    const denied = toolPayload(await call('ra_control', 'create_file', { path: 'no-write', content: 'denied', client_request_id: 'denied' }));
+    assert.equal(denied.error, 'node_inbound_read_only');
+    assert(!fs.existsSync(path.join(root, 'no-write')));
+    assert.equal((await invoke('list_nodes', {}, target)).nodes[0].effective_access, 'read');
+    await hub.admin({ command: 'set-node', args: ['target', '{"inbound":"control"}'] });
+  });
+
+  await t.test('live admin socket mutates permissions in the running Hub', async () => {
+    const ipc = fs.mkdtempSync(path.resolve('_shots/hub-v2/ipc-'));
+    const stopAdmin = await listenHubAdmin(ipc, hub.admin);
+    try {
+      assert.equal(fs.statSync(path.join(ipc, 'hub-admin.sock')).mode & 0o777, 0o600);
+      assert.equal((await hubAdminRequest(ipc, { command: 'status' })).nodes, 2);
+      await hubAdminRequest(ipc, { command: 'set-node', args: ['target', '{"inbound":"read"}'] });
+      assert.equal(store.computer(target).inbound, 'read');
+      await hubAdminRequest(ipc, { command: 'set-node', args: ['target', '{"inbound":"control"}'] });
+    } finally { await stopAdmin(); fs.rmdirSync(ipc); }
+  });
+
+  await t.test('Hub transfer moves bytes with source read and destination control', async () => {
+    const bytes = randomBytes(100000);
+    fs.writeFileSync(path.join(root, 'transfer-source.bin'), bytes);
+    const move = (request, destination) => rpc('tools/call', { name: 'ra_control',
+      arguments: { action: 'transfer_file', target: 'target', params: { source_computer_id: source, source_path: 'transfer-source.bin',
+        destination_path: destination, client_request_id: request } } }).then(toolPayload);
+    const result = await move('hub-copy-once', 'transfer-destination.bin');
+    assert(result.operation_id, JSON.stringify(result));
+    const deadline = Date.now() + 3000;
+    let receipt = result;
+    while (receipt.state === 'RUNNING' && Date.now() < deadline) {
+      await delay(25);
+      receipt = toolPayload(await rpc('tools/call', { name: 'ra_read',
+        arguments: { action: 'operation_status', params: { operation_id: result.operation_id } } }));
+    }
+    assert.equal(receipt.state, 'SUCCEEDED', JSON.stringify(receipt));
+    assert.deepEqual(fs.readFileSync(path.join(root, 'transfer-destination.bin')), bytes);
+    await hub.admin({ command: 'set-node', args: ['source', '{"inbound":"off"}'] });
+    try {
+      assert.equal((await move('hub-copy-denied', 'transfer-denied.bin')).error, 'node_inbound_disabled');
+      assert(!fs.existsSync(path.join(root, 'transfer-denied.bin')));
+    } finally { await hub.admin({ command: 'set-node', args: ['source', '{"inbound":"control"}'] }); }
   });
 
   await t.test('generated receipt UUID and caller request ID resolve to the same original record over HTTPS and Peer', async () => {
@@ -190,6 +415,10 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       const byRequest = { action: 'create_file', client_request_id: input.client_request_id };
       assert.equal((await status(invoke, { operation_id: result.operation_id })).operation_id, result.operation_id);
       assert.equal((await status(invoke, byRequest)).operation_id, result.operation_id);
+      if (label === 'https') {
+        const auto = await rpc('tools/call', { name: 'ra_read', arguments: { action: 'operation_status', params: byRequest } });
+        assert.equal(toolPayload(auto).operation_id, result.operation_id);
+      }
       assert.equal(toolPayload(await invoke('ra_control', 'create_file', input)).operation_id, result.operation_id);
       assert.equal(writes.filter(args => args.client_request_id === input.client_request_id).length, 1);
       assert.equal(fs.readFileSync(path.join(root, input.path), 'utf8'), input.content);
@@ -202,13 +431,52 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     }
   });
 
+  await t.test('delegated OAuth caller shares the original Core and Hub receipt namespace across paths', async()=>{
+    await rpc('tools/call',{name:'ra_read',arguments:{action:'list_files',target:'source',params:{path:'.'}}});
+    assert(sourceDelegation);
+    const delegated=(tool,action,params)=>adapters[0].invokePeer(device,{tool,action,computer_id:target,params,
+      delegation:sourceDelegation,task_scope:'ra:read ra:control'});
+    const args={path:'delegated-shared.txt',content:'once',client_request_id:'shared-direct-delegated'};
+    const first=toolPayload(await call('ra_control','create_file',args));
+    assert.equal(first.state,'SUCCEEDED');
+    const replay=toolPayload(await delegated('ra_control','create_file',args));
+    assert.equal(replay.operation_id,first.operation_id);
+    assert.equal((await status(delegated,{action:'create_file',client_request_id:args.client_request_id})).operation_id,first.operation_id);
+    assert.equal(writes.filter(row=>row.client_request_id===args.client_request_id).length,1);
+    const other={path:'delegated-first.txt',content:'once',client_request_id:'shared-delegated-direct'};
+    const created=toolPayload(await delegated('ra_control','create_file',other));
+    assert.equal(created.state,'SUCCEEDED',JSON.stringify(created));
+    assert.equal(lastActor.event_owner,grant);
+    assert.equal(lastActor.subject_kind,'principal');
+    assert.equal(toolPayload(await call('ra_control','create_file',other)).operation_id,created.operation_id);
+    assert.equal(writes.filter(row=>row.client_request_id===other.client_request_id).length,1);
+    const wrong=toolPayload(await rpc('tools/call',{name:'ra_control',arguments:{action:'create_file',target:'source',params:other}}));
+    assert.equal(wrong.error,'operation_id_conflict');
+    assert.equal(writes.filter(row=>row.client_request_id===other.client_request_id).length,1);
+  });
+
+  await t.test('live execution authority is revalidated by the Hub and revoked by current policy',async()=>{
+    const result=toolPayload(await call('ra_control','create_file',{path:'authority-proof.txt',content:'ok',client_request_id:'live-authority'}));
+    assert.equal(result.state,'SUCCEEDED');
+    assert.equal(await adapters[1].authorizeGrant(lastAuthority,{fresh:true}),true);
+    await hub.admin({ command: 'set-principal', args: [grant, '{"can_initiate_pairing":true}'] });
+    const open = () => call('ra_control','hub_manage',{
+      op:'open_enrollment',kind:'node',subject:'new-fixture',preset:{alias:'future-fixture'},client_request_id:'stable-policy-window',
+    }).then(toolPayload);
+    const window = await open();
+    assert.ok(window.id);
+    assert.deepEqual(await open(),window);
+    await hub.admin({command:'set-node',args:['target','{"inbound":"control"}']});
+    assert.equal(adapters[1].authorizeGrant(lastAuthority),true);
+    await hub.admin({command:'set-node',args:['target','{"inbound":"read"}']});
+    try {
+      assert.equal(await adapters[1].authorizeGrant(lastAuthority,{fresh:true}),false);
+      assert.equal(adapters[1].authorizeGrant(lastAuthority),false);
+    }finally{await hub.admin({command:'set-node',args:['target','{"inbound":"control"}']});}
+    assert.equal(await adapters[1].authorizeGrant(lastAuthority,{fresh:true}),true);
+  });
+
   await t.test('default result preserves task and receipt identity across Hub HTTPS and paired Peer', async () => {
-    const originalBin = process.env.RA_AGY_BIN;
-    process.env.RA_AGY_BIN = path.join(root, 'missing-agy-wrapper');
-    t.after(() => {
-      if (originalBin === undefined) delete process.env.RA_AGY_BIN;
-      else process.env.RA_AGY_BIN = originalBin;
-    });
     for (const [label, invoke, other] of [['https', call, viaPeer], ['peer', viaPeer, call]]) {
       const input = { app: 'agy', project_path: root, prompt: 'Blocked synthetic fixture', session_policy: 'new',
         client_request_id: label + '-default-result' };
@@ -235,6 +503,14 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       assert.equal(compact.result.state, undefined);
       assert(Buffer.byteLength(JSON.stringify(compact)) < Buffer.byteLength(JSON.stringify(full)));
       assert.equal((await status(invoke, { operation_id: compact.operation_id })).task_id, compact.task_id);
+      if (label === 'https') {
+        const query = action => rpc('tools/call', { name: 'ra_read',
+          arguments: { action, params: { task_id: compact.task_id } } }).then(toolPayload);
+        assert.equal((await query('get_task')).task_id, compact.task_id);
+        const wrong = await rpc('tools/call', { name: 'ra_read', arguments: { action: 'get_task', target: 'source',
+          params: { task_id: compact.task_id } } });
+        assert.equal(toolPayload(wrong).error, 'target_mismatch');
+      }
       assert.equal((await status(other, selector)).state, 'UNKNOWN');
       const list = toolPayload(await invoke('ra_read', 'list_tasks', { app: 'agy' }));
       assert.equal(list.capacity_kind, 'dispatch_slots');
@@ -309,13 +585,24 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     }
   });
 
+  await t.test('a lost write response is read back within the original MCP call', async () => {
+    const params = { path: 'recoverable-response.txt', content: 'written once', client_request_id: 'recoverable-response' };
+    omittedResponse = { path: params.path, count: 1 };
+    const receipt = toolPayload(await call('ra_control', 'create_file', params));
+    assert.equal(receipt.state, 'SUCCEEDED');
+    assert.equal(fs.readFileSync(path.join(root, params.path), 'utf8'), params.content);
+    assert.equal((await store.findOperation(target, grant, 'create_file', undefined, params.client_request_id)).op,
+      receipt.operation_id);
+    assert.equal(writes.filter(args => args.client_request_id === params.client_request_id).length, 1);
+  });
+
   await t.test('lost response retains its reservation and the request alias backfills UUID after restart', async () => {
     const params = { path: 'late-receipt.txt', content: 'native response was not delivered', client_request_id: 'missing-response' };
-    omitNext = params.path;
+    omittedResponse = { path: params.path, count: 2 };
     const unclear = toolPayload(await call('ra_control', 'create_file', params));
     assert.equal(unclear.state, 'UNKNOWN');
     assert.equal(fs.readFileSync(path.join(root, params.path), 'utf8'), params.content);
-    assert.equal(store.findOperation(target, grant, 'create_file', undefined, params.client_request_id).op, null);
+    assert.equal((await store.findOperation(target, grant, 'create_file', undefined, params.client_request_id)).op, null);
     const conflict = await call('ra_control', 'create_file', { ...params, content: 'different request' });
     assert.equal(toolPayload(conflict).error, 'operation_id_conflict');
     await stop();

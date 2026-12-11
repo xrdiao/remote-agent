@@ -1,8 +1,13 @@
+import { scopedClaudeOptions } from './task-scope.mjs';
+
 export const claudeQueryMethods = Object.freeze(['accountInfo', 'applyFlagSettings', 'cancelAsyncMessage', 'getSettings',
   'initializationResult', 'interrupt', 'mcpServerStatus', 'setModel', 'setPermissionMode']);
 
 export function nativeClaudeQuery(sdk, args) {
-  return sdk.query(args);
+  const { scopedTask, ...query } = args;
+  if (!scopedTask) return sdk.query(query);
+  return sdk.scopedTaskWire ? sdk.query(args)
+    : sdk.query({ ...query, options: scopedClaudeOptions(query.options, scopedTask) });
 }
 
 export function closeClaudeQuery(query) {

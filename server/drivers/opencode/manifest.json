@@ -97,7 +97,6 @@
   },
   "fusion": {
     "kind": "api",
-    "peerWorker": true,
     "routes": {
       "api": {
         "transport": "opencode:api",

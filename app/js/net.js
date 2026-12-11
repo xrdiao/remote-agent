@@ -153,12 +153,18 @@ async function api(path, opts = {}) {
 }
 const post = (path, body, opts = {}) => api(path, { ...opts, method: 'POST', body: JSON.stringify(body || {}) });
 
-// Pairing links look like <app>#pair=<url key>.<one-time code>.
 function parsePair(text) {
-  const entry = /[#&]entry=([\w-]{43})\.([\w-]{43})/.exec(text || '');
-  if (entry) return { key: entry[1], invitation: entry[2] };
-  const m = /[#&]pair=([\w-]{43})\.([\w-]{16,})/.exec(text || '');
-  return m ? { key: m[1], code: m[2] } : null;
+  const locator = /[#&]enroll=([A-Za-z0-9_-]{1,2048})(?:&|$)/.exec(text || '')?.[1];
+  try {
+    if (!locator) return null;
+    const { id, relay, invitation } = JSON.parse(new TextDecoder().decode(b64u(locator)));
+    const url = new URL(relay);
+    if (!/^[a-f0-9]{16}$/.test(id) || url.origin !== relay || url.username || url.password ||
+        !(url.protocol === 'https:' || url.protocol === 'http:' &&
+          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) ||
+        invitation && !/^[A-Za-z0-9_-]{43}$/.test(invitation)) return null;
+    return { id, relay, invitation, locator };
+  } catch { return null; }
 }
 let entryComputer = '';
 {
@@ -176,7 +182,13 @@ let entryComputer = '';
     history.replaceState(null, '', location.pathname + location.search + (params.size ? '#' + params.toString() : ''));
   }
 }
-let pending = parsePair(location.hash) || JSON.parse(sessionStorage.getItem('entry-request') || 'null');
+let pending = parsePair(location.hash);
+if (!pending) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('entry-request') || 'null');
+    if (saved?.locator && parsePair('#enroll=' + saved.locator)?.relay === saved.relay) pending = saved;
+  } catch {}
+}
 if (pending) history.replaceState(null, '', location.pathname + location.search);
 // Opened from a notification: <app>#win=<window id or JSON with windowId and threadId>.
 let pendingNotice = '';
@@ -213,60 +225,13 @@ function showUnpaired(msg = '') {
     msg,
     err: !!msg,
     pairStatus: msg ? { state: 'error', title: '配对申请未完成' } : null,
-    input: { placeholder: '输入配对链接、配对码或导入码', button: '连接', submit: pastePair, scan: true, inputMode: 'text' },
+    input: { placeholder: '输入电脑上的登记链接', button: '连接', submit: pastePair, scan: true, inputMode: 'text' },
   });
 }
 
 async function pastePair(text) {
-  if (text.trim().startsWith('RA-IMPORT.')) return importTrustedEntry(text.trim());
-  const manual = /^([a-f0-9]{16})\.([\w-]{22})$/.exec(text.replace(/\s/g, ''));
-  if (manual) {
-    const known = loadComputers().find(c => c.id === manual[1] && c.relay);
-    const request = pending = { id: manual[1], code: manual[2], discovery: known ? known.relay.replace(/\/$/, '') + '/url.json' : new URL('url.json', location.href).href };
-    sessionStorage.removeItem('entry-request');
-    bootGeneration++; connGen++;
-    authed = false;
-    const old = ws;
-    ws = null;
-    clearComputerRetry(currentComputer());
-    try { old?.close(); } catch {}
-    gate({ pairStatus: { state: 'loading', title: '正在配对…' } });
-    try {
-      const discovery = request.discovery;
-      const registry = await fetchDiscovery(discovery, AbortSignal.timeout(10000)).catch(error => {
-        if (!error.status) throw error;
-        throw new Error(known ? '中继地址记录读取失败' : '入口地址记录读取失败，请改用电脑上的二维码或配对链接');
-      });
-      if (pending !== request) return;
-      if (registry.self) {
-        base = new URL(discovery).origin;
-        const me = await fetch(base + '/api/me').then(r => r.json());
-        if (pending !== request) return;
-        if (me.id !== manual[1]) throw Error('配对码对应的电脑与当前入口不一致');
-        return boot();
-      }
-      const entry = registry.computers?.find(c => c.id === manual[1]);
-      if (!entry?.pairing || entry.pairing.expires <= Date.now()) throw Error('入口地址记录尚未更新或配对码已过期，请改用电脑上的二维码或配对链接');
-      const rawKey = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(manual[2]));
-      const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['decrypt']);
-      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(entry.pairing.iv) }, key, b64(entry.pairing.data));
-      if (pending !== request) return;
-      const decoded = JSON.parse(new TextDecoder().decode(plain));
-      if (decoded.id !== manual[1]) throw Error('配对码对应的电脑不一致');
-      Object.assign(request, { key: decoded.key, stay: true });
-      return boot();
-    } catch (e) {
-      if (pending !== request) return;
-      pending = null;
-      return showUnpaired(e.name === 'OperationError' ? '配对码与入口地址记录不匹配，请改用电脑上的二维码或配对链接'
-        : e instanceof TypeError || e.name === 'TimeoutError' ? known
-          ? '无法连接这台电脑的中继，请检查电脑服务和隧道，或使用电脑上的新配对链接'
-          : '无法读取入口地址记录，请改用电脑上的二维码或配对链接'
-        : e.message);
-    }
-  }
-  const p = parsePair(text);
-  if (!p) return showUnpaired('请输入完整配对链接或电脑码.一次性配对码');
+  const p = parsePair(text.trim());
+  if (!p) return showUnpaired('请输入电脑上的完整登记链接');
   let target;
   try { target = new URL(text.trim()); } catch {}
   if (target && /^https?:$/.test(target.protocol) && target.origin !== location.origin) {
@@ -280,48 +245,6 @@ async function pastePair(text) {
   ws = null;
   try { old?.close(); } catch {}
   boot();
-}
-
-async function importTrustedEntry(text) {
-  let request;
-  try {
-    const raw = /^RA-IMPORT\.([A-Za-z0-9_-]{1,2048})$/.exec(text)?.[1];
-    if (!raw) throw Error('请输入完整的一次性导入码');
-    const { id, code, relay, entry } = JSON.parse(new TextDecoder().decode(b64u(raw)));
-    if (typeof id !== 'string' || typeof code !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !/^[A-Za-z0-9_-]{43}$/.test(code))
-      throw Error('请输入完整的一次性导入码');
-    const relayUrl = new URL(relay), entryUrl = new URL(entry);
-    if (relayUrl.protocol !== 'https:' || relayUrl.origin !== relay || entryUrl.username || entryUrl.password)
-      throw Error('一次性导入码的中继地址无效');
-    if (entryUrl.origin !== location.origin) throw Error('请在复制公钥时使用的同一 RA 入口粘贴导入码');
-    request = pending = { id, code, relay, discovery: new URL('url.json', entryUrl).href };
-  } catch (error) { return showUnpaired(error instanceof SyntaxError ? '请输入完整的一次性导入码' : error.message); }
-  sessionStorage.removeItem('entry-request');
-  return redeemTrustedEntry(request);
-}
-
-async function redeemTrustedEntry(request, totp) {
-  gate({ pairStatus: { state: 'loading', title: '正在验证入口并导入…' } });
-  try {
-    const signature = await signEntry(JSON.stringify(['ra-entry-import-v1', request.id, location.origin, request.code]));
-    if (pending !== request) return;
-    const response = await fetch(request.relay + '/api/entries/import-key', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: request.code, signature, totp }),
-      credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000),
-    });
-    const body = await response.json();
-    if (pending !== request) return;
-    if (body.needTotp) return showTotp(code => redeemTrustedEntry(request, code), body.error);
-    if (!response.ok) throw Error(body.error || '入口导入失败');
-    if (!/^[A-Za-z0-9_-]{43}$/.test(body.key) || !/^[A-Za-z0-9_-]{43}$/.test(body.token) || !/^[a-f0-9]{8}$/.test(body.device)
-        || body.id !== request.id || await computerIdFromKey(body.key) !== request.id) throw Error('电脑身份与导入码不匹配');
-    if (pending !== request) return;
-    return finishPair(body, request);
-  } catch (error) {
-    if (pending !== request) return;
-    pending = null;
-    showUnpaired(error.message);
-  }
 }
 
 function showTotp(onCode, err = '') {
@@ -464,37 +387,11 @@ function reconnectComputer(id, source = 'manual') {
   return link.attempt;
 }
 
-async function pair(totp) {
-  const request = pending, computer = { ...loadComputers().find(c => request.key ? c.key === request.key : c.id === request.id), relay: request.relay };
-  gate({ pairStatus: { state: 'loading', title: '正在配对…' } });
-  let r, body;
-  try {
-    const { publicKey } = await entryKey();
-    if (pending !== request) return;
-    r = await post('/api/pair', { code: request.code, name: entryName(), publicKey, totp }, { computer });
-    body = await r.json().catch(() => ({}));
-  } catch (error) {
-    if (pending !== request) return;
-    return showUnpaired(error.message);
-  }
-  if (pending !== request) return;
-  if (r.ok) {
-    if (body.pending) {
-      Object.assign(request, { key: body.key, requestId: body.id, secret: body.secret, code: body.code, expires: body.expires, desktop: true, headless: body.headless });
-      sessionStorage.setItem('entry-request', JSON.stringify(request));
-      return joinEntryRequest();
-    }
-    return finishPair(body, request);
-  }
-  if (body.needTotp) return showTotp(code => pair(code), body.error);
-  pending = null;
-  if (store.get('token')) return gate({ msg: body.error || '配对失败', err: true, retry: '继续使用', pairStatus: { state: 'paired', title: '此入口已有配对记录', note: '这台设备之前已经配对过，可以继续使用。' } });
-  showUnpaired(body.error || '配对失败');
-}
-
 async function finishPair(body, request = pending) {
-  const key = body.key || request.key;
-  const id = body.id || await computerIdFromKey(key);
+  const { key, id } = body;
+  if (!/^[A-Za-z0-9_-]{43}$/.test(key) || !/^[A-Za-z0-9_-]{43}$/.test(body.token) ||
+      !/^[a-f0-9]{8}$/.test(body.device) || id !== request.id || await computerIdFromKey(key) !== id)
+    throw Error('电脑身份与登记链接不匹配');
   if (pending !== request) return;
   const prev = loadComputers().find(c => c.key === key);
   const list = loadComputers().filter(c => c.key !== key);
@@ -510,11 +407,11 @@ async function finishPair(body, request = pending) {
 let entryJoinGeneration = 0;
 async function joinEntryRequest() {
   const generation = ++entryJoinGeneration, request = pending;
-  const computer = { ...loadComputers().find(c => request.key ? c.key === request.key : c.id === request.id), relay: request.relay };
+  const computer = { relay: request.relay };
   let terminal = false;
   const cancel = () => {
     if (generation !== entryJoinGeneration || pending !== request) return;
-    post('/api/entries/cancel', { id: request.requestId, secret: request.secret }, { computer }).catch(() => {});
+    post('/api/enrollment/cancel', { id: request.requestId, secret: request.secret }, { computer, redirect: 'error' }).catch(() => {});
     entryJoinGeneration++; pending = null; sessionStorage.removeItem('entry-request');
     showUnpaired('已取消入口授权');
   };
@@ -523,11 +420,14 @@ async function joinEntryRequest() {
       gate({ pairStatus: { state: 'loading', title: '正在申请入口授权…' } });
       const { publicKey } = await entryKey();
       if (generation !== entryJoinGeneration || pending !== request) return;
-      const r = await post('/api/entries/join', { invitation: request.invitation, name: entryName(), publicKey }, { computer });
+      request.verifier = authB64(crypto.getRandomValues(new Uint8Array(32)));
+      request.challenge = await entryBodyDigest('', request.verifier);
+      const r = await post('/api/enrollment/request', { invitation: request.invitation, name: entryName(),
+        public_key: publicKey, code_challenge: request.challenge }, { computer, redirect: 'error' });
       const body = await r.json();
       if (generation !== entryJoinGeneration || pending !== request) return;
       if (!r.ok) { terminal = true; throw new Error(body.error || '申请失败'); }
-      Object.assign(request, { requestId: body.id, secret: body.secret, code: body.code, expires: body.expires });
+      Object.assign(request, { requestId: body.id, secret: body.secret, code: body.code, expires: body.expires, desktop: !request.invitation, headless: body.headless });
       delete request.invitation;
       sessionStorage.setItem('entry-request', JSON.stringify(request));
     }
@@ -535,11 +435,29 @@ async function joinEntryRequest() {
       : request.desktop ? '请在电脑配对窗口核对验证码，然后点击「允许连接」。' : '请在已配对入口的「已配对设备」中核对验证码并同意。';
     gate({ msg: message, pairStatus: { state: 'waiting', title: request.desktop ? '等待电脑批准' : '等待入口批准', detail: '请核对两端的验证码', code: request.code }, retry: '取消申请', onRetry: cancel });
     while (generation === entryJoinGeneration && pending === request) {
-      const r = await post('/api/entries/status', { id: request.requestId, secret: request.secret }, { computer });
+      const r = await post('/api/enrollment/status', { id: request.requestId, secret: request.secret }, { computer, redirect: 'error' });
       const body = await r.json();
       if (generation !== entryJoinGeneration || pending !== request) return;
       if (!r.ok) { terminal = true; throw new Error(body.error || '授权查询失败'); }
-      if (body.state === 'approved') return finishPair(body, request);
+      if (body.state === 'approved') {
+        const redeem = async totp => {
+          try {
+            const signature = await signEntry(JSON.stringify(['ra-entry-enrollment-v3', request.id, location.origin,
+              request.requestId, body.code, request.challenge]));
+            if (pending !== request) return;
+            const response = await post('/api/enrollment/token', { id: request.requestId, secret: request.secret,
+              code: body.code, code_verifier: request.verifier, signature, totp }, { computer, redirect: 'error' });
+            const grant = await response.json();
+            if (pending !== request) return;
+            if (grant.needTotp) return showTotp(redeem, grant.error);
+            if (!response.ok) throw Error(grant.error || '登记兑换失败');
+            return await finishPair(grant, request);
+          } catch (error) {
+            if (pending === request) gate({ msg: error.message, err: true, retry: true });
+          }
+        };
+        return redeem();
+      }
       if (body.state === 'denied') { terminal = true; throw new Error('本次入口申请已被拒绝'); }
       if (Date.now() >= request.expires) { terminal = true; throw new Error('授权请求已过期，请重新生成链接'); }
       await new Promise(resolve => setTimeout(resolve, 2000));
@@ -585,14 +503,14 @@ async function boot() {
   authed = false;
   clearComputerRetry(currentComputer());
   if (pending && !pending.requestId) sessionStorage.removeItem('entry-request');
-  if (pending?.requestId) { base = pending.relay; return joinEntryRequest(); }
   // Android browser opened a pairing link: offer to hand it to the installed app instead.
-  if (pending?.code && !pending.requestId && /Android/.test(navigator.userAgent) && !inApp && !pending.stay) {
-    const link = `agentremote://pair?app=${encodeURIComponent(location.origin + location.pathname)}&d=${pending.key}.${pending.code}`;
+  if (pending?.locator && !pending.requestId && /Android/.test(navigator.userAgent) && !inApp && !pending.stay) {
+    const link = `agentremote://pair?app=${encodeURIComponent(location.origin + location.pathname)}&d=${pending.locator}`;
     gate({ msg: '已收到配对链接。\n装了安卓 App 就在 App 里打开；否则直接在浏览器里用。', appLink: link, retry: '在浏览器里继续' });
     pending.stay = true;
     return;
   }
+  if (pending) { base = pending.relay; return joinEntryRequest(); }
   if (!pending && mobileHub && !loadDirectComputers().length) {
     await refreshMobileHub().catch(() => {});
     if (generation !== bootGeneration) return;
@@ -600,10 +518,6 @@ async function boot() {
   }
   if (pending || !loadComputers().length) gate({ msg: '正在查找电脑…' });
   else { ungate(); resetComputerConnection(); ovRender(); }
-  if (pending?.key) {
-    const saved = loadComputers().find(c => c.key === pending.key);
-    if (saved) saveComputers(loadComputers(), saved.key);
-  }
   const chosen = currentComputer();
   if (!pending && chosen && (navigator.onLine === false || linkForComputerKey(chosen.key)?.phase === 'paused')) return ovRender();
   const current = () => generation === bootGeneration && currentComputer()?.key === chosen?.key;
@@ -641,11 +555,6 @@ async function boot() {
     base = currentComputer()?.relay || '';
     return showOffline({ stage: '页面地址读取', error: error.message });
   }
-  if (pending) {
-    try { const relay = await resolvePending(); if (!current()) return; base = pending.relay = relay; }
-    catch (e) { if (current()) return showUnpaired(e.message || '这台电脑还没有发布地址'); return; }
-    return pending.invitation || pending.requestId ? joinEntryRequest() : pair();
-  }
   if (entryComputer && !loadComputers().some(c => c.id === entryComputer)) {
     return showComputers('当前入口尚未配对这台电脑，请使用配对链接或由已配对入口添加授权。');
   }
@@ -663,17 +572,4 @@ async function boot() {
   if (chosen?.win) store.set('window', chosen.win);
   await chatPreviewReady;
   if (current()) return connect();
-}
-
-async function resolvePending() {
-  if (info.self) return new URL(discoveryUrl()).origin;
-  if (info.v === 2 && info.data) return decryptEntry(pending.key, info);
-  if (info.v !== 3 || !Array.isArray(info.computers)) throw new Error('电脑端还没有发布地址，请在那台电脑上重启服务');
-  const id = await computerIdFromKey(pending.key);
-  let entry = findPublishedEntry(info, id);
-  if (!entry) {
-    entry = (await readPublishedEntry(info.computers, c => decryptEntry(pending.key, c)))?.entry;
-  }
-  if (!entry) throw new Error('这台电脑还没有发布地址，请在那台电脑上重启服务');
-  return decryptEntry(pending.key, entry);
 }

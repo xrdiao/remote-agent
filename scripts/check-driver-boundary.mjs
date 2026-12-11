@@ -4,7 +4,6 @@ import { stripCode } from './js-code-mask.mjs';
 
 const legacyRoutes = [
   ['server/fusion/control.mjs', "execution.app !== 'opencode'"],
-  ['server/fusion/remote-peer.mjs', "catalog.app !== 'opencode'"],
 ];
 const generated = new Set(['app/js/agent-catalog.js', 'app/css/driver-appearance.css']);
 const bundles = /^(?:app\/(?:vendor|pdfjs|katex|markdown-it)\/)/;

@@ -8,17 +8,20 @@ import { getValidDevice, operationFence, operationReceipt, readOwnedOperation, w
 import { getCurrentRequestKey, archiveRequestKey, requestConflict, requestFingerprint, requestKeyDigest, reserveRequestId } from '../../core/receipts.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { actionPolicy, definitions, definitionForAction, eventActions, checkArgs, acceptsClientRequestId, clientRequestIdSchema,
-  declaredSessionAddress, detail, needsSessionWindow, routedWriteActions, phoneNames, publicSessionSchema, usesImplicitSessionAddress } from './schemas.mjs';
+  declaredSessionAddress, detail, observationWait as wait, needsSessionWindow, routedWriteActions, phoneNames, publicSessionSchema, usesImplicitSessionAddress } from './schemas.mjs';
 import { isWindowlessTask } from '../../agents/definitions.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 import { actionCatalogMetadata, canonicalObject } from './protocol.mjs';
 import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
-import { conditionalResult, presentReceipt, presentResult } from './result-view.mjs';
+import { canObserveReceipt, canObserveTask, conditionalResult, observationCall, presentReceipt, presentResult } from './result-view.mjs';
 import { normalizeMcpPaths, withPeerWorkspace, workspaceAllowsSession, workspaceRoot } from './workspace.mjs';
 import { localFilePath } from '../../../lib/platform.mjs';
-import { hubUnknown, isDesktopAction, validComputerId } from '../../hub/protocol.mjs';
+import { hubLocalActor, hubUnknown, isDesktopAction } from '../../hub/protocol.mjs';
+import { filterNodeViews, hubNativeActions, readOnlyAppView, workerNativeActions, workerTargetSchema } from '../../hub/action-registry.mjs';
+import { computerId, computerName } from '../../../lib/auth.mjs';
+import { observeNativeTaskChanges, subscribeTaskEvents } from '../../core/driver.mjs';
 
 const publicDefinitions = definitions.filter(def => !actionPolicy(def.name).internal);
 const publicActionDefinition = action => actionPolicy(action).internal ? undefined : definitionForAction(action);
@@ -29,7 +32,6 @@ if (read.length + control.length !== publicDefinitions.length || new Set([...rea
   throw new Error('invalid_mcp_action_registry');
 
 const policy = { type: 'string', enum: ['reuse', 'new'], default: 'reuse' };
-const wait = { type: 'integer', minimum: 0, maximum: timing('task_long_poll'), default: 0 };
 
 const eventUpdate = 'update_event_subscription';
 const eventOps = ['subscribe', 'unsubscribe', 'ack'];
@@ -77,42 +79,45 @@ const describedByAction = new Map(actionDescriptions.map(description => [descrip
 const hubComputerAddressing = 'Place computer_id beside action and params.';
 const addressing = {
   relay: {
-    guidance: 'Omit computer_id for this Relay. Set it at the top level for a peer with existing paired Hub access. Discover targets with list_cluster_overview.',
+    guidance: 'This Relay addresses its local computer.',
     devicesGoal: 'Read this computer’s identity and file root',
   },
   hub: {
-    guidance: 'This Hub can address multiple computers. Omit computer_id for Hub-wide list_devices, list_cluster_overview and describe. ' + hubComputerAddressing,
+    guidance: 'This Hub can address multiple computers. Put target (alias or computer_id) beside action and params. Omit target for Hub-wide discovery and auto-routed task or receipt IDs.',
     devicesGoal: 'Find Hub computers. Call list_devices with a target for its file root',
   },
+  worker: {
+    guidance: 'Use list_nodes to discover task-authorized computers; put target (computer ID) beside action and params for node actions.',
+    devicesGoal: 'Read the selected computer and file root',
+  },
   forwarded: {
-    guidance: 'This catalog describes the computer selected through the Hub. Keep the same target on subsequent calls to this computer. ' + hubComputerAddressing,
+    guidance: 'This catalog describes the computer selected through the Hub. Keep the same target (alias or computer_id) beside action and params on subsequent calls.',
     devicesGoal: 'Read the selected computer’s identity and file root using its Hub target',
   },
 };
 
-const relayWideReads = new Set(['list_cluster_overview']);
+const relayWideReads = new Set(['list_cluster_overview', 'list_nodes']);
 const forwardableAction = action => isDesktopAction(action) && !actionPolicy(action).localControl
   && !eventActions.has(action) && !relayWideReads.has(action);
 
 const signatures = {
-  read_file: 'read_file(path) returns sha256.', grep_files: 'grep_files(path,pattern) searches a directory.',
-  get_task: 'get_task(task_id) returns status and output preview.',
-  operation_status: 'operation_status(operation_id or action+client_request_id) recovers the original receipt.',
-  list_task_occupancy: 'list_task_occupancy(app,after) lists redacted local holders with ra:control.',
-  settle_task_occupancy: 'settle_task_occupancy(task_id) verifies and releases a stale local holder.',
-  list_tasks: 'list_tasks(limit,cursor) pages tasks.', list_sessions: 'list_sessions(limit,cursor) pages sessions.',
-  list_files: 'list_files(path,limit) lists a directory.', list_app_capabilities: 'list_app_capabilities(app) checks readiness and slots.',
-  pull_events: 'pull_events(id) reads a subscription.',
-  update_event_subscription: 'update_event_subscription(op:subscribe|unsubscribe|ack, project_path|task_id for subscribe).',
-  create_file: 'create_file(path,content,create_parents?) creates exclusively.',
-  patch_file: 'patch_file(path,old_text,new_text,expected_sha256) edits a matching version.',
-  save_file: 'save_file(path,content,expected_sha256) saves a matching version.',
-  run_command: 'run_command(cwd,command) starts in the paired root or a directory inside it.',
-  open_terminal: 'open_terminal(cwd) opens a terminal.', send_terminal: 'send_terminal(terminal_id,command) writes to a terminal.',
-  submit_task: 'submit_task(prompt,app,project_path) or submit_task(prompt,continue_task_id) submits work.',
-  approve_task: 'approve_task(task_id,request_id,kind,decision:once|reject or answers_json).',
-  transfer_file: 'transfer_file(source_computer_id,source_path,destination_path) copies to this target.',
+  list_nodes: 'list_nodes(app?, online?, effective_access?) finds eligible computers.',
+  list_app_capabilities: 'list_app_capabilities(app?) checks readiness and dispatch slots.',
+  list_files: 'list_files(path) lists files.', read_file: 'read_file(path) returns text and sha256.',
+  list_tasks: 'list_tasks(app?, limit?, cursor?) finds tasks.', list_sessions: 'list_sessions(app?, limit?, cursor?) finds reusable sessions.',
+  read_session: 'read_session(app, thread_id, project_path?, window_id?, view?) reads an exact session.',
+  get_task: 'get_task(task_id, if_version?, wait_ms?) reads a task and its next step.',
+  operation_status: 'operation_status(operation_id or action+client_request_id, if_version?, wait_ms?) reads the original receipt.',
+  run_command: 'run_command(cwd, command, timeout_ms?) runs a short command.',
+  submit_task: 'submit_task(prompt, app+project_path or continue_task_id) reuses a matching session by default.',
+  create_file: 'create_file(path, content) creates exclusively.',
+  save_file: 'save_file(path, content, expected_sha256) replaces a checked version.',
+  patch_file: 'patch_file(path, old_text, new_text, expected_sha256) edits a checked version.',
+  transfer_file: 'transfer_file(source_computer_id, source_path, destination_path) copies to the selected receiver.',
 };
+const quickActions = ['list_nodes', 'list_app_capabilities', 'list_files', 'read_file', 'list_tasks', 'list_sessions',
+  'get_task', 'operation_status', 'read_session', 'submit_task', 'run_command', 'create_file', 'save_file', 'patch_file', 'transfer_file'];
+
 
 function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay', hostActions) {
   return [true, false].map(readOnlyHint => {
@@ -121,8 +126,10 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       && (includeEvents || !eventActions.has(action)) && (includePhones || !phoneNames.has(action))
       && (topology === 'hub' || process.platform === 'linux' || !actionPolicy(action).transfer));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
-    const summary = [!readOnlyHint && 'Writes require a stable client_request_id.',
-      ...actions.map(action => signatures[action]).filter(Boolean), readOnlyHint && 'describe(action) shows exact fields.']
+    const summary = [!readOnlyHint && 'Put a stable client_request_id in params for writes.',
+      ...quickActions.filter(action => actions.includes(action)).map(action => signatures[action]),
+      readOnlyHint ? 'For in-progress work, follow next_call to wait for changes (up to 25000 ms). Use describe with params.action for other actions.'
+        : 'Use ra_read describe with params.action for other actions. On UNKNOWN keep the original request ID.']
       .filter(Boolean).join(' ');
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
@@ -133,9 +140,7 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: { action: { type: 'string', enum: readOnlyHint ? [...actions, 'describe'] : actions }, params: { type: 'object' },
-          ...(topology !== 'forwarded' && { computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$',
-            description: topology === 'hub' ? 'Target from list_devices. Omit for Hub-wide discovery.'
-              : 'Authorized peer from list_cluster_overview. Omit for the connected computer.' } }) },
+          ...(topology === 'hub' && { target: { ...workerTargetSchema } }) },
         required: readOnlyHint ? ['action'] : ['action', 'params'],
       },
     };
@@ -154,9 +159,24 @@ export const relayToolDefinitions = (events, phone) => phone
 export const hostToolSurface = (actions, forwarded = false) =>
   toolDefinitions(forwarded ? 'forwarded' : 'relay', false, false, actions);
 
+const workerSurface = tools => tools[0]?.inputSchema.properties.target === workerTargetSchema;
 function addressingForTools(tools) {
-  if (!tools[0]?.inputSchema.properties.computer_id) return addressing.forwarded;
-  return tools === hubToolDefinitions ? addressing.hub : addressing.relay;
+  if (workerSurface(tools)) return addressing.worker;
+  if (tools[0]?.inputSchema.properties.target || tools === hubToolDefinitions) return addressing.hub;
+  if (tools[0]?.description.startsWith(addressing.forwarded.guidance)) return addressing.forwarded;
+  return addressing.relay;
+}
+
+function recipeTarget(entry, params, tools) {
+  const surface = addressingForTools(tools);
+  if (surface === addressing.relay || entry.execution === 'hub' || entry.action === 'describe') return {};
+  if (surface === addressing.hub && (params.task_id || params.continue_task_id || entry.action === 'operation_status')) return {};
+  return { target: '<target from list_nodes>' };
+}
+
+function examplesFor(entry, tools) {
+  const examples = entry.examples ?? quickExamples[entry.action];
+  return examples?.map(example => ({ ...example, ...recipeTarget(entry, example.params, tools) }));
 }
 
 export const mcpGuidance = tools => addressingForTools(tools).guidance + '\n' +
@@ -232,8 +252,13 @@ const quickExamples = {
       prompt: '<revision>', client_request_id: '<new stable request ID>' } },
   ],
 
-  approve_task: [{ goal: 'Approve this permission request once after checking it',
-    params: { task_id: '<task_id>', request_id: '<pending.id>', kind: 'permission', decision: 'once', client_request_id: newRequestId } }],
+  approve_task: [
+    { goal: 'Approve this permission request once after checking it',
+      params: { task_id: '<task_id>', request_id: '<pending.id>', kind: 'permission', decision: 'once', client_request_id: newRequestId } },
+    { goal: 'Answer the current native question using the user’s choices',
+      params: { task_id: '<task_id>', request_id: '<pending.id>', kind: 'question',
+        answers_json: '[["<answer to the first question>"]]', client_request_id: newRequestId } },
+  ],
   manage_session: [
     { goal: 'Rename a Codex backend session if advertised by read_session(view=actions)',
       params: { action: 'rename', app: 'codex', window_id: 'backend', thread_id: '<thread_id>',
@@ -248,7 +273,32 @@ export function isReceiptAction(action) {
 
 function surfaceDescriptions(tools, allowed = () => true) {
   const names = new Set(tools.flatMap(tool => tool.inputSchema.properties.action.enum));
-  return actionDescriptions.filter(entry => names.has(entry.action) && allowed(entry.action));
+  const native = workerSurface(tools) ? workerNativeActions
+    : tools[0]?.inputSchema.properties.target ? hubNativeActions : [];
+  const entries = new Map(actionDescriptions.map(entry => [entry.action, entry]));
+  for (const entry of native) entries.set(entry.action, entry);
+  const surface = addressingForTools(tools);
+  return [...entries.values()].filter(entry => names.has(entry.action) && allowed(entry.action)).map(entry => {
+    if (entry.action === 'transfer_file' && surface === addressing.hub) return {
+      ...entry,
+      description: 'Copy a file to target. Both target and source_computer_id accept a Hub alias or computer ID. Follow next_call to wait for transfer progress and verify the final sha256.',
+      inputSchema: { ...entry.inputSchema, properties: { ...entry.inputSchema.properties,
+        source_computer_id: { type: 'string', minLength: 1, maxLength: 80, description: 'Source Hub alias or computer ID.' },
+      } },
+    };
+    if (entry.action !== 'operation_status' || surface === addressing.relay) return entry;
+    const schema = entry.inputSchema;
+    const directOnly = new Set(['issue_receipt_ticket', 'issue_cancel_ticket', 'prepare_write', 'task_id']);
+    const properties = Object.fromEntries(Object.entries(schema.properties).filter(([key]) => !directOnly.has(key)));
+    const oneOf = schema.oneOf.filter(rule => !rule.required?.some(key => directOnly.has(key))).map(rule => ({
+      ...rule, ...(rule.not?.anyOf && { not: { ...rule.not, anyOf: rule.not.anyOf.filter(condition =>
+        !condition.required?.some(key => directOnly.has(key))) } }),
+    }));
+    return { ...entry,
+      description: 'Recover the original receipt by operation_id, or action and client_request_id. Use the original target when known; Hub can route indexed receipts automatically. A receipt_ticket issued on the direct destination also reads the original receipt. Ticket issuance is direct-only. For active receipts, follow next_call or pass if_version and wait_ms (up to 25000). Never resubmit an UNKNOWN write.',
+      inputSchema: { ...schema, properties, oneOf },
+    };
+  });
 }
 
 function describeContract(actions, tools) {
@@ -258,20 +308,38 @@ function describeContract(actions, tools) {
     action: { type: 'string', enum: [...names] },
     detail: { type: 'boolean', description: 'Include the exact schema for the selected action.' },
   } };
-  const quick_start = quickCalls.filter(([, action]) => names.has(action)).map(([goal, action, params]) => ({
-    goal: goal ?? addressingForTools(tools).devicesGoal,
-    tool: publicActionDefinition(action).annotations.readOnlyHint ? 'ra_read' : 'ra_control', action, ...(params && { params }),
-  }));
+  const entries = new Map(actions.map(entry => [entry.action, entry]));
+  const quick_start = quickCalls.filter(([, action]) => names.has(action)).map(([goal, action, params]) => {
+    const entry = entries.get(action);
+    const example = entry.examples?.[0];
+    params = example?.params ?? params;
+    return { goal: example?.goal ?? goal ?? addressingForTools(tools).devicesGoal,
+      tool: entry.readOnlyHint ? 'ra_read' : 'ra_control', action, ...(params && { params }),
+      ...(example?.target ? { target: example.target } : recipeTarget(entry, params ?? {}, tools)) };
+  });
+  if (names.has('list_nodes')) quick_start.unshift({ goal: 'Discover accessible Hub nodes and their effective permissions', tool: 'ra_read', action: 'list_nodes' });
   return { action: 'describe', description: 'Read the action guide or describe one action.', readOnlyHint: true,
     inputSchema, guidance: mcpGuidance(tools), quick_start };
+}
+
+const overviewActions = new Set(['list_nodes', 'list_devices', 'list_app_capabilities', 'read_file',
+  'run_command', 'submit_task', 'list_tasks', 'update_event_subscription', 'operation_status']);
+
+function overviewRecipes(recipes, tools) {
+  const surface = addressingForTools(tools);
+  const usesHubDirectory = (surface === addressing.hub || surface === addressing.worker)
+    && recipes.some(row => row.action === 'list_nodes');
+  return recipes.filter(row => overviewActions.has(row.action) && !(usesHubDirectory && row.action === 'list_devices'));
 }
 
 export function catalogActionDescriptions(tools) {
   const actions = surfaceDescriptions(tools);
   const described = describeContract(actions, tools);
-  const examples = Object.fromEntries(actions.filter(entry => quickExamples[entry.action])
-    .map(entry => [entry.action, quickExamples[entry.action]]));
-  return [...actions, { ...described, examples }];
+  const examples = Object.fromEntries(actions.flatMap(entry => {
+    const examples = examplesFor(entry, tools);
+    return examples ? [[entry.action, examples]] : [];
+  }));
+  return [...actions, { ...described, quick_start: overviewRecipes(described.quick_start, tools), examples }];
 }
 
 const catalogCache = new WeakMap();
@@ -299,7 +367,7 @@ export function describeActions(params, tools, allowed, extra = {}) {
     validateDetail(params);
     if (!Object.hasOwn(params, 'action')) {
       if (params.detail) fail('missing_required_argument', ['action']);
-      return toolResult({ guidance, catalog, quick_start, ...extra });
+      return toolResult({ guidance, catalog, quick_start: overviewRecipes(quick_start, tools), ...extra });
     }
     const entry = params.action === 'describe' ? describe : actions.find(row => row.action === params.action);
     if (!entry) fail('unknown_action', ['action']);
@@ -309,11 +377,13 @@ export function describeActions(params, tools, allowed, extra = {}) {
     const optional = fields.filter(field => !required.includes(field));
     const tool = entry.readOnlyHint ? 'ra_read' : 'ra_control';
     const summary = { action: entry.action, description: entry.description, required, optional, tool, catalog };
-    if (params.detail) return toolResult({ ...entry, ...summary });
     const recipe = quick_start.find(row => row.action === entry.action);
-    const examples = quickExamples[entry.action] ?? (recipe ? [{ goal: recipe.goal, params: recipe.params ?? {} }] : undefined);
+    const examples = examplesFor(entry, tools) ?? (recipe ? [{ goal: recipe.goal, params: recipe.params ?? {},
+      ...(recipe.target && { target: recipe.target }) }] : undefined);
+    if (params.detail) return toolResult({ ...entry, ...summary, ...(examples && { examples }) });
     const { oneOf, anyOf, allOf } = schema;
-    return toolResult({ ...summary, fields: fieldRules(schema, fields, ['enum', 'minimum', 'maximum', 'default']),
+    const summaryFields = entry.action === 'operation_status' ? fields.filter(field => field !== 'action') : fields;
+    return toolResult({ ...summary, fields: fieldRules(schema, summaryFields, ['enum', 'minimum', 'maximum', 'default']),
       ...((oneOf || anyOf || allOf) && { conditions: { oneOf, anyOf, allOf } }),
       ...(examples && { examples }) });
   } catch (error) {
@@ -322,14 +392,13 @@ export function describeActions(params, tools, allowed, extra = {}) {
       ...parameterFeedback(error, code, 'describe', inputSchema, params) }, true);
   }
 }
-const active = task => ['RUNNING', 'ACKNOWLEDGED', 'STARTING', 'CREATED', 'SUBMITTING'].includes(task.state)
-  && !task.pending && !task.waiting;
+const active = task => canObserveTask(task) && task.state !== 'WAITING' && !task.waiting;
 const readsInFlight = new Map();
 const waitingByDevice = new Map();
 let waiterCount = 0;
 
-async function pollTask(access, args, ms, signal, authorized, readTask, readStoredTask) {
-  const key = access.device.id + '\0' + args.task_id;
+async function pollObservation(access, { taskId, ms, signal, authorized, read, fallback = read, shouldWait }) {
+  const key = taskId && [access.device.id, access.client, taskId].join('\0');
   const count = waitingByDevice.get(access.device.id) || 0;
   if (count >= 4 || waiterCount >= 24) fail('task_poll_busy');
   waitingByDevice.set(access.device.id, count + 1);
@@ -341,22 +410,28 @@ async function pollTask(access, args, ms, signal, authorized, readTask, readStor
     if (signal?.aborted) fail('request_cancelled');
     if (!authorized()) fail('device_pairing_revoked');
   };
+  let snapshot, wake = new AbortController();
+  const notify = () => wake.abort();
+  const detach = taskId ? [
+    observeNativeTaskChanges((app, threadId) => {
+      if (snapshot?.app === app && snapshot.thread_id === threadId) notify();
+    }),
+    subscribeTaskEvents({ publish: event => { if (event.taskId === taskId) notify(); } }),
+  ] : [];
   try {
-    let snapshot;
     while (true) {
       recheck();
       const remaining = deadline - performance.now();
       if (remaining <= 0) break;
-      let pending = readsInFlight.get(key);
+      let pending = key ? readsInFlight.get(key) : read();
       if (!pending) {
         if (readsInFlight.size >= 24 || [...readsInFlight.keys()].filter(value => value.startsWith(access.device.id + '\0')).length >= 4)
           fail('task_poll_busy');
-        const readOnce = readTask();
-        pending = readOnce.finally(() => readsInFlight.delete(key));
+        pending = read().finally(() => readsInFlight.delete(key));
         readsInFlight.set(key, pending);
       }
       // Periodic auth checks are independent of the native read duration.
-      while (!snapshot || active(snapshot)) {
+      while (true) {
         const budget = Math.max(0, Math.min(timing('task_long_poll_auth'), deadline - performance.now()));
         const reply = await Promise.race([pending.then(task => ({ task })),
           delay(budget, null, { signal: stop })]);
@@ -364,19 +439,50 @@ async function pollTask(access, args, ms, signal, authorized, readTask, readStor
         if (reply) { snapshot = reply.task; break; }
         if (deadline <= performance.now()) break;
       }
-      if (snapshot && !active(snapshot)) return snapshot;
+      if (snapshot && !shouldWait(snapshot)) return snapshot;
       if (deadline <= performance.now()) break;
-      await delay(Math.max(0, Math.min(timing('task_long_poll_read'), deadline - performance.now())), null, { signal: stop });
+      try {
+        await delay(Math.max(0, Math.min(timing('task_long_poll_read'), deadline - performance.now())),
+          null, { signal: AbortSignal.any([stop, wake.signal]) });
+      } catch (error) { if (!wake.signal.aborted || stop.aborted) throw error; }
+      wake = new AbortController();
     }
     recheck();
-    return { ...(snapshot || await readStoredTask()), timed_out: true };
+    const result = snapshot || await fallback();
+    recheck();
+    return { ...result, timed_out: true };
   } finally {
+    for (const unsubscribe of detach) unsubscribe();
     controller.abort();
     waiterCount--;
     const remaining = waitingByDevice.get(access.device.id) - 1;
     if (remaining) waitingByDevice.set(access.device.id, remaining);
     else waitingByDevice.delete(access.device.id);
   }
+}
+
+async function observeReceipt(access, params, signal, authorized, read) {
+  const project = row => presentReceipt(safeReceipt(row), params.detail);
+  const conditional = row => conditionalResult('operation_status', project(row), params);
+  let version = params.if_version;
+  const shouldWait = row => {
+    if (!canObserveReceipt(row)) return false;
+    const view = conditional(row);
+    version ??= view.version;
+    return version === view.version;
+  };
+  const row = params.wait_ms ? await pollObservation(access, {
+    ms: params.wait_ms, signal, authorized, read, shouldWait,
+  }) : await read();
+  if (!authorized()) fail('device_pairing_revoked');
+  const observing = canObserveReceipt(row);
+  const view = observing || params.if_version !== undefined || params.wait_ms
+    ? conditional(row) : project(row);
+  if (observing && view.operation_id) {
+    const reference = params.receipt_ticket ? { receipt_ticket: params.receipt_ticket } : { operation_id: view.operation_id };
+    view.next_call = observationCall('operation_status', reference, wait.maximum, view.version, params.detail);
+  }
+  return view;
 }
 
 async function lookupOperationId(access, action, clientRequestId) {
@@ -514,8 +620,10 @@ function definitionArgs(def, input) {
   const args = Object.fromEntries(Object.keys(def.inputSchema.properties)
     .filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
   if (def.name === eventUpdate) args.action = input.op ?? input.action;
-  if (def.name === 'approve_task' && args.decision !== undefined)
-    args.decision = approvalAliases.get(args.decision) ?? args.decision;
+  if (def.name === 'approve_task') {
+    if (args.decision !== undefined) args.decision = approvalAliases.get(args.decision) ?? args.decision;
+    else if (args.kind === 'question' && args.answers_json !== undefined) args.decision = 'once';
+  }
   return args;
 }
 
@@ -631,6 +739,12 @@ function workspaceHint(action, code) {
 }
 
 function recoveryHint(code) {
+  if (code === 'scope_required' || code === 'write_scope_required')
+    return 'Use an existing control authorization or ask the owner to grant ra:control.';
+  if (code === 'unsupported_tool_action' || code === 'native_operation_unsupported')
+    return 'This action is unsupported on this connection or transport. Choose an advertised action.';
+  if (code === 'native_workspace_untrusted')
+    return 'The owner must trust this workspace in the native app before retrying.';
   if (code === 'fusion_response_expired') return 'Read fusion_status and use the current pending response after checking the user decision.';
 
   if (code === 'operation_failed') return 'Verify the target and input. If this write has a request ID, recover its receipt before retrying.';
@@ -640,7 +754,7 @@ function recoveryHint(code) {
   if (code === 'event_store_unavailable') return 'Check the event service and recover the original receipt before issuing a new request.';
   if (code === 'disk_space_required') return 'The host reports insufficient disk space. Free space before issuing a new write.';
   if (code === 'native_approval_mode_unsupported')
-    return 'Check the app’s approval_modes in list_app_capabilities. Use an advertised mode on a new session.';
+    return 'For continue_task_id or an explicit thread_id, omit approval_mode to retain existing native settings. Otherwise check list_app_capabilities for advertised approval_modes.';
   if (['windows_file_operation_failed', 'workspace_root_changed', 'root_unavailable'].includes(code))
     return 'Check the paired workspace root and its availability on the target.';
   if (code === 'expected_sha256_mismatch' || code === 'file_changed_before_write')
@@ -662,12 +776,11 @@ function recoveryHint(code) {
 }
 
 function safeReceipt(row) {
-  const { candidates, preflight_rejected, ...receipt } = row;
+  const { candidates, preflight_rejected, frame, ...receipt } = row;
   const code = row.error && publicErrorCode(Error(row.error));
   const hint = actionHint(row.name, code).hint ?? recoveryHint(code);
   return { ...receipt, ...(code ? { error: code } : {}), ...candidateReferences(code, candidates),
     ...(!receipt.hint && hint && { hint }), ...workspaceHint(row.name, code),
-    ...(code === 'native_workspace_untrusted' && { hint: '请在 Devin 编辑器中信任此工作区目录后重试。' }),
     ...(obj(row.result) && row.result.error ? { result: safeReceipt(row.result) } : {}) };
 }
 
@@ -681,43 +794,6 @@ function preparedIntent(action, params) {
   parameterError(action, describedByAction.get(action).inputSchema, intent);
   validateDetail(params);
   return forwardedControlIdentity(action, intent);
-}
-
-async function dispatchPairedPeer(access, tool, { action, params, computer_id }, { signal, authorized, pairedHub }) {
-  if (action === 'operation_status' && (params?.issue_receipt_ticket !== undefined || params?.issue_cancel_ticket !== undefined || params?.prepare_write !== undefined)) fail('invalid_receipt_reference');
-  if (!validComputerId(computer_id)) fail('invalid_computer_id', ['computer_id']);
-  if (!forwardableAction(action)) fail('unsupported_peer_action', ['action']);
-  const forwarded = forwardedToolDefinitions.find(def => def.name === tool);
-  if (!forwarded?.inputSchema.properties.action.enum.includes(action)) fail('unknown_action', ['action']);
-  const invalid = (tool === 'ra_control' || action === 'operation_status') && forwardedParameterFailure(action, params);
-  if (invalid && (tool !== 'ra_control' || !requestIdPattern.test(params?.client_request_id ?? '')
-      || delegatedWrite(action, params))) return invalid;
-  if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
-  if (!pairedHub) fail('hub_unavailable');
-  if (params !== undefined && !obj(params)) fail('invalid_args', ['params']);
-  let input = params;
-  if (params?.client_request_id !== undefined && !delegatedWrite(action, params)) {
-    const id = params.client_request_id;
-    if (typeof id !== 'string' || !requestIdPattern.test(id)) fail('invalid_client_request_id', ['client_request_id']);
-    // The signed Hub sees a computer principal. Keep its request key scoped
-    // to the originating OAuth client and destination.
-    input = { ...params, client_request_id: createHash('sha256').update(JSON.stringify([
-      'ra-mcp-paired-peer', access.device.id, access.client, computer_id, id,
-    ])).digest('hex') };
-  }
-  const result = await pairedHub.invokePeer(access.device, { tool, action, computer_id, ...(input !== undefined && { params: input }) }, { signal, scope: access.scope });
-  if (authorized() && !signal?.aborted) {
-    const value = toolPayload(result);
-    const recovery = value?.next_call?.arguments;
-    if (!recovery) return result;
-    const nextParams = { ...recovery.params };
-    if (nextParams.client_request_id && nextParams.client_request_id === input?.client_request_id)
-      nextParams.client_request_id = params.client_request_id;
-    return toolResult({ ...value, next_call: { ...value.next_call,
-      arguments: { ...recovery, computer_id, params: nextParams } } }, result.isError);
-  }
-  if (tool === 'ra_control' || action === 'operation_status') return hubUnknown(params?.operation_id);
-  fail('device_pairing_revoked');
 }
 
 const noFailureReceipt = new Set(['scope_required', 'write_scope_required', 'invalid_authority', 'device_pairing_revoked',
@@ -773,25 +849,19 @@ export async function persistForwardedRejection(access, action, params, result, 
 
 export async function dispatchCompact(access, name, envelope, { signal, authorized = () => true, source = 'mcp', operationOwner, pairedHub, eventCall, authorizeBackground, canonicalInput,
   allowAction = () => true, describedTools = eventCall ? eventToolDefinitions : compactDefinitions,
-  loadTools = () => import('../../core/mcp.mjs'), onPreflightRejected, receiptTickets, taskPort, pairedAuthority } = {}) {
+  loadTools = () => import('../../core/mcp.mjs'), onPreflightRejected, receiptTickets, taskPort, pairedAuthority, ticketRoute } = {}) {
   let def, inputSchema, id, mayHaveReserved = false, kernelWriteStarted = false;
   try {
     const reading = name === 'ra_read';
     if (!reading && name !== 'ra_control') fail('tool_not_found');
     if (reading ? !hasRead(access.scope) : !hasControl(access.scope)) fail('scope_required');
     if (!obj(envelope)) fail('invalid_args');
-    const unknown = unexpectedFields(envelope, { action: true, params: true, ...(source === 'mcp' && { computer_id: true }) });
+    const unknown = unexpectedFields(envelope, { action: true, params: true, });
     const rejectUnknown = () => {
       if (unknown.length) fail('invalid_args', undefined, fieldFeedback(unknown, 'arguments'));
     };
     const { action } = envelope;
     if (!Object.hasOwn(envelope, 'action')) fail('missing_required_argument', ['action']);
-    if (Object.hasOwn(envelope, 'computer_id')) {
-      rejectUnknown();
-      if (actionPolicy(action).localControl) fail('unknown_action', ['action']);
-      if (!allowAction(action)) fail('unknown_action', ['action']);
-      return await dispatchPairedPeer(access, name, envelope, { signal, authorized, pairedHub });
-    }
     const available = action => describedTools.some(tool => tool.inputSchema.properties.action.enum.includes(action))
       && allowAction(action) && (eventCall || !eventActions.has(action));
     if (reading && action === 'describe') {
@@ -800,7 +870,10 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         describedTools, action => available(action) && (hasControl(access.scope) || read.includes(action) && !actionPolicy(action).localControl));
     }
     const selected = publicActionDefinition(action);
-    if (!available(action) || !selected && action !== 'describe') fail('unknown_action', ['action']);
+    if (!available(action) || !selected && action !== 'describe') {
+      if (selected) fail('unsupported_tool_action', ['action']);
+      fail('unknown_action', ['action']);
+    }
     if (!selected || selected.annotations.readOnlyHint !== reading) {
       const correct_tool = selected?.annotations.readOnlyHint === false ? 'ra_control' : 'ra_read';
       fail('unknown_action', ['action'], { correct_tool, ...(correct_tool === 'ra_control' && !hasControl(access.scope) && { required_scope: 'ra:control' }) });
@@ -831,11 +904,22 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       const original = { device: getValidDevice(claim.device), client: claim.client, scope: 'ra:control' };
       const routeRoot = workspaceRoot();
       const allowed = () => !signal?.aborted && authorized() && receiptTickets.valid(claim, routeRoot);
+      if (!allowed()) fail('operation_not_found');
       const { cancel_ticket, write_ticket, recovery_ticket, ...input } = params;
+      if (ticketRoute === 'fence') {
+        const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+        return toolResult({
+          ticket_owner: hash([claim.issuer, claim.device, claim.client]),
+          ticket_intent: hash([action, cancel ? claim.task_id : claim.intent]),
+        });
+      }
       // The existing upload and source read tickets retain the original workspace and source channel.
       const transfer = action === 'manage_transfer';
       const transferTransport = transfer && input.action === 'resume' ? receiptTickets.originTransferTransport?.() : pairedHub;
-      const execute = () => dispatchCompact(original, name, { action, params: input },
+      const readback = ticketRoute === 'receipt';
+      const execute = () => dispatchCompact(original, readback ? 'ra_read' : name,
+        readback ? { action: 'operation_status', params: { action, client_request_id: claim.client_request_id,
+          ...(input.detail !== undefined && { detail: input.detail }) } } : { action, params: input },
         { signal, authorized: allowed, describedTools, allowAction, loadTools, taskPort, pairedHub: transferTransport,
           authorizeBackground: () => receiptTickets.valid(claim, routeRoot) && (!authorizeBackground || authorizeBackground()) });
       const delegated = await (transfer ? withPeerWorkspace(claim.workspace, execute) : execute());
@@ -845,6 +929,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       return toolResult({ ...status, next_action: 'operation_status',
         hint: 'Use the receipt_ticket issued with the execution ticket to query the original operation.' }, delegated.isError);
     }
+    if (ticketRoute) fail('invalid_receipt_reference');
     if (action === 'operation_status' && (params.issue_receipt_ticket !== undefined ||
         params.issue_cancel_ticket !== undefined || params.receipt_ticket !== undefined || params.prepare_write !== undefined)) {
       checkArgs(def, params);
@@ -915,9 +1000,9 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         }
         if (claim.write_ref && bind.routed_intent !== claim.intent || claim.task_id && bind.task_id !== claim.task_id)
           fail('invalid_receipt_reference');
-        const receipt = await taskPort.run(original, 'operation_status', { operation_id: bind.id }, options);
-        if (!options.authorized()) fail('device_pairing_revoked');
-        return toolResult({ ...presentReceipt(safeReceipt(receipt), params.detail), ...(claim.write_ref && { write_ref: claim.write_ref }) });
+        const read = () => taskPort.run(original, 'operation_status', { operation_id: bind.id }, options);
+        const receipt = await observeReceipt(original, params, signal, options.authorized, read);
+        return toolResult({ ...receipt, ...(claim.write_ref && { write_ref: claim.write_ref }) });
       }
       let row;
       try {
@@ -932,18 +1017,39 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         throw error;
       }
       if (!authorized() || signal?.aborted) fail('device_pairing_revoked');
-      if ((row.name === 'cancel_task' || claim.write_ref) && available(row.name)) {
+      if ((row.name === 'cancel_task' || row.name === 'transfer_file' || claim.write_ref) && available(row.name)) {
         const tools = await loadTools();
-        const receipt = await tools.runTool(getValidDevice(claim.device), 'ra:read', 'operation_status', { operation_id: row.id },
-          { receiptAction: claim.action, controllerClient: claim.client, observeCancelSettlement: true,
-            authorized: () => !signal?.aborted && authorized() && receiptTickets.valid(claim) });
-        return toolResult({ ...presentReceipt(safeReceipt(receipt), params.detail), ...(claim.write_ref && { write_ref: claim.write_ref }) });
+        const original = { device: getValidDevice(claim.device), client: claim.client, scope: 'ra:read' };
+        const allowed = () => !signal?.aborted && authorized() && receiptTickets.valid(claim);
+        const read = () => tools.runTool(original.device, original.scope, 'operation_status', { operation_id: row.id },
+          { receiptAction: claim.action, controllerClient: claim.client, observeCancelSettlement: true, authorized: allowed });
+        const receipt = await observeReceipt(original, params, signal, allowed, read);
+        return toolResult({ ...receipt, ...(claim.write_ref && { write_ref: claim.write_ref }) });
       }
       const { operation_owner, controller_client, transfer_intent, late_send, ...receipt } = operationReceipt(row);
       return toolResult({ ...presentReceipt(safeReceipt(receipt), params.detail), ...(claim.write_ref && { write_ref: claim.write_ref }) });
     }
-    const respond = (payload, isError) =>
-      toolResult(conditionalResult(action, presentResult(action, payload, params.detail), args), isError);
+    const responseView = payload => conditionalResult(action, presentResult(action, payload, params.detail), args);
+    const respond = (payload, isError) => {
+      const view = responseView(payload);
+      if (action === 'get_task' && canObserveTask(payload) && !payload.next_call)
+        view.next_call = observationCall(action, { task_id: payload.task_id }, wait.maximum, view.version, params.detail);
+      return toolResult(view, isError);
+    };
+    const taskReadView = result => {
+      const view = safeReceipt(result);
+      const { id, kind } = view.pending ?? {};
+      if (action === 'get_task' && view.state === 'WAITING' && id && ['permission', 'question'].includes(kind)
+          && hasControl(access.scope) && available('approve_task')) {
+        const question = kind === 'question';
+        view.next_call = { name: 'ra_control', ...(question && { required_fields: ['answers_json'] }),
+          arguments: { action: 'approve_task', params: { task_id: view.task_id, request_id: id, kind,
+            ...(!question && { decision: 'once' }),
+            client_request_id: nextRequestId(question ? 'answer-question' : 'approve-once', view.task_id, id),
+        } } };
+      }
+      return view;
+    };
     let args = definitionArgs(def, params);
     const clientRequestId = params.client_request_id;
     if (Object.hasOwn(params, 'client_request_id') && (typeof clientRequestId !== 'string' || !requestIdPattern.test(clientRequestId)))
@@ -959,6 +1065,36 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       args.verification = Object.fromEntries(Object.entries(args.verification).sort(([a], [b]) => a.localeCompare(b)));
     if (!reading) args.operation_id = randomUUID();
     if (!authorized()) fail('device_pairing_revoked');
+    if (action === 'list_nodes') {
+      checkArgs(def, args);
+      const local = { computer_id: computerId(), alias: computerName(), local: true, online: true,
+        effective_access: hasControl(access.scope) ? 'control' : 'read', root: workspaceRoot(), capability_state: 'unknown' };
+      const { app, targets } = args;
+      const localSelected = !targets || targets.includes(local.computer_id) || targets.includes(local.alias);
+      const scope = hasControl(access.scope) ? 'ra:read ra:control' : 'ra:read';
+      const canProbe = app && localSelected && available('list_app_capabilities')
+        && definitionForAction('list_app_capabilities').inputSchema.properties.app.enum.includes(app);
+      const remote = pairedHub?.describe?.(access.device)?.state === 'online'
+        && toolPayload(await pairedHub.invokePeer(access.device, { tool: 'ra_read', action, params: args,
+          local_actor: hubLocalActor(access.device.id, access.client), task_scope: scope }, { signal, scope }));
+      if (canProbe) {
+        const { runTool } = await loadTools();
+        const catalog = await runTool(access.device, access.scope, 'list_app_capabilities', { app }, { signal, authorized });
+        const entry = catalog.apps?.[app];
+        if (entry?.service_available != null) {
+          local.capability_state = 'observed';
+          local.observed_at = entry.runtime_availability?.observed_at;
+          local.ready_apps = entry.service_available ? [app] : [];
+          local.applications = [{ app, ready: entry.service_available,
+            can_create_task: local.effective_access === 'control' && entry.can_create_task,
+            ...(local.effective_access === 'control' && entry.scoped_execution && { scoped_execution: true }) }];
+        }
+      }
+      const localRows = localSelected ? filterNodeViews([local], args) : [];
+      if (!authorized()) fail('device_pairing_revoked');
+      return toolResult({ nodes: [...localRows, ...(remote?.nodes ?? []).map(row => ({ ...row, execution_surface: 'hub' }))],
+        ...(remote?.error && { partial: true }) });
+    }
     const rust = taskPort?.handles(action);
     const rules = actionPolicy(action);
     if (!rust && (rules.localControl || rules.receipt === 'task' || rules.projection?.startsWith('task')))
@@ -982,6 +1118,11 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       options.fusionAuthority = () => taskPort.fusionAuthority(access, options);
     if (taskPort?.dispatchSlots && ['get_host_resources', 'list_cluster_overview', 'list_app_capabilities'].includes(action))
       options.dispatchSlots = app => taskPort.dispatchSlots(access, app, options);
+    if (action === 'list_app_capabilities' && args.project_path !== undefined) {
+      if (!taskPort?.resolveProject) fail('kernel_unavailable');
+      options.selectedProject = await taskPort.resolveProject(access, args.project_path, options);
+      if (!authorized()) fail('device_pairing_revoked');
+    }
     if (!rust && action === 'operation_status' && clientRequestId !== undefined) {
       if (!isReceiptAction(args.action) || !access.client) fail('invalid_receipt_reference');
       args.operation_id = await lookupOperationId(access, args.action, clientRequestId);
@@ -1013,23 +1154,28 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (rust) {
       const run = () => taskPort.run(access, action, args, options);
       if (!reading) mayHaveReserved = true;
-      result = ms ? await pollTask(access, args, ms, signal, authorized, run, () => taskPort.storedTask(access, args.task_id, options)) : await run();
+      if (action === 'operation_status') return toolResult(await observeReceipt(access, params, signal, authorized, run));
+      result = ms ? await pollObservation(access, {
+        taskId: args.task_id, ms, signal, authorized, read: run, fallback: () => taskPort.storedTask(access, args.task_id, options),
+        shouldWait: task => params.if_version ? canObserveTask(task) && responseView(taskReadView(task)).unchanged : active(task),
+      }) : await run();
       if (!reading) id = result.id;
     } else {
-      result ??= await tools.runTool(access.device, access.scope, action, args, options);
+      const run = () => tools.runTool(access.device, access.scope, action, args, options);
+      if (action === 'operation_status') return toolResult(await observeReceipt(access, params, signal, authorized, run));
+      result ??= await run();
     }
     if (reading) {
-      if (action === 'operation_status') return toolResult(presentReceipt(safeReceipt(result), params.detail));
-      if (['get_task', 'read_task_output'].includes(action)) {
-        const view = safeReceipt(result);
-        if (action === 'get_task' && view.state === 'WAITING' && view.pending?.kind === 'permission'
-            && view.pending.id && hasControl(access.scope) && available('approve_task'))
-          view.next_call = { name: 'ra_control', arguments: { action: 'approve_task', params: {
-            task_id: view.task_id, request_id: view.pending.id, kind: 'permission', decision: 'once',
-            client_request_id: nextRequestId('approve-once', view.task_id, view.pending.id),
-          } } };
-        return respond(view);
+      if (!hasControl(access.scope)) {
+        if (action === 'list_app_capabilities' && result.apps)
+          result = { ...result, apps: Object.fromEntries(Object.entries(result.apps).map(([app, row]) => [app, readOnlyAppView(row)])) };
+        if (action === 'get_host_resources' && result.agents)
+          result = { ...result, agents: result.agents.map(readOnlyAppView) };
+        if (action === 'list_cluster_overview' && result.nodes)
+          result = { ...result, nodes: result.nodes.map(node => ({ ...node,
+            ...(node.agents && { agents: node.agents.map(readOnlyAppView) }) })) };
       }
+      if (['get_task', 'read_task_output'].includes(action)) return respond(taskReadView(result));
       if (action === 'list_tasks') return respond({ ...result, tasks: result.tasks.map(safeReceipt) });
       if (action === 'phone_screenshot' && result.image) {
         return toolResult({ screen: result.screen }, false, [{ type: 'image', mimeType: 'image/jpeg', data: result.image }]);
@@ -1059,6 +1205,15 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     if (result.state === 'UNKNOWN' && response.next_action !== 'resume_transfer')
       response.next_call = { name: 'ra_read', arguments: { action: 'operation_status', params: { action, client_request_id: clientRequestId } } };
+    if (!response.next_call && action === 'transfer_file' && canObserveReceipt(result)) {
+      const { version } = conditionalResult('operation_status', response, {});
+      response.next_call = observationCall('operation_status', { operation_id: response.operation_id }, wait.maximum, version, params.detail);
+    }
+    if (!response.next_call && action === 'manage_transfer' && result.result?.state === 'RUNNING' && result.result.transfer_id)
+      response.next_call = observationCall('operation_status', { operation_id: result.result.transfer_id }, wait.maximum, undefined, params.detail);
+    if (!response.next_call && response.task_id && ['submit_task', 'retry_task'].includes(action)
+        && (canObserveTask(result.result) || canObserveTask(result.current_task)))
+      response.next_call = observationCall('get_task', { task_id: response.task_id }, wait.maximum, undefined, params.detail);
     return toolResult(response, failed);
   } catch (error) {
     let code = signal?.aborted ? 'request_cancelled' : publicErrorCode(error);

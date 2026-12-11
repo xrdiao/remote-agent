@@ -62,7 +62,7 @@ After installing dependencies, run these from the repository:
 ./ubuntu_start/pair.sh
 ```
 
-The pairing script checks local configuration and then the signed-in GitHub user's existing Remote Agent Pages sites. It reuses an existing entry and asks about creating a personal one only when none is found. It requires `gh` (`sudo apt install gh`) and `cloudflared`; GitHub login may be needed initially. It starts or reuses background relay/tunnel processes, publishes this computer's address, and prints a pairing QR code, link and manual code. Closing the launcher terminal leaves the services running.
+The pairing script checks local configuration and then the signed-in GitHub user's existing Remote Agent Pages sites. It reuses an existing entry and asks about creating a personal one only when none is found. It requires `gh` (`sudo apt install gh`) and `cloudflared`; GitHub login may be needed initially. It starts or reuses background relay/tunnel processes, publishes this computer's address, and prints a registration QR code and link. Closing the launcher terminal leaves the services running.
 
 Each person uses their own account's fixed entry. After a computer reboot, rerun the pairing script and open the same phone entry without pairing again. Keep `~/.agent-remote/`. A new computer can reuse the entry but needs its own initial pairing. Restart an already-running relay after configuring its fixed entry for the first time. Initial GitHub Pages publication may take a few minutes.
 
@@ -99,11 +99,11 @@ In a second terminal in the same folder:
 npm run pair
 ```
 
-It automatically opens a dedicated window with a QR code, manual code and 3-minute countdown. Chrome, Edge or Chromium must be installed; the window uses a temporary profile separate from your normal browser. The code accepts multiple entry requests until expiry. Compare each six-digit code and click Allow connection, without selecting checkboxes or entering a device name. Entries are grouped under the current device. Click Pair another device before pairing another device; the deadline does not change.
+A dedicated window shows the QR code, registration link and 3-minute countdown. It uses a temporary Chrome, Edge or Chromium profile. Each entry submits its own request. Compare the six-digit confirmation on both screens and click Allow connection. Pair another device starts a new group within the same window. Use `npm run pair -- --headless` to approve from a terminal.
 
 Closing the window, expiry or Ctrl+C in the pairing terminal ends pairing and invalidates pending requests. Approved entries remain authorized and the relay keeps running. This refers to the `npm run pair` terminal, not the terminal running the relay.
 
-You can also enter the full manual code (`computer-code.pairing-code`) at your own fixed entry. Pairing codes expire in 3 minutes and requests require approval on the computer; Authenticator verification is still required when enabled. The web pairing page can scan with a camera over HTTPS or decode a QR image from the photo library locally without uploading it.
+You can also paste the complete registration link into the web app. The applicant exchanges the approved request using its device key. Enter the Authenticator code if two-step verification is enabled. The web pairing page can scan with a camera over HTTPS or decode a QR image from the photo library locally without uploading it.
 
 Keep using the same fixed entry after pairing. When the tunnel address changes, the entry discovers the new address and reauthenticates with saved credentials. A device code identifies an entry; it cannot be used to sign in. An offline computer or unpublished address is retried, rather than requiring a new pairing.
 
@@ -143,7 +143,7 @@ Pairing data is stored in `~/.agent-remote/`.
 
 - **`npm` is not recognized**: install Node.js 22 or newer (see Step 1), then close and reopen the terminal so PATH refreshes.
 - **`cloudflared` not found**: finish Step 2 and open a new terminal so it is on PATH.
-- **Pairing link expired**: run `npm run pair` again. A new link cancels the old one.
+- **Registration window closed.** Run `npm run pair` and submit a new request.
 - **Fixed address does not load / is refused**: if your GitHub user site uses a custom domain, the project page lives under that domain. The wizard and the relay record it as `appUrl` in `~/.agent-remote/config.json`; set it there yourself if needed.
 - **Phone cannot open the address**: the public address can take a short while to become reachable. With `npm run start`, the phone must be on the same Wi-Fi as the computer, and the firewall must allow port 3939.
 - **Lost or stolen phone**: `npm run devices`, then `npm run devices -- remove <id>`. To drop everything, `npm run reset`.

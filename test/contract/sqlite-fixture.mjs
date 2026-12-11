@@ -34,7 +34,7 @@ export function seedExistingLedger(directory, seed) {
           const key = interaction.native_request_id || interaction.request_id || interaction.requestId || interaction.id;
           if (key) insert('interactions', [row.task_id, key, json(interaction)]);
         }
-        for (const event of taskOutbox(row)) insert('outbox', [taskEventId(event), row.task_id, json(event)]);
+        for (const event of taskOutbox(row)) db.prepare('INSERT INTO outbox(id,task_id,payload) VALUES(?,?,?) ON CONFLICT DO NOTHING').run(taskEventId(event), row.task_id, json(event));
       },
       operation(row) { insert('operations', [row.id, row.device, row.source || 'mcp', row.state, json(row)]); },
       binding(key, row) { insert('request_keys', [key, json(row)]); },

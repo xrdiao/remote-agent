@@ -43,7 +43,7 @@ export function runClaudeSdkHost(load, link = process) {
         throw driverHostError('native_driver_method_unsupported');
       return sdk[method](...args);
     },
-    async open({ id, options, hasPermission, tools }) {
+    async open({ id, options, hasPermission, tools, scopedTask }) {
       const { sdk } = await load();
       if (!id || queries.has(id) || !sdk) throw driverHostError('native_driver_query_unavailable');
       const servers = [];
@@ -57,7 +57,7 @@ export function runClaudeSdkHost(load, link = process) {
           (options.mcpServers ??= {})[key] = config;
           servers.push(config);
         }
-        const query = nativeClaudeQuery(sdk, { prompt: readInput(id), options });
+        const query = nativeClaudeQuery(sdk, { prompt: readInput(id), options, scopedTask });
         queries.set(id, { query, iterator: query[Symbol.asyncIterator](), servers });
         return queryMethods.filter(method => typeof query[method] === 'function');
       } catch (error) {

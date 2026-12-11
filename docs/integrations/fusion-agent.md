@@ -9,7 +9,7 @@ Fusion 使用 RA MCP 的 `ra_read` 和 `ra_control`。提交目标、工作区�
 | 续做原工作 | 用 `fusion_submit` 传原 `work_id`、新 `prompt` 和新请求键，沿用原工作项与主会话。 |
 | `ra_control.fusion_update` | 用 `run_id`、`client_request_id` 和 `op`。可选 `stop`、`resume`、`reconcile`、`answer`。旧 `action` 仍可用，与等价的 `op` 共用原回执。 |
 
-提交回执确认入队。当前工作以 `works[].status=completed` 及该轮 `delivery` 为准。续做期间可能仍能看到上次交付。状态读取可用 `wait_ms` 等交付、阻塞或交互，单次上限 35 秒，触发条件后立即返回。到时仍在运行，可继续对同一 `work_id` 等待。用 `detail=true` 读原生 Attempt、工具调用和验收证据。需要恢复提交回执时，查询 `operation_status` 并沿用原请求键。遇到 `UNKNOWN`，用 `op=reconcile` 核对原生证据，证据不足时保留原 Attempt。
+提交回执确认入队。当前工作以 `works[].status=completed` 及该轮 `delivery` 为准。续做期间可能仍能看到上次交付。状态读取可用 `wait_ms` 等交付、阻塞或交互，单次上限 25 秒，触发条件后立即返回。到时仍在运行，可继续对同一 `work_id` 等待。用 `detail=true` 读原生 Attempt、工具调用和验收证据。需要恢复提交回执时，查询 `operation_status` 并沿用原请求键。遇到 `UNKNOWN`，用 `op=reconcile` 核对原生证据，证据不足时保留原 Attempt。
 
 PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理事项和最终交付。具备控制权限的 Agent 可用 MCP 处理待办。
 
@@ -32,29 +32,34 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 本地 Fusion Worker 按宿主和软件使用独立席位池。`fusionWorkerConcurrency` 配置每种软件的 Worker 并发上限，默认 3。普通 MCP/PWA 的席位独立计算。Fusion 主控按 `runId` 串行，同一轮可用 `wake=inline` 等待 Worker。主控只登记真实原生会话占用，同一 `session:<threadId>` 在普通任务、主控和 Worker 之间保持互斥。显式 `ask` 和原生沙箱继续生效。
 
-调用 `list_app_capabilities` 查看 `dispatch.fusion_workers`，或在 `list_cluster_overview` 看各节点的 `agents[].fusion_workers`。其中 `limit`、`in_use`、`remaining_slots` 和 `complete` 描述 Worker 池。普通席位继续显示在原字段中。
+调用 `list_nodes` 按应用、在线状态、有效访问或执行能力筛选目标。节点目录提供有时间戳的缓存观测。需要实际软件状态、模型和思考强度时，只对选中的节点调用 `list_app_capabilities`，传 `app`，按需增加 `detail:true` 和 `include_models:true`。其中 `dispatch.fusion_workers` 描述本地 Fusion Worker 池，远端 Worker 使用目标 Core 的普通席位。
 
-### 本地 Codex Worker 直接调用 Peer MCP
+### 本地 Codex Worker 通过 Hub 操作获授权节点
 
 新建工作项时用 `fusion_submit.peer_computers` 指定授权，例如 `{"<配对电脑ID>":"write"}`。主 Agent 派工或调用方预置 `batch.tasks` 时，在本地 Codex 任务的 `peerComputers` 中选择授权电脑 ID。该工作项的授权随原工作续做，新的工作项需要单独授权。此工作台的 MCP 控制沿用发起授权的调用方。普通本机任务无需这些字段。用 `worker_targets` 和 `target` 可另外选择在目标机启动原生 Worker 的流程。
 
-本地 Codex Worker 的原生会话临时挂载 `ra-peer`。为尚未实现该挂载的 Worker 指定 `peerComputers` 会在派工时返回 `fusion_worker_peer_unsupported`。它可用 `list_peer_computers` 看名称、路线和有效权限。调用 `ra_read` 或 `ra_control` 时把 `computer_id` 放在顶层。Relay 复用已配对的签名直连或带授权的 Hub Peer，并核对当前原生线程和 Attempt。工作结束后撤下工具通道。
+本地 Codex Worker 的原生会话临时挂载 `ra-peer`。为尚未实现该挂载的 Worker 指定 `peerComputers` 会在派工时返回 `fusion_worker_peer_unsupported`。它可用 `ra_read(action=list_nodes)` 看名称和有效权限，调用节点动作时把电脑 ID 放在顶层 `target`。Relay 使用当前 Hub 授权并核对原生线程和 Attempt。工作结束后撤下工具通道。
 
-- `access: "read"` 只允许发现和读取。`access: "write"` 还要求调用方对同一电脑授予 `write`，而且当前 Peer 路由允许控制。签名直连的目标 Relay 继续核对指纹、`agentControlDevice` 和 `agentWorkspaceRoot`，Hub 路由继续检查 `peer-grant`。每次调用都会复核源端工作项授权与当前配对。
+- `access: "read"` 只允许发现和读取。`access: "write"` 要求调用方对同一电脑授予 `write`，同时通过发起端和目标端的 Hub 策略。每次调用都会复核源端工作项授权与当前配对。
 - 读取、创建、哈希补丁、命令、终端、文件传输及普通远端任务控制使用同一 RA MCP 契约。文件传输的源端也须列入任务授权，并满足双端传输校验。`run_command` 与终端的起始目录受目标授权校验，命令仍以目标机宿主账号权限运行。只给确需控制的任务授予写权限。
 - 默认模式可在本轮 Worker 会话中直接使用已授权工具。显式 `ask` 保留原生审批，目标机上的原生任务审批继续生效。拒绝、丢失回执及目标机原始终态应分别处理。
-- 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，在同一个 `computer_id` 上调用 `ra_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `ra_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
+- 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，用原 `target` 调用 `ra_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `ra_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
 
-Hub 路线的实机验收覆盖 lihe 本地 Codex Worker 到 sysu 隔离 Relay 的读写、命令及断连后按原键取回回执。部署的实际配对路线见 [当前交接](../../HANDOFF.md)。
+历史 Hub 实测涵盖 lihe 本地 Codex Worker 到 sysu 隔离 Relay 的读写、命令及断连后按原键取回回执。本轮证据见 [当前交接](../../HANDOFF.md)。
 
-### 签名 Peer Worker
+### 目标 Core 上的原生 Worker
 
-在目标 Relay 核对发起机指纹并明确授权工作目录，在源 Relay 登记该 Peer 工作区。向 `fusion_submit` 传 `worker_targets`，将别名映射到已登记的工作区 ID，例如 `{"lab":"<工作区 ID>"}`。主 Agent 派工时为子任务设置 `target: "lab"`，并用目标工作区的相对路径填写 `scope`。目标 Relay 只开放已确认默认模型的 OpenCode Worker，原生运行在目标机。普通 Hub 配对与 Peer 工作区授权分别核验。
+主 Agent 可以在 `dispatch` 中用 `target: {target:"lab",workspace:"/authorized/project",app:"opencode"}` 选择当前工作项已有写授权的电脑。`lab` 可为电脑名或 ID，工作区按目标 Core 解析。`model` 和 `effort` 省略时沿用原生默认。预先指定的 `fusion_submit.worker_targets` 也可在派工时按别名引用。
 
-`access: "read"` 是默认值。`access: "write"` 的文件编辑仍要通过目标原生单次审批，在 `fusion_status.attention[].paths` 核对请求中的路径，按用户决定选择对应的 `next_call`。目标 Relay 检查请求归属、路径、符号链接与任务范围。Fusion 的远端 Worker 权限规则禁止 shell、外部目录与二次派工。
+- 受限 Worker 要求 `scoped_execution:true`。`access:"read"` 是默认值，`scope` 使用目标工作区相对路径。`access:"write"` 的编辑由原生工具请求单次审批。用 `fusion_status.attention[].paths` 核对实际路径，再选用户决定对应的 `next_call`。目标 Relay 检查目录、符号链接、权限与任务归属。Shell 和范围外工具禁用。
+- 需要原生 shell 或普通应用能力时，由调用方在本工作项的 `worker_targets` 里明确选择 `mode:"core"` 并绑定电脑、工作区和应用。主 Agent 用该别名派工。目标应用沿用普通 Core 任务的原生沙箱、权限和审批。受限 Worker 不会自动换到普通模式，派工描述中的路径和目标也不会替代原生权限检查。
 
-只读和写入任务完成后，源 Relay 对 `scope` 中最多四个显式路径尝试签名回读。回读证据限于授权工作区内、每个至多 2 KiB 的 UTF-8 文件。主 Agent 可核对片段或 SHA-256，再提交实际验收结论。Git 差异与未列名文件需要另行核对。
+目标 Core 提供任务终态和 `read_task_output`。主 Agent 可在当前 Hub 权限允许时调用 `read_file` 或 `transfer_file` 核对交付文件的内容和 SHA-256，再登记验收结论。目标 Core 使用普通任务队列，同一 native session 由 Core 统一占用。续接引用原 Core task 并保持原生工作区及路径范围。
 
-链路失联后用 `op=reconcile` 查原 Attempt。丢失提交回执时，先读目标 Relay 的原任务回执。目标也缺原生提交回执时，从原会话核对已登记的消息 ID 与输入摘要，证实后才补回提交身份。证据不足时保留 `UNKNOWN`。
+链路失联后沿原 Fusion Attempt 查账。丢失写入响应时按原 `client_request_id` 查询目标 Core 的 `operation_status`，或通过 `fusion_update(op=reconcile)` 对账 Fusion 已记录的操作。已有 task ID 时沿原目标观察。`task_observation.available=false` 表示观察中断，状态和原生归属保留。任务完成后如果输出暂不可读，继续核对原 task 的输出。无法确认的写入或原生结果记 `UNKNOWN`，沿原键核对。已确认失败可明确创建新 Attempt。使用独立 Core 动作时，已有失败 task 可按原 task ID 和新请求键调用 `retry_task`。历史签名 Peer 工作区、预设和任务只供追溯。
 
 正式状态、最新同题数据及证据路径见 [当前交接](../../HANDOFF.md)。此前自主拆分和两个隔离 Relay 的实测证据保存在 `_shots/fusion-followup-20261209/`，上一版 PWA 签名观察证据位于 `_shots/fusion-observer-20261209/`。
+
+## Worker 的执行目录和附加电脑
+
+Worker 的 `scope` 以实际执行目录为基准，可以填写该目录下的绝对路径。用 `target.workspace` 指定授权远端 Worker 的执行目录。在本机开发时用本机路径作为 `scope`，用 `peerGrants` 在同一请求按电脑 ID 指定附加权限。形如 `{"access":"read","paths":["/srv/project/input.json"]}` 的 grant 只允许访问指定路径。工作项创建时的 `peer_computers` 是上限，目标实际权限与原生审批继续生效。

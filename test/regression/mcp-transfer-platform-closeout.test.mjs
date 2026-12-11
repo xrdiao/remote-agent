@@ -1,3 +1,5 @@
+import { createHubAuthorityPolicy } from '../../server/hub/authority.mjs';
+import { enrollFixture } from './fixtures/hub-enrollment.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -33,11 +35,7 @@ test('identity advertises agent_transfer only where agentPath can run, and keeps
       assert.equal(on.mobile_proxy, mobile ? 'enabled' : undefined);
 
       const off = hubIdentityCapabilities({ control: false, mobile, platform });
-      assert.deepEqual(off.ra_control, []);
-      assert.equal(Object.hasOwn(off, 'file_transfer'), false, platform);
-      assert.equal(Object.hasOwn(off, 'agent_transfer'), false, platform);
-      assert.equal(off.mobile_proxy, mobile ? 'disabled' : undefined);
-      assert.deepEqual(off.ra_read, on.ra_read);
+      assert.deepEqual(off, on, 'authorization is centrally governed, not a local capability switch');
     }
   }
   assert.equal(hubIdentityCapabilities({ control: true }).agent_transfer === true, agentTransferSupported());
@@ -104,23 +102,23 @@ async function hubFixture(t) {
   t.after(async () => {
     for (const ws of sockets) ws.terminate();
     await hub.close();
-    store.close();
+    await store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
   await listen(hub.server, port);
-  const enroll = (id, publicKey, label = id) => {
-    const request = store.request('device', id, { code: store.createInvite('device'), key: publicKey, label });
-    store.decide(request.id, true);
+  const enroll = async (id, publicKey, label = id) => {
+    const request = await enrollFixture(store,'node',id,{alias:'node-'+id,inbound:'control',can_control_peers:true},{key:publicKey,label});
+    assert.equal(request.state, 'approved');
   };
   const advertise = async (label, capabilities) => {
     const id = randomBytes(8).toString('hex');
     const keys = hubKeyPair();
-    enroll(id, keys.publicKey, label);
+    await enroll(id, keys.publicKey, label);
     const ws = new WebSocket(issuer.replace('https:', 'wss:') + '/adapter', { ca });
     sockets.push(ws);
     const peer = collect(ws);
     const challenge = await waitForFrame(peer, frame => frame.type === 'challenge', label + ' challenge');
-    const identity = { computer_id: id, label, public_key: keys.publicKey, capabilities };
+    const identity = { computer_id: id, label, public_key: keys.publicKey, capabilities, manifest: { platform: 'linux', root: dir, relay_version: 'fixture' } };
     ws.send(JSON.stringify({ type: 'identify', protocol_version: HUB_VERSION, payload: identity,
       proof: signHubFrame('identify', challenge.nonce, identity, keys.privateKey) }));
     await waitForFrame(peer, frame => frame.type === 'registered', label + ' registered');
@@ -131,11 +129,14 @@ async function hubFixture(t) {
 
 // A signed peer-originated transfer_file invoke, as the receiving Relay forwards it.
 function agentRead(store, requester, origin, sourceId, sourcePath) {
+  const policy=createHubAuthorityPolicy(store,()=>true);
+  const subject=policy.nodeSubject({id:origin.id,key:origin.keys.publicKey},'ra:read ra:control');
+  const authority=policy.issue(subject,requester.id,'ra:read ra:control',{source:origin.id,sourceKey:hubDigest(origin.keys.publicKey)});
   const invoke = {
     type: 'call', tool: 'ra_control', request_id: randomUUID(), computer_id: requester.id,
     arguments: { action: 'transfer_file', params: { source_computer_id: sourceId, source_path: sourcePath,
       destination_path: 'copied-file.bin', client_request_id: randomUUID() } },
-    actor: { client: hubDigest(JSON.stringify(['ra-hub-peer-v1', origin.id, origin.keys.publicKey])).slice(0, 32),
+    actor: { authority, client: hubDigest(JSON.stringify(['ra-hub-peer-v3', origin.id, origin.keys.publicKey,origin.id,null])).slice(0, 32),
       scope: 'ra:read ra:control', kind: 'peer', computer_id: origin.id },
     expires: Date.now() + HUB_FRAME_LIFETIME,
   };
@@ -146,18 +147,18 @@ function agentRead(store, requester, origin, sourceId, sourcePath) {
   return request_id;
 }
 
-test('Hub routes agent reads only to sources whose identity advertises agent_transfer; PWA reads still reach them',
+test('Hub routes agent reads only to sources advertising agent_transfer and rejects legacy unsigned transfer reads',
   { timeout: 15000 }, async t => {
     const { store, enroll, advertise } = await hubFixture(t);
     const requester = await advertise('Receiving Linux relay',
       hubIdentityCapabilities({ control: true, mobile: false, platform: 'linux' }));
     const origin = { id: randomBytes(8).toString('hex'), keys: hubKeyPair() };
-    enroll(origin.id, origin.keys.publicKey, 'Originating peer');
-    store.grantPeer(origin.id, requester.id, 'ra:read ra:control');
+    await enroll(origin.id, origin.keys.publicKey, 'Originating peer');
+    await store.setNode(origin.id, { peer_targets: ['*'] });
 
     for (const platform of platforms) {
       const source = await advertise(platform + ' source', hubIdentityCapabilities({ control: true, mobile: false, platform }));
-      store.grantPeer(requester.id, source.id, 'ra:read');
+      await store.setNode(requester.id, { peer_targets: ['*'] });
       const sourcePath = './' + platform + '-file.bin';
       const request = agentRead(store, requester, origin, source.id, sourcePath);
       const reply = waitForFrame(requester, frame => frame.type === 'transfer_result' && frame.request_id === request,
@@ -177,16 +178,9 @@ test('Hub routes agent reads only to sources whose identity advertises agent_tra
 
       const ticket = randomUUID(), pwaRequest = randomUUID();
       requester.ws.send(JSON.stringify({ type: 'transfer_read', request_id: pwaRequest, computer_id: source.id, read: { ticket } }));
-      const forwarded = await waitForFrame(source, frame => frame.type === 'transfer_read' && frame.payload?.read?.ticket === ticket,
-        platform + ' forwarded PWA read');
-      assert.equal(forwarded.payload.destination, requester.id);
-      assert.equal(forwarded.payload.read.agent, undefined);
-      assert(verifyHubFrame('transfer_read', source.nonce, forwarded.payload, forwarded.proof, store.key().public));
-      const data = { name: platform + '-file.bin', size: 0, ticket };
-      source.ws.send(JSON.stringify({ type: 'result', request_id: forwarded.payload.request_id, data }));
       const pwaReply = await waitForFrame(requester, frame => frame.type === 'transfer_result' && frame.request_id === pwaRequest,
-        platform + ' PWA transfer_result');
-      assert.deepEqual(pwaReply.data, data);
-      assert.equal(pwaReply.error, undefined);
+        platform + ' rejected unsigned legacy read');
+      assert.equal(pwaReply.error, 'transfer_authorization_lost');
+      assert(!source.frames.some(frame => frame.type === 'transfer_read' && frame.payload?.read?.ticket === ticket));
     }
   });

@@ -1,7 +1,8 @@
 import { listWindows } from './windows.mjs';
-import { agentDefinitions, connectionAgentIds, isHeadlessAgent } from './agents/definitions.mjs';
+import { CONNECTION_AGENTS } from './agents/registry.mjs';
 
-const AGENTS = connectionAgentIds.filter(app => agentDefinitions[app]?.ui?.nativeLauncher);
+const launchers = new Map(CONNECTION_AGENTS.filter(agent => agent.definition.ui.nativeLauncher
+  && typeof agent.ui.adapter.launch === 'function').map(agent => [agent.id, agent.ui.adapter]));
 // An app already being launched never spawns a second process, across sessions too.
 // Later callers join the in-flight launch and get its result instead of silence.
 const inFlight = new Map();
@@ -23,8 +24,8 @@ export function takeLaunched(app) {
 // then re-probes so the connection overlay updates. Never awaits the caller's
 // command queue — callers run this detached.
 export function launchAgents(s, apps, probe) {
-  const requested = (Array.isArray(apps) ? apps : []).map(a => String(a).toLowerCase()).filter(a => AGENTS.includes(a));
-  const targets = Array.isArray(apps) && apps.length ? [...new Set(requested)] : AGENTS;
+  const requested = (Array.isArray(apps) ? apps : []).map(a => String(a).toLowerCase()).filter(a => launchers.has(a));
+  const targets = Array.isArray(apps) && apps.length ? [...new Set(requested)] : [...launchers.keys()];
   const fresh = targets.filter(a => !inFlight.has(a));
   if (fresh.length) {
     const p = runLaunchers(fresh).catch(() => fresh.map(app => ({ app, status: 'failed' })));
@@ -51,10 +52,10 @@ export function launchAgents(s, apps, probe) {
 
 // A headless agent starts per turn through its own runtime; there is nothing to launch.
 async function headlessAgents() {
-  const { getUiAdapter } = await import('./agents/registry.mjs');
-  return Promise.all(connectionAgentIds.filter(app => isHeadlessAgent(app) && !agentDefinitions[app]?.ui?.nativeLauncher).map(async app => {
+  const headless = CONNECTION_AGENTS.filter(agent => agent.ui.kind === 'headless' && !launchers.has(agent.id));
+  return Promise.all(headless.map(async ({ id: app, ui }) => {
     const report = [];
-    const found = await getUiAdapter(app).discover(report).catch(() => []);
+    const found = await ui.discover?.(report).catch(() => []) ?? [];
     return { app, status: found.length ? 'running' : 'missing', installed: found.length > 0, running: found.length > 0,
       launchSupported: false, ...(found.length ? {} : { reason: report[0]?.error || '未找到命令行' }) };
   }));
@@ -63,7 +64,7 @@ async function headlessAgents() {
 let detecting = null;
 // Installation checks reuse the launcher resolvers, without starting applications.
 export function detectAgents() {
-  if (!detecting) detecting = runLaunchers(AGENTS, true).then(async results => {
+  if (!detecting) detecting = runLaunchers([...launchers.keys()], true).then(async results => {
     return results.map(r => {
       return { ...r,
       installed: r.status === 'missing' ? false : ['installed', 'running', 'reused'].includes(r.status) ? true : null,
@@ -75,6 +76,5 @@ export function detectAgents() {
 }
 
 async function runLaunchers(apps, probe = false) {
-  const { getUiAdapter } = await import('./agents/registry.mjs');
-  return Promise.all(apps.map(app => getUiAdapter(app).adapter.launch(probe)));
+  return Promise.all(apps.map(app => launchers.get(app).launch(probe)));
 }

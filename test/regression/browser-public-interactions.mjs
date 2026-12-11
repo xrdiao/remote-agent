@@ -130,8 +130,8 @@ try {
   assert.equal(big.complete,true);
   assert.equal(big.matches[0].line,2);
   console.log('PASS MCP /mcp grep: match after 300000 UTF-8 bytes, complete=true');
-  const pairing = launch('pair', node, ['cli/devices.mjs', 'pair', '--headless', '--once-auto'], { env });
-  const pairLink = await waitFor(() => logs.pair.split('\n').find(line => line.startsWith(origin + '/#pair=')));
+  const pairing = launch('pair', node, ['cli/devices.mjs', 'pair', '--headless', '--once'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const pairLink = await waitFor(() => logs.pair.split('\n').find(line => line.startsWith(origin + '/#enroll=')));
   const profile = path.join(home, 'browser');
   launch('chrome','/opt/google/chrome/chrome',['--headless','--disable-gpu','--no-sandbox','--disable-background-networking',
     '--disable-component-update','--disable-sync','--no-first-run','--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
@@ -145,6 +145,8 @@ try {
     console.log('browser pre-pair diagnosis:', await browser.read("JSON.stringify([location.origin,document.title,document.readyState,typeof APP_VERSION])"));
     throw error;
   }
+  await waitFor(() => /核对后允许连接\?/.test(logs.pair));
+  pairing.stdin.write('y\n');
   const paired = "typeof currentComputer === 'function' && !!currentComputer()?.device && typeof pending !== 'undefined' && !pending";
   try { await browser.wait(paired, 'paired', 8000); }
   catch (error) {

@@ -22,11 +22,7 @@ export async function openRustExecutionCore(dataDir, options = {}) {
       const detachHost = installRustHostJournal(runtime);
       return { ...runtime, close() { detachHost(); return runtime.close(); } };
     }
-    const { installRustPeerJournal } = await import('./peer-ledger.mjs');
     const detachFusion = await installRustFusionJournal(runtime);
-    let detachPeer;
-    try { detachPeer = await installRustPeerJournal(runtime); }
-    catch (error) { detachFusion(); throw error; }
     installPwaTaskPipeline({ projectRoot, projectScope, computerId: () => options.computerId }, runtime);
     const events = await createRustTaskEvents(runtime);
     const detachHost = installRustHostJournal(runtime);
@@ -34,7 +30,6 @@ export async function openRustExecutionCore(dataDir, options = {}) {
       async close() {
         events.close();
         detachHost();
-        detachPeer();
         detachFusion();
         installPwaTaskPipeline(undefined);
         await runtime.close();

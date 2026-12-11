@@ -1,15 +1,18 @@
-export function createRustHubAuthority() {
-  const grants = new Map();
-  const key = authority => JSON.stringify([authority.authorization_ref, authority.device_id, authority.principal_id]);
+// Transient verifier callbacks are not an ACL or a durable grant. In a Hub
+// runtime the persisted signed context is checked by the connected Hub.
+export function createRustHubAuthority({verify}={}) {
+  const grants=new Map();
+  const key=authority=>JSON.stringify([authority.authorization_ref,authority.device_id,authority.principal_id]);
   return {
-    remember(authority, authorized) {
-      for (const [id, grant] of grants) if (!grant()) grants.delete(id);
-      if (typeof authorized !== 'function' || authorized() !== true) return false;
-      grants.set(key(authority), authorized);
-      return true;
+    remember(authority,authorized) {
+      if(typeof authorized!=='function'||authorized()!==true)return false;
+      if(verify)return Boolean(authority.hub_grant)&&verify(authority,false)===true;
+      for(const [id,grant] of grants)if(!grant())grants.delete(id);
+      grants.set(key(authority),authorized);return true;
     },
-    permits(authority) {
-      return grants.get(key(authority))?.() === true;
+    permits(authority,fresh=false) {
+      if(verify)return authority.hub_grant?verify(authority,fresh):false;
+      return grants.get(key(authority))?.()===true;
     },
   };
 }

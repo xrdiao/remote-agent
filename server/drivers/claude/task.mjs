@@ -237,6 +237,7 @@ export function createClaudeTaskAdapter(definition, {
 
   return {
     contractVersion: TASK_ADAPTER_VERSION,
+    scopedExecution: process.platform !== 'win32',
     async probeRuntime(context) {
       const catalog = await sessions(context);
       const unavailableReason = catalog.reason || catalog.runtimeReason;
@@ -402,7 +403,7 @@ export function createClaudeTaskAdapter(definition, {
         mode: 'start',
         native: {
           requestId, messageId, taskId: context.taskId, prompt: args.message, content, model, effort, fast,
-          sessionDefaultModel: stored.model, created: Boolean(created), authorizeProjectEdit, beforeSubmit: () => {
+          sessionDefaultModel: stored.model, created: Boolean(created), authorizeProjectEdit, scopedTask: args.native_scope, beforeSubmit: () => {
             scope(context, true);
             context.auth?.authorizeDispatch?.();
             context.auth?.beforeAction?.();

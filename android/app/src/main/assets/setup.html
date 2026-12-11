@@ -138,7 +138,6 @@ const S = {
     ok: '好',
     clip: '无法读取剪贴板，请长按输入框粘贴',
     empty: '请填写地址', https: '地址必须是 https', invalid: '地址格式不对',
-    manual: '手动配对码需要先进入网页入口，请扫码或粘贴配对链接',
     offTitle: '打不开', offText: '连不上 App 地址，请检查手机网络。', retry: '重试', change: '更换 App 地址'
   },
   en: {
@@ -152,7 +151,6 @@ const S = {
     ok: 'OK',
     clip: 'Cannot read the clipboard. Touch and hold the input to paste.',
     empty: 'Enter an address', https: 'The address must use https', invalid: 'That address is not valid',
-    manual: 'A manual pairing code needs the web address first. Scan the QR code or paste the pairing link.',
     offTitle: 'Can\'t open', offText: 'Cannot reach the app address. Check your phone\'s network.', retry: 'Retry', change: 'Change app address'
   }
 };
@@ -217,14 +215,13 @@ function submit() {
   const raw = $('gateInput').value.trim();
   if (!raw) return setErr('empty');
   const compact = raw.replace(/\s+/g, '');
-  if (/^[a-f0-9]{16}\.[\w-]{22}$/.test(compact)) return setErr('manual');
   let url;
   if (compact.startsWith('agentremote://')) {
     try {
       const u = new URL(compact);
       const a = u.searchParams.get('app'), d = u.searchParams.get('d');
-      if (!a || !a.startsWith('https://') || !d || !/^[\w-]+\.[\w-]+$/.test(d)) throw 0;
-      url = a + '#pair=' + d;
+      if (!a || !a.startsWith('https://') || !d || !/^[\w-]{1,2048}$/.test(d)) throw 0;
+      url = a + '#enroll=' + d;
     } catch (e) { return setErr('invalid'); }
   } else {
     try { url = normalize(raw); }

@@ -1,4 +1,8 @@
 import path from 'node:path';
-import { createReleaseManifest } from '../../lib/rust-provenance.mjs';
+import { createReleaseManifest, stageReleaseCandidate } from '../../lib/rust-provenance.mjs';
 
-console.log((await createReleaseManifest(path.resolve(process.argv[2] || '.'))).trimEnd());
+const [flag, staging] = process.argv.slice(2);
+const manifest = flag === '--candidate-snapshot'
+  ? await stageReleaseCandidate(process.cwd(), path.resolve(staging))
+  : await createReleaseManifest(path.resolve(flag || '.'));
+process.stdout.write(manifest);

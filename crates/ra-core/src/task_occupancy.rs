@@ -29,6 +29,8 @@ fn source_authority<'a>(task: &'a Value, operation: &'a Value) -> Result<Authori
         action: "get_task",
         authorization_ref,
         workspace_scope: None,
+        hub_grant: None,
+        hub_event_owner: None,
     })
 }
 

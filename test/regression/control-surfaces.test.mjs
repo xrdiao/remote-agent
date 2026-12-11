@@ -122,7 +122,7 @@ test('the shared control assets use the installed app shell version and are serv
   const { serveApp } = await import('../../server/http/static.mjs');
   const version = source('js/core.js').match(/const APP_VERSION = 'v(\d+)'/)[1];
   const html = source('index.html'), shell = source('sw.js');
-  for (const asset of ['glass-tokens.css', 'glass-fields.css', 'glass-controls.css', 'glass-composer.css', 'js/control-surfaces.js']) {
+  for (const asset of ['glass-tokens.css', 'glass-fields.css', 'glass-controls.css', 'glass-composer.css', 'js/control-surfaces.js', 'vendor/liquid-glass-engine.mjs']) {
     const ref = asset + '?v=' + version;
     assert(html.includes('"' + ref + '"'), ref);
     assert(shell.includes("'" + ref + "'"), ref);
@@ -136,4 +136,34 @@ test('the shared control assets use the installed app shell version and are serv
     await finished(response);
     assert.equal(Buffer.concat(chunks).toString('utf8'), source(asset));
   }
+});
+
+test('optical enhancement preserves CSS fallback, local assets and a single WebGL context', async () => {
+  const engine = source('vendor/liquid-glass-engine.mjs');
+  const controller = source('js/control-surfaces.js');
+  assert.match(engine, /MIT License/);
+  assert.match(engine, /bd3f6213581817b8f376e4183882c1b5e5683b1c/);
+  assert.equal([...engine.matchAll(/getContext\(['"]webgl2['"]/g)].length, 1);
+  assert.match(controller, /CAP = 6, SAMPLE_MS = 180/);
+  assert.match(controller, /motion\.matches && !transparency\.matches/);
+  assert.match(controller, /if \(!engine\) \{ failOpen\(\); return; \}/);
+  assert.match(controller, /drawn\(\) \{[\s\S]*?r\.sampled[\s\S]*?setAttribute\('data-glass-ready'/);
+  assert.match(controller, /lost:failOpen/);
+  assert.match(source('glass-controls.css'), /pointer-events: none !important/);
+  assert.match(source('css/overview.css'), /\.ov-card-actions \{[^}]*gap: 8px/);
+  const api = await import('../../app/vendor/liquid-glass-engine.mjs');
+  assert.equal(api.getGlassEngine(), null); // no browser/WebGL in offline Node
+  const spring = { x: 0, v: 0 };
+  for (let frame = 0; frame < 300; frame++) api.stepSpring(spring, 100, api.SPRINGS.slide, 1 / 60);
+  assert.deepEqual(spring, { x: 100, v: 0 });
+});
+
+
+test('disposable UI preferences recover from invalid JSON and mismatched types without writing storage', () => {
+  const values = new Map([['bad','{broken'], ['null','null'], ['arr','[]'], ['obj','{"x":1}'], ['bool','false']]);
+  const read = runInNewContext(source('js/ui-helpers.js') + '\nreadUiPreference', { store: { get: key => values.get(key), set() { throw Error('must not rewrite storage'); } } });
+  for (const key of ['bad','null','arr','bool','missing']) assert.equal(JSON.stringify(read(key)), '{}');
+  assert.equal(JSON.stringify(read('obj')), '{"x":1}');
+  assert.equal(JSON.stringify(read('obj',[])), '[]');
+  assert.equal(values.get('bad'), '{broken');
 });

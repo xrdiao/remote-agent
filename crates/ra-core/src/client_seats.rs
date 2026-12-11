@@ -16,18 +16,9 @@ fn shared_seats(db: &Connection, except: Option<&str>) -> Result<Vec<(String,Str
                   ELSE 'ordinary' END)
          FROM core_metadata AS owner, json_each(CASE WHEN owner.key LIKE 'fusion_capacity:%' OR owner.key LIKE 'document-capacity:%' THEN owner.value ELSE '[]' END) AS seat
          WHERE (owner.key LIKE 'fusion_capacity:%' OR owner.key LIKE 'document-capacity:%')
-           AND json_extract(seat.value,'$.occupies') <> 0 AND (?2 IS NULL OR owner.key<>?2)
-         UNION
-         SELECT coalesce(json_extract(payload,'$.job.app'),?1),
-                CASE WHEN coalesce(json_extract(payload,'$.job.threadId'),'') <> ''
-                     THEN 'session:' || json_extract(payload,'$.job.threadId')
-                     ELSE 'peer:' || id END, 'fusion'
-         FROM operations WHERE source='peer-native'
-           AND json_extract(payload,'$.job.phase') IN ('opening','open','stopped')
-           AND json_extract(payload,'$.job.terminal') IS NULL
-           AND json_extract(payload,'$.job.occupancyRelease') IS NULL
-           AND coalesce(json_extract(payload,'$.job.app'),?1) IS NOT NULL")?;
-    let values = query.query_map(params![crate::driver_catalog::catalog().legacy_peer_worker(), except],|row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+           AND json_extract(seat.value,'$.occupies') <> 0 AND (?1 IS NULL OR owner.key<>?1)
+")?;
+    let values = query.query_map(params![except],|row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
     Ok(values.collect::<std::result::Result<Vec<_>,_>>()?)
 }
 

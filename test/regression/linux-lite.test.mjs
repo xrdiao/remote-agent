@@ -12,7 +12,6 @@ import test from 'node:test';
 const isLinux = process.platform === 'linux';
 async function fixture(t) {
   const home = await fs.mkdtemp(path.join(tmpdir(), 'ra-linux-lite-'));
-  t.after(() => fs.rm(home, { recursive: true, force: true }));
   const work = path.join(home, 'work');
   await fs.mkdir(work);
   const e = http.createServer();
@@ -23,14 +22,14 @@ async function fixture(t) {
   const origin = 'http://127.0.0.1:' + port;
   const env = { PATH: '/usr/bin:/bin', HOME: home, USERPROFILE: home, RA_MCP_TEST_ROOT: work,
     RA_MCP_PUBLIC_URL: origin, PORT: String(port), RA_RUST_CORE_BIN: process.env.RA_RUST_CORE_BIN };
-  const child = spawn(process.execPath, ['server/linux-lite.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  const exited = once(child, 'exit');
-  let logs = '';
-  child.stdout.on('data', data => { logs += data; });
-  child.stderr.on('data', data => { logs += data; });
-  t.after(async () => {
+  let child, exited;
+  async function stop() {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     await exited;
+  }
+  t.after(async () => {
+    try { if (child) await stop(); }
+    finally { await fs.rm(home, { recursive: true, force: true }); }
   });
   const rq = (route, { body, headers, method } = {}) => new Promise((resolve, reject) => {
     const req = http.request(origin + route, { method: method ?? (body === undefined ? 'GET' : 'POST'),
@@ -48,12 +47,20 @@ async function fixture(t) {
     req.setTimeout(4000, () => req.destroy(Error('fixture request timed out')));
     req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body));
   });
-  const ready = Date.now() + 10000;
-  while (true) {
-    try { if ((await rq('/url.json')).code === 200) break; } catch {}
-    assert(Date.now() < ready && child.exitCode === null, logs);
-    await delay(20);
+  async function start() {
+    child = spawn(process.execPath, ['server/linux-lite.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    exited = once(child, 'exit');
+    let logs = '';
+    child.stdout.on('data', data => { logs += data; });
+    child.stderr.on('data', data => { logs += data; });
+    const deadline = Date.now() + 10000;
+    while (true) {
+      try { if ((await rq('/url.json')).code === 200) return; } catch {}
+      assert(Date.now() < deadline && child.exitCode === null, logs);
+      await delay(20);
+    }
   }
+  await start();
 
   async function pair(scope) {
     const pairing = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
@@ -69,7 +76,8 @@ async function fixture(t) {
       scope, code_challenge, code_challenge_method: 'S256', state: 'isolated-state' }));
     assert.equal(request.code, 200);
     const cookie = request.headers['set-cookie'][0].split(';')[0], tx = cookie.split('=')[1];
-    assert.equal((await rq('/oauth/pair', { headers: { cookie }, body: { code: pairing.pairingCode, tx } })).code, 202);
+    assert.equal((await rq('/oauth/pair', { headers: { cookie }, body: { code: 'legacy', tx } })).code, 404);
+    assert.equal((await rq('/oauth/consent', { headers: { cookie }, body: { tx } })).code, 202);
     const approval = { authorization: 'Approval ' + pairing.approval };
     const pending = await rq('/api/approval/requests', { headers: approval });
     const [{ id, code }] = pending.value.requests;
@@ -77,11 +85,23 @@ async function fixture(t) {
       body: { selections: [{ id, code }], approve: true } })).code, 200);
     const status = await rq('/oauth/status?tx=' + encodeURIComponent(tx), { headers: { cookie } });
     const authorizationCode = new URL(status.value.redirect).searchParams.get('code');
-    const token = await rq('/oauth/token', { headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'authorization_code', client_id, redirect_uri, code_verifier,
-        code: authorizationCode }).toString() });
-    assert.equal(token.code, 200);
-    return token.value.access_token;
+    const exchange = fields => rq('/oauth/token', { headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(fields).toString() });
+    const form = { grant_type: 'authorization_code', client_id, redirect_uri, code_verifier, code: authorizationCode };
+    assert.equal((await exchange({ ...form, client_id: 'unregistered' })).code, 401);
+    const different = await rq('/oauth/register', { body: { client_name: 'unrelated isolated client', redirect_uris: [redirect_uri] } });
+    assert.equal(different.code, 201);
+    assert.equal((await exchange({ ...form, client_id: different.value.client_id })).value.error, 'invalid_grant');
+    assert.equal((await exchange({ ...form, code_verifier: 'x'.repeat(43) })).value.error, 'invalid_grant');
+    assert.equal((await exchange({ ...form, resource: 'https://wrong.fixture/mcp' })).value.error, 'invalid_target');
+    const uses = await Promise.all([exchange(form), exchange(form)]);
+    assert.deepEqual(uses.map(row => row.code).sort(), [200, 400]);
+    const token = uses.find(row => row.code === 200).value;
+    const refresh = { grant_type: 'refresh_token', client_id, refresh_token: token.refresh_token };
+    assert.equal((await exchange({ ...refresh, resource: 'https://wrong.fixture/mcp' })).value.error, 'invalid_target');
+    const rotated = await Promise.all([exchange(refresh), exchange(refresh)]);
+    assert.deepEqual(rotated.map(row => row.code).sort(), [200, 400]);
+    return rotated.find(row => row.code === 200).value.access_token;
   }
   async function rpc(method, params, token) {
     const headers = { accept: 'application/json, text/event-stream',
@@ -95,11 +115,12 @@ async function fixture(t) {
     const result = await rpc('tools/call', { name, arguments: { action, params } }, token);
     return { ...result, payload: result.structuredContent || JSON.parse(result.content[0].text) };
   }
-  return { rq, rpc, pair, call, home, work };
+  return { rq, rpc, pair, call, home, work, async restart() { await stop(); await start(); },
+    revoke(id) { execFileSync(process.execPath, ['cli/devices.mjs', 'remove', id], { env }); } };
 }
 
 test('Linux Lite serves the reduced catalog and the original authenticated host operations', { skip: !isLinux }, async t => {
-  const { rq, rpc, pair, call, home, work } = await fixture(t);
+  const { rq, rpc, pair, call, home, work, restart, revoke } = await fixture(t);
   const token = await pair('ra:read ra:control');
   const { tools } = await rpc('tools/list', undefined, token);
   const [read, control] = tools.map(tool => tool.inputSchema.properties.action.enum);
@@ -109,13 +130,21 @@ test('Linux Lite serves the reduced catalog and the original authenticated host 
   assert.equal((await rq('/')).code, 404);
   assert.equal((await rq('/api/overview')).code, 404);
   assert.equal((await rq('/api/hub')).code, 401);
-  assert.equal((await call('submit_task', {}, token, 'ra_control')).payload.error, 'unknown_action');
+  const unavailable = (await call('submit_task', {}, token, 'ra_control')).payload;
+  assert.equal(unavailable.error, 'unsupported_tool_action');
+  assert.equal(unavailable.next_call, undefined);
 
   const readOnly = await pair('ra:read');
   const unauthorized = await rpc('tools/call', { name: 'ra_control',
     arguments: { action: 'run_command', params: { cwd: '.', command: 'true', client_request_id: 'not-authorized' } } }, readOnly);
   assert.equal(unauthorized.isError, true);
   assert.match(unauthorized._meta['mcp/www_authenticate'][0], /insufficient_scope/);
+  const deniedCommand = await rq('/api/command', { headers: { authorization: 'Bearer ' + readOnly },
+    body: { v: 1, action: 'run_command', params: { cwd: '.', command: 'true', client_request_id: 'not-authorized' } } });
+  assert.equal(deniedCommand.value.error, 'scope_required');
+  const wrongHost = await rq('/api/command', { headers: { authorization: 'Bearer ' + token, host: 'other.fixture.invalid' },
+    body: { v: 1, action: 'list_nodes' } });
+  assert.equal(wrongHost.code, 401);
 
   const write = { path: 'sample.txt', content: 'isolated file\n', client_request_id: 'file-create' };
   assert.equal((await call('create_file', write, token, 'ra_control')).payload.state, 'SUCCEEDED');
@@ -133,6 +162,22 @@ test('Linux Lite serves the reduced catalog and the original authenticated host 
   assert.equal(receipt.payload.operation_id, first.operation_id);
   assert.equal((await call('operation_status', { operation_id: first.operation_id }, readOnly)).payload.error, 'operation_not_found');
   assert.equal((await call('run_command', { ...command, command: 'true' }, token, 'ra_control')).payload.error, 'operation_id_conflict');
+
+  await restart();
+  const headers = { authorization: 'Bearer ' + token };
+  const readback = await rq('/api/command', { headers, body: { v: 1, action: 'operation_status',
+    params: { action: 'run_command', client_request_id: command.client_request_id } } });
+  assert.equal(readback.value.operation_id, first.operation_id);
+  const replay = await rq('/api/command', { headers, body: { v: 1, action: 'run_command', params: command } });
+  assert.equal(replay.value.operation_id, first.operation_id);
+  assert.equal(await fs.readFile(path.join(work, 'command.log'), 'utf8'), 'once\n');
+  assert.equal(first.device_id, undefined);
+  const audit = (await call('operation_status', { operation_id: first.operation_id, detail: true }, token)).payload;
+  assert.equal(audit.operation_id, first.operation_id);
+  assert(audit.device_id);
+  revoke(audit.device_id);
+  assert.equal((await rq('/api/command', { headers, body: { v: 1, action: 'operation_status',
+    params: { operation_id: first.operation_id } } })).code, 401);
 
   const data = path.join(home, '.agent-remote');
   await assert.rejects(fs.stat(path.join(data, 'ra-kernel.sock')), { code: 'ENOENT' });

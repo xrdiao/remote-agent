@@ -13,7 +13,7 @@ function statuses(browser, origin) {
   browser.cdp.on('Network.responseReceived', event => {
     previous?.(event);
     const url = new URL(event.response.url);
-    if (url.origin === origin && /^\/api\/(approval\/|pair$|entries\/status$)/.test(url.pathname))
+    if (url.origin === origin && /^\/api\/(approval\/|enrollment\/(?:request|status)$)/.test(url.pathname))
       rows.push({ route: url.pathname, status: event.response.status, at: Date.now() });
   });
   return rows;
@@ -28,7 +28,7 @@ export default [
   { id: 'connection.pairing-qr-denial-expiry', title: '真实机主二维码相册识别、精确拒绝和自然过期',
     refs: ['F02', 'F21'], mode: 'write', async run(c) {
       const { b, options } = c;
-      const { DATA_DIR, createPairing, consumePairing } = await import('../../../lib/auth.mjs');
+      const { DATA_DIR, createPairing, consumePairing, readState } = await import('../../../lib/auth.mjs');
       if (!b.mobile || options.appUrl !== 'http://127.0.0.1:3939/' || options.registryConfig.relay.dataDir !== DATA_DIR
           || options.targets?.connection?.pairingNegative !== true)
         throw new Unavailable('需要正式专用配对 Worker、明确 connection.pairingNegative 授权和可独立使用的机主配对窗口');
@@ -62,13 +62,14 @@ export default [
         });
         if (active) throw new Unavailable('打开临时页期间已有其他机主创建配对窗口');
         batch = createPairing(options.appUrl);
-        const ownerHttp = statuses(owner, origin), guestHttp = statuses(guest, origin);
-        const ownerPage = new URL('approve.html', options.appUrl);
+        const localPort = process.env.PORT || new URL(readState().localUrl).port;
+        const ownerPage = new URL('approve.html', 'http://127.0.0.1:' + localPort);
+        const ownerHttp = statuses(owner, ownerPage.origin), guestHttp = statuses(guest, origin);
         ownerPage.hash = batch.approval;
         try { await owner.cdp.send('Page.navigate', { url: ownerPage.href }); }
         catch { throw Error('机主授权窗口导航失败'); }
-        await owner.wait("document.querySelector('#qr')?.width===document.querySelector('#qr')?.height&&document.querySelector('#pairingCode')?.value", '真实机主授权页生成二维码');
-        c.equal(await owner.read("document.querySelector('#pairingCode').value"), batch.pairingCode, '二维码页面显示本轮配对码');
+        await owner.wait("document.querySelector('#qr')?.width===document.querySelector('#qr')?.height&&document.querySelector('#enrollmentLink')?.value", '真实机主授权页生成二维码');
+        c.equal(await owner.read("document.querySelector('#enrollmentLink').value"), batch.link, '二维码页面显示本轮登记链接');
         c.check(ownerHttp.some(r => r.route === '/api/approval/info' && r.status === 200), '得到同一机主窗口的真实授权信息');
         const bytes = await owner.read("document.querySelector('#qr').toDataURL('image/png').split(',')[1]");
         qr = path.join(c.directory, 'pairing-qr-private.png');
@@ -80,12 +81,11 @@ export default [
         if (!await guest.has('#gateScan')) throw new Unsupported('浏览器入口没有二维码识别');
         await guest.click('#gateScan', { settle: false });
         await guest.wait("!document.querySelector('#scanner').hidden", '扫码面板提供相册识别');
-        // Select the real rendered QR through the native file input. The QR
-        // can authenticate only this expiring batch and is removed immediately.
+        // Select the real rendered QR through the native file input. The QR locates the relay. The applicant still needs owner approval.
         await guest.files('#scannerFile', [qr]);
         const request = await guest.wait("pending?.requestId&&document.querySelector('#gateCode:not([hidden])')?{id:pending.requestId,code:document.querySelector('#gateCode').textContent}:null", '相册解码发起真实配对请求');
         await fs.unlink(qr); qr = null;
-        c.check(guestHttp.some(r => r.route === '/api/pair' && r.status === 202), '同一二维码对应待机主核对的真实配对回执');
+        c.check(guestHttp.some(r => r.route === '/api/enrollment/request' && r.status === 202), '同一二维码对应待机主核对的真实配对回执');
         const denial = `#requests .deny${by('data-request', request.id)}`;
         await owner.cdp.send('Page.bringToFront');
         const code = await owner.wait(`document.querySelector(${attr(denial)})?.closest('article')?.querySelector('.code').textContent`, '机主精确选中本轮请求');
@@ -102,13 +102,13 @@ export default [
         await expiredTab.cdp.send('Page.bringToFront');
         await expiredTab.cdp.send('Page.navigate', { url: options.appUrl });
         await expiredTab.wait("!document.querySelector('#gateEntry').hidden&&document.querySelector('#gateInput').placeholder", '过期验证临时页打开');
-        await expiredTab.fill('#gateInput', batch.pairingCode);
+        await expiredTab.fill('#gateInput', batch.link);
         await expiredTab.click('#gateBtn', { settle: false });
-        const reply = await expiredTab.wait(() => expiredHttp.find(row => row.route === '/api/pair'), '只提交一次旧配对码的真实响应');
-        c.equal(reply.status, 401, '过期配对码无法开始新的配对');
+        const reply = await expiredTab.wait(() => expiredHttp.find(row => row.route === '/api/enrollment/request'), '只提交一次旧登记链接的真实响应');
+        c.equal(reply.status, 401, '过期登记链接无法开始新的配对');
         await expiredTab.wait("!pending&&!authed&&loadComputers().length===0", '过期上下文仍无配对身份');
         return { requestId: request.id, qrSource: 'actual-owner-canvas-to-album', deniedHttp: 200,
-          expiresAt: batch.expires, expiredHttp: reply.status, attemptsAfterExpiry: expiredHttp.filter(r => r.route === '/api/pair').length };
+          expiresAt: batch.expires, expiredHttp: reply.status, attemptsAfterExpiry: expiredHttp.filter(r => r.route === '/api/enrollment/request').length };
       } finally {
         try {
           if (qr) await fs.rm(qr, { force: true });

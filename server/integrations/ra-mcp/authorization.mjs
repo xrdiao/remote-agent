@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, computerId, listDevices, needsTotp, pairingSession } from '../../../lib/auth.mjs';
-import { requestPairing, entryStatus } from '../../http/entries.mjs';
+import { DATA_DIR, listDevices, needsTotp, pairingSession } from '../../../lib/auth.mjs';
+import { requestPairing, entryStatus, redeemOAuthEntry } from '../../http/entries.mjs';
 import { clientIp } from '../../http/ratelimit.mjs';
 import { createReceiptTickets } from './receipt-tickets.mjs';
+import { hubPkceChallenge, validPkceVerifier as validPKCE } from '../../hub/enrollment.mjs';
 
 const AUTHORIZATION_VERSION = 2;
 const random = () => crypto.randomBytes(32).toString('base64url');
@@ -26,7 +27,6 @@ async function body(req,form=false) {
   }
   return Object.fromEntries(params);
 }
-const validPKCE=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43,128}$/.test(v);
 const validRedirect=s=>{
   try{const u=new URL(s);return !u.username&&!u.password&&!u.hash&&
     (u.protocol==='https:'||u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname));}
@@ -104,18 +104,27 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
     const name=db.clients.find(x=>x.id===id)?.name;
     return name==='Google'?'google':name==='ChatGPT'?'chatgpt':name?'other':'unknown';
   }
+  const subjectFor = (id,client) => {
+    const paired=findSubject(id);
+    return paired && (pairing ? paired.client===client : !paired.oauthClient || paired.oauthClient===client) ? paired : null;
+  };
+  const effectiveScope = (scope,paired) => pairing
+    ? scope.split(' ').filter(value=>paired.scope.split(' ').includes(value)).join(' ')
+    : scope;
   function token(req) {
     const raw=/^Bearer ([A-Za-z0-9_-]{20,160})$/.exec(req.headers.authorization||'')?.[1];
     if(!raw)return null;
     prune();const t=db.tokens.find(x=>x.version===AUTHORIZATION_VERSION&&x.kind==='access'&&same(x.hash,hash(raw)));
-    const paired=t&&findSubject(t.device);
-    return paired&&t.aud===resource?{device:paired,scope:t.scope,client:t.client}:null;
+    const paired=t&&subjectFor(t.device,t.client);
+    const scope=paired&&effectiveScope(t.scope,paired);
+    return paired&&scope&&t.aud===resource?{device:paired,scope,client:t.client}:null;
   }
   function hasGrant({ device: id, client }, allowsScope) {
     prune();
-    return !!findSubject(id) && db.clients.some(row => row.id === client)
+    const paired=subjectFor(id,client);
+    return !!paired && db.clients.some(row => row.id === client)
       && db.tokens.some(row => row.version === AUTHORIZATION_VERSION && row.kind === 'refresh'
-        && row.device === id && row.client === client && row.aud === resource && row.scope.split(/\s+/).some(allowsScope));
+        && row.device === id && row.client === client && row.aud === resource && effectiveScope(row.scope,paired).split(/\s+/).some(allowsScope));
   }
   const canSubscribe = owner => hasGrant(owner, scope => scope === 'ra:read' || scope === 'ra:control');
   const canDispatch = owner => hasGrant(owner, scope => scope === 'ra:control');
@@ -180,15 +189,13 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
     const markup='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RA MCP 配对</title></head>'+
     '<body style="font:16px system-ui;margin:5vh auto;max-width:520px;padding:24px;line-height:1.6">'+
     '<h2>配对 '+esc(c.name)+' 至 Remote Agent</h2>'+
-    (pairing ? '<p>向自建 Hub 的机主获取一次性配对码，并请机主核对后批准。无需 RA 账号。</p>' :
-      '<p>在目标电脑使用已有的 RA 配对功能生成手动配对码，输入此处。无需 RA 账号。</p>')+
+    '<p>请机主开启授权窗口并核对本次申请。' +(pairing ? '批准入口在 Hub 管理。' : '批准入口在电脑终端或本机授权窗口。')+ '</p>'+
     '<p>申请权限：'+(scope.split(' ').includes('ra:control')?'控制 Agent、文件和终端':'只读访问')+'</p>'+
-    '<form id="f"><input name="code" required autocomplete="off" style="width:92%;padding:10px" placeholder="电脑上显示的完整手动配对码">'+
-    '<button type="submit">申请配对</button></form><p id="s">'+(pairing ? '' : '请先在电脑上启动配对窗口。')+'</p>'+
+    '<form id="f"><button type="submit">申请授权</button></form><p id="s"></p>'+
     '<script nonce="'+nonce+'">const tx='+JSON.stringify(id)+';const f=document.getElementById("f"),s=document.getElementById("s");'+
-    'f.addEventListener("submit",async e=>{e.preventDefault();const code=new FormData(f).get("code");'+
-    'const r=await fetch("/oauth/pair",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({tx,code})});'+
-    'const x=await r.json();s.textContent=r.ok?"请在电脑上核对并批准，验证码："+x.confirmation:"配对失败："+x.error;'+
+    'f.addEventListener("submit",async e=>{e.preventDefault();'+
+    'const r=await fetch("/oauth/consent",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({tx})});'+
+    'const x=await r.json();s.textContent=r.ok?"请机主核对并批准本次授权请求"+(x.confirmation?"，核对码："+x.confirmation:""):"授权失败："+x.error;'+
     'if(r.ok){f.querySelector("button").disabled=true;poll();}});'+
     'async function poll(){const r=await fetch("/oauth/status?tx="+encodeURIComponent(tx));const x=await r.json();'+
     'if(x.state==="approved"&&x.redirect){location.assign(x.redirect);return;}'+
@@ -201,30 +208,30 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
     res.end(markup);
   }
   function txFor(req,id){const t=transactions.get(id);return t&&t.exp>Date.now()&&cookie(req)===t.id?t:null;}
-  function pair(req,res,value){
+  async function pair(req,res,value){
     if(limit(req))return error(res,'rate_limited',429);
-    const tx=txFor(req,value?.tx);if(!tx||tx.request)return error(res,'authorization_expired');
+    const tx=txFor(req,value?.tx);if(!tx||tx.request||tx.requesting)return error(res,'authorization_expired');
+    if(Object.keys(value||{}).some(key=>key!=='tx'))return error(res,'invalid_request');
     if(pairing){
-      const pending=pairing.begin(value?.code,tx);
-      if(!pending)return error(res,'invalid_or_expired_pairing_code',401);
+      tx.requesting=true;
+      let pending;
+      try { pending=await pairing.begin(tx,req); }
+      finally { tx.requesting=false; }
+      if(!pending)return error(res,'enrollment_not_open',403);
       tx.request=pending;
-      return json(res,202,{state:'pending',confirmation:pending.code});
+      return json(res,202,{state:'pending',request_id:pending.id});
     }
-    const [prefix,code,...extra]=String(value?.code||'').trim().split('.');
-    if(extra.length||prefix!==computerId()||!code)return error(res,'invalid_pairing_code',401);
-    const batch=pairingSession(code);
-    if(!batch)return error(res,'invalid_or_expired_pairing_code',401);
-    const {publicKey}=crypto.generateKeyPairSync('ec',{namedCurve:'prime256v1'});
-    const key=publicKey.export({format:'der',type:'spki'}).toString('base64url');
-    tx.request=requestPairing(batch,'MCP: '+tx.clientName,key,'RA MCP: '+new URL(tx.redirect).host);
+    const batch=pairingSession();
+    if(!batch||batch.publicKey)return error(res,'enrollment_not_open',403);
+    tx.request=requestPairing(batch,'MCP: '+tx.clientName,undefined,'RA MCP: '+new URL(tx.redirect).host,tx.challenge,tx.client);
     return json(res,202,{state:'pending',confirmation:tx.request.code});
   }
-  function status(req,res,url){
+  async function status(req,res,url){
     const tx=txFor(req,url.searchParams.get('tx'));
     if(!tx)return error(res,'authorization_expired',410);
     if(!tx.request)return json(res,200,{state:'waiting'});
     let result;
-    try{result=pairing ? pairing.status(tx.request.id) : entryStatus(tx.request.id,tx.request.secret);}
+    try{result=pairing ? await pairing.status(tx.request.id,tx) : entryStatus(tx.request.id,tx.request.secret);}
     catch{return error(res,'pairing_expired',410);}
     if(result.state==='denied'){
       const redirect=new URL(tx.redirect);
@@ -235,11 +242,12 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
       return json(res,200,{state:'denied',redirect:redirect.href});
     }
     if(result.state!=='approved')return json(res,200,{state:result.state});
-    if(!findSubject(result.device))return error(res,'pairing_revoked',403);
+    const paired=pairing && subjectFor(result.device,tx.client);
+    if(pairing&&!paired)return error(res,'pairing_revoked',403);
     if(!tx.code){
-      tx.code=random();
-      db.codes.push({version:AUTHORIZATION_VERSION,hash:hash(tx.code),client:tx.client,redirect:tx.redirect,scope:tx.scope,
-        challenge:tx.challenge,device:result.device,aud:resource,exp:Date.now()+60000});
+      tx.code=pairing ? random() : result.code;
+      db.codes.push({version:AUTHORIZATION_VERSION,hash:hash(tx.code),client:tx.client,redirect:tx.redirect,scope:effectiveScope(tx.scope,paired),
+        challenge:tx.challenge,...(pairing?{device:result.device}:{enrollment:tx.request.id}),aud:resource,exp:Date.now()+60000});
       persist();
     }
     const redirect=new URL(tx.redirect);
@@ -254,20 +262,23 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
     if(v.grant_type==='authorization_code'){
       row=db.codes.find(x=>x.version===AUTHORIZATION_VERSION&&same(x.hash,hash(String(v.code||''))));
       if(!row||row.client!==c.id||row.redirect!==v.redirect_uri||!validPKCE(v.code_verifier)||
-        !same(row.challenge,crypto.createHash('sha256').update(v.code_verifier).digest('base64url')))
+        !same(row.challenge,hubPkceChallenge(v.code_verifier)))
         return error(res,'invalid_grant');
-      db.codes=db.codes.filter(x=>x!==row);
     }else if(v.grant_type==='refresh_token'){
       row=db.tokens.find(x=>x.version===AUTHORIZATION_VERSION&&x.kind==='refresh'&&same(x.hash,hash(String(v.refresh_token||''))));
       if(!row||row.client!==c.id)return error(res,'invalid_grant');
-      db.tokens=db.tokens.filter(x=>x!==row);
     }else return error(res,'unsupported_grant_type');
     if (v.resource && v.resource !== row.aud) return error(res,'invalid_target');
-    if (!findSubject(row.device)) return error(res,'invalid_grant');
+    const paired=!pairing&&v.grant_type==='authorization_code'&&row.enrollment
+      ? redeemOAuthEntry(row.enrollment,c.id,v.code,v.code_verifier) : subjectFor(row.device,c.id);
+    const scope=paired&&effectiveScope(row.scope,paired);
+    if (!paired||!scope) return error(res,'invalid_grant');
+    if(v.grant_type==='authorization_code')db.codes=db.codes.filter(x=>x!==row);
+    else db.tokens=db.tokens.filter(x=>x!==row);
     const access=random(),refresh=random(),now=Date.now();
-    db.tokens.push({version:AUTHORIZATION_VERSION,kind:'access',hash:hash(access),client:c.id,device:row.device,aud:row.aud,scope:row.scope,exp:now+3600000});
-    db.tokens.push({version:AUTHORIZATION_VERSION,kind:'refresh',hash:hash(refresh),client:c.id,device:row.device,aud:row.aud,scope:row.scope,exp:now+30*86400000});
-    persist();return json(res,200,{access_token:access,refresh_token:refresh,token_type:'Bearer',scope:row.scope,expires_in:3600});
+    db.tokens.push({version:AUTHORIZATION_VERSION,kind:'access',hash:hash(access),client:c.id,device:paired.id,aud:row.aud,scope,exp:now+3600000});
+    db.tokens.push({version:AUTHORIZATION_VERSION,kind:'refresh',hash:hash(refresh),client:c.id,device:paired.id,aud:row.aud,scope,exp:now+30*86400000});
+    persist();return json(res,200,{access_token:access,refresh_token:refresh,token_type:'Bearer',scope,expires_in:3600});
   }
   async function handle(req,res,url,trace) {
     if(req.headers.host!==u.host)return error(res,'invalid_host',421);
@@ -287,8 +298,8 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
       if(trace)trace.client=clientKind(url.searchParams.get('client_id'));
       return authorize(req,res,url);
     }
-    if(req.method==='POST'&&route==='/oauth/pair'){
-      try{return pair(req,res,await body(req));}catch{return error(res,'pairing_request_failed');}
+    if(req.method==='POST'&&route==='/oauth/consent'){
+      try{return await pair(req,res,await body(req));}catch{return error(res,'pairing_request_failed');}
     }
     if(req.method==='GET'&&route==='/oauth/status')return status(req,res,url);
     if(req.method==='POST'&&route==='/oauth/token'){

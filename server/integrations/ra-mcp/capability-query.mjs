@@ -32,7 +32,7 @@ const knownSetup = [
   [/(?:authentication_required|authentication_failed|not logged in|please run \/login)/i, 'check_native_authentication'],
 ];
 function setupAction(reason) {
-  return knownSetup.find(([pattern]) => pattern.test(reason || ''))?.[1] ?? 'inspect_app_capabilities';
+  return knownSetup.find(([pattern]) => pattern.test(reason || ''))?.[1];
 }
 
 function transportSummary(legacy, compatibility, runtime) {
@@ -58,6 +58,7 @@ function transportSummary(legacy, compatibility, runtime) {
 
 export function agentReadiness(row) {
   return { app: row.app, ready: row.service_available, can_create_task: row.can_create_task,
+    ...(row.scoped_execution === true && { scoped_execution: true }),
     runtime_availability: row.runtime_availability,
     ...(row.transport_status?.length && { transport_status: row.transport_status }) };
 }
@@ -70,6 +71,7 @@ export function hostAgentsView({ agents, unavailable_agent_count = 0 }, detail) 
   const omitted = unavailable_agent_count + agents.length - ready.length;
   return { agents: ready.map(agent => ({
     app: agent.app, state: 'ready', dispatchable: agent.dispatchable,
+    can_create_task: agent.can_create_task, ...(agent.scoped_execution && { scoped_execution: true }),
     in_use: agent.in_use, available: agent.remaining_slots ?? agent.available,
     limit: agent.limit, caller_in_use: agent.caller_in_use,
     capacity_scope: agent.capacity_scope, limit_scope: agent.limit_scope,
@@ -95,7 +97,10 @@ export function appDecisionView(row) {
     dispatch, sessions } = row;
   const { state, authentication, next_action } = runtime_availability ?? {};
   const slots = dispatch && omitObservationDetails(dispatch);
-  return { app, name, available, task_submission_modes, approval_modes: appApprovalModes(app), ...(state && { runtime_availability: { state, authentication, next_action } }),
+  return { app, name, available, ...(row.execution_access !== 'read' && { task_submission_modes, approval_modes: appApprovalModes(app) }),
+    ...(state && { runtime_availability: { state, authentication, next_action } }),
+    ...(row.execution_access && { execution_access: row.execution_access }),
+    ...(row.scoped_execution === true && { scoped_execution: true }),
     session_count, sendable_session_count, ...(slots && { dispatch: slots }),
     ...(sessions && { sessions: sessions.map(omitObservationDetails) }) };
 }
@@ -117,10 +122,12 @@ export function capabilityRow({ definition, name }, report, { view, includeSessi
   const compatibility = compatibilityReport(app, report.compatibility || []);
   const reason = !nativeReady ? report.reason || legacyReason(actions) || limitations[0] || 'native_readiness_unconfirmed' : undefined;
   const authentication = report.auth?.state ?? (reason && setupAction(reason) === 'check_native_authentication' ? 'required' : undefined);
+  const nextAction = report.state === 'ready' ? undefined
+    : setupAction(reason) ?? (report.state === 'unavailable' ? 'choose_available_app' : undefined);
   const runtime = {
     state: report.state, ...(reason && { reason }), observed_at: report.observedAt,
     ...(authentication && { authentication }),
-    ...(report.state !== 'ready' && { next_action: setupAction(reason) }),
+    ...(nextAction && { next_action: nextAction }),
   };
   const transport_status = transportSummary(report.legacy, compatibility, runtime);
   const sendable = report.legacy
@@ -152,7 +159,7 @@ export function unavailableCapabilityRow({ definition, name }, reason, { view, i
   const { id: app, task: { capabilities, submissionModes = ['idle'] } } = definition;
   return {
     app, name: name ?? definition.name, approval_modes: appApprovalModes(app), available: null, service_available: null, can_create_session: null, can_create_task: null,
-    task_submission_modes: submissionModes, runtime_availability: { state: 'unknown', reason, next_action: 'inspect_app_capabilities' },
+    task_submission_modes: submissionModes, runtime_availability: { state: 'unknown', reason },
     session_count: null, sendable_session_count: null,
     ...(view === 'detail' && { static_capabilities: capabilities, effective_actions: effectiveActions(capabilities) }),
     ...(includeSessions && { sessions: [] }),

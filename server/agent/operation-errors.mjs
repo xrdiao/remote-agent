@@ -98,6 +98,7 @@ const codes = new Set([
   'task_archived_read_only', 'kernel_unavailable', 'ledger_owner_mismatch', 'kernel_write_conflict',
   'task_not_found', 'task_project_changed', 'task_project_mismatch', 'task_project_missing',
   'task_project_outside_paired_root', 'task_prompt_immutable', 'task_retry_not_safe', 'task_root_unavailable',
+  'invalid_native_task_scope', 'native_task_scope_unsupported', 'native_task_scope_unconfirmed', 'native_task_unavailable',
   'terminal_not_owned', 'tool_not_authorized', 'tool_not_found',
   'unknown_tool', 'unknown_workspace_kind', 'unsafe_devin_permission_command', 'unsafe_devin_permission_path',
   'unsafe_devin_permission_provider', 'unsafe_devin_permission_type', 'unsafe_permission_pattern', 'unsafe_permission_type',

@@ -138,10 +138,12 @@ function layoutFixture(nodes, pins = new Map()) {
   graph.canvas = { getBoundingClientRect: () => ({ width: w, height: h }) };
   graph.pins = pins;
   graph.svg = { attr() {} };
+  graph.circles = { classed() {} };
   graph.behavior = { extent() { return this; }, translateExtent() { return this; }, scaleExtent() { return this; } };
   graph.nodeSelection = {
     data: () => nodes,
-    select: () => ({ each: measure => nodes.forEach(node => measure.call({ getComputedTextLength: () => node.textWidth ?? 64 }, node)) }),
+    select: () => ({ text() { return this; },
+      each: measure => nodes.forEach(node => measure.call({ getComputedTextLength: () => node.textWidth ?? 64 }, node)) }),
     attr: (name, fn) => attributes.set(name, nodes.map(node => typeof fn === 'function' ? fn(node) : fn)),
   };
   graph.simulation = forceSimulation().stop().alphaDecay(.13).velocityDecay(.49)

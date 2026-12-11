@@ -697,7 +697,7 @@ function paintWorkdir(wd) {
 $('pickDir').onclick = async () => {
   if (!workdir) return;
   if (workdir.editable) return send({ t: 'workdir' });
-  if (!await ask('工作目录只能在新会话发出第一条消息之前更换。\n现在新建一个对话来更换吗？', '新建')) return;
+  if (!await ask('工作目录只能在新会话发出第一条消息之前更换。\n现在新建一个对话来更换吗？', '新建', true)) return;
   wantDir = true;
   send({ t: 'newProjectChat' });
 };
@@ -1235,7 +1235,7 @@ async function submitPermission(button) {
   const active = () => key === nativeCardKey(questionScope(), card.dataset.nativeCard) && button.isConnected
     && qnState?.nativeItems?.some(row => nativePermissionKey(row) === card.dataset.nativeCard) && !chatStale && !selectedConversation.navigation;
   if (!active() || nativeCardLocked(nativeCardStates.get(key))) return;
-  if (RISKY.test(actionLabel) && !await ask(`确定要点「${actionLabel}」吗？`, actionLabel)) return;
+  if (RISKY.test(actionLabel) && !await ask(`确定要点「${actionLabel}」吗？`, actionLabel, true)) return;
   if (!active() || nativeCardLocked(nativeCardStates.get(key))) return;
   submitNativeCommand(permissionSubmissions, key, { t: 'click', item, actionId, label: actionLabel, n: Number(button.dataset.n) },
     { item, actionId }, '正在提交审批…', finishPermission);
@@ -2107,7 +2107,7 @@ document.addEventListener('click', async e => {
     send(b.dataset.actionId === 'view-changes' ? { t: 'changes', turnId: b.dataset.item, sel: viewSel } : { t: 'changes' });
     return;
   }
-  if (RISKY.test(b.textContent.trim()) && !await ask(`确定要点「${b.textContent.trim()}」吗？`, b.textContent.trim())) return;
+  if (RISKY.test(b.textContent.trim()) && !await ask(`确定要点「${b.textContent.trim()}」吗？`, b.textContent.trim(), true)) return;
   b.closest('.btns')?.querySelectorAll('button').forEach(button => { button.disabled = true; });
   send({ t: 'click', item: b.dataset.item, n: Number(b.dataset.n), actionId: b.dataset.actionId, label: b.dataset.actionLabel, sel: viewSel });
   if (servicePermissionItem(b.dataset.item)) status('正在提交审批…');

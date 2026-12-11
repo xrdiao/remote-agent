@@ -1,22 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { subscribeTaskEvents, taskEventId } from '../core/driver.mjs';
+import { workspaceAllowsSession, workspaceRoot } from '../integrations/ra-mcp/workspace.mjs';
 import { DATA_DIR, addDevice, computerId, computerName, findDevice as findPairedDevice, listDevices,
   needsTotp, removeDevice, updateDevice } from '../../lib/auth.mjs';
 import { dispatchHubFrame, hubAdapterCapabilities } from '../integrations/ra-mcp/hub-adapter.mjs';
 import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
-  allowsPeerTool, deviceInvitePin, hubDigest, hubKeyPair, hubObject, hubPacket, hubUnknown, parseHubUrl, signHubFrame,
+  allowsPeerTool, hubDigest, hubKeyPair, hubObject, hubPacket, hubUnknown, parseHubUrl, signHubFrame,
   validComputerId, validHubSecret, validOperationId, validPeerInvocation, validPeerScope, validTransferRead, verifyHubFrame } from './protocol.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
+import { hubPkceChallenge } from './enrollment.mjs';
 import { createMobileRelay } from './mobile-relay.mjs';
+import { observeMcpServerBuild } from '../integrations/ra-mcp/protocol.mjs';
 import { agentTransferSupported } from '../http/transfer/agent-path.mjs';
 
 export const localHubBindingPath = dir => path.join(dir, 'hub-adapter', 'binding.json');
-export const hubIdentityCapabilities = ({ control, mobile, platform = process.platform, tools = hubAdapterCapabilities }) => ({
+export const hubIdentityCapabilities = ({ mobile, platform = process.platform, tools = hubAdapterCapabilities }) => ({
   ...tools, peer_invocation: true,
-  ...(mobile && { mobile_proxy: control ? 'enabled' : 'disabled' }),
-  ...(control ? { file_transfer: true, ...(agentTransferSupported(platform) && { agent_transfer: true }) } : { ra_control: [] }),
+  ...(mobile && { mobile_proxy: 'enabled' }),
+  file_transfer: true, ...(agentTransferSupported(platform) && { agent_transfer: true }),
 });
 const paired = id => listDevices().find(device => device.id === id && !needsTotp(device));
 const allowedScopes = new Set(['ra:read', 'ra:control', 'ra:read ra:control', 'ra:control ra:read']);
@@ -36,8 +41,27 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
   const delegatePath = path.join(path.dirname(bindingPath), 'mobile-delegates.json');
   let binding = readPrivateJson(bindingPath), delegates;
   if (binding) parseHubUrl(binding.url);
-  let socket, reconnect, code, transferReader, peerInvoker, status = 'disabled', devices = [], peerTargets = new Map(), attempt = 0;
-  let disposed = false;
+  let socket, reconnect, transferReader, peerInvoker, status = 'disabled', devices = [], peerTargets = new Map(), attempt = 0;
+  let inbound = 'off', canControlPeers = false, peerTargetSelectors = ['*'];
+  let disposed = false, authorityRequest, policyEpoch;
+  const leases=new Map();
+  const clearAuthority=()=>{leases.clear();authorityRequest=undefined;policyEpoch=undefined;};
+  const currentAuthority=(token,required='control')=>{
+    const lease=leases.get(token);
+    return Boolean(binding&&findDevice(binding.deviceId)&&status==='online'&&socket?.readyState===WebSocket.OPEN&&lease&&lease.epoch===policyEpoch
+      && lease.until>performance.now()&&(required==='read'||lease.control));
+  };
+  const rememberAuthority=(token,epoch,scope)=>{
+    if(typeof token!=='string'||token.length>8192||!Number.isSafeInteger(epoch)||!validPeerScope(scope))return false;
+    if(policyEpoch!==undefined&&epoch!==policyEpoch)return false;
+    policyEpoch=epoch;
+    if(leases.size>=512&&!leases.has(token))leases.delete(leases.keys().next().value);
+    leases.set(token,{epoch,until:performance.now()+30000,control:scope==='ra:read ra:control'});
+    return true;
+  };
+  const authorizeGrant=(token,{fresh=false,required='control'}={})=>fresh
+    ? authorityRequest?.(token,required)??Promise.resolve(false)
+    : currentAuthority(token,required);
   const persist = (value, file = bindingPath) => {
     hubPrivateDirectory(path.dirname(file));
     const temporary = file + '.' + randomUUID();
@@ -84,9 +108,11 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     socket = undefined;
     transferReader = undefined;
     peerInvoker = undefined;
+    clearAuthority();
     current?.terminate();
     devices = [];
     peerTargets.clear();
+    inbound = 'off'; canControlPeers = false; peerTargetSelectors = ['*'];
   };
   const connect = () => {
     if (!binding || disposed) return;
@@ -98,23 +124,99 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     const send = frame => {
       if (socket === ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame), () => {});
     };
-    let nonce, registered = false;
+    let nonce, registered = false, collecting = false, lastSnapshot, lastSnapshotAt = 0;
+    let eventCursor=0,eventReading=false,eventBatch,eventSent=0;
+    const eventNames=new Set(['task.completed','task.failed','task.cancelled','task.question_required','task.approval_required','task.blocked']);
+    const projectEvent=event=>({event_id:taskEventId(event),task_id:event.taskId,name:event.name,state:event.state,
+      ...(typeof event.previous_state==='string'&&{previous_state:event.previous_state}),
+      ...(typeof event.runId==='string'&&{run_id:event.runId}),
+      ...(typeof event.attemptId==='string'&&{attempt_id:event.attemptId}),
+      ...(typeof event.hub_event_owner==='string'&&{hub_event_owner:event.hub_event_owner})});
+    const sendBatch=()=>{
+      eventSent=performance.now();
+      send({type:'event_batch',payload:eventBatch,proof:signHubFrame('event_batch',nonce,eventBatch,current.privateKey)});
+    };
+    async function drainEvents(){
+      if(!registered||socket!==ws||!taskPort?.hubEvents||!findDevice(current.deviceId)||eventReading)return;
+      if(eventBatch){if(performance.now()-eventSent>3000)sendBatch();return;}
+      eventReading=true;
+      try{
+        const page=await taskPort.hubEvents(eventCursor);
+        if(socket!==ws||!registered||!Number.isSafeInteger(page?.cursor)||page.cursor<=eventCursor)return;
+        eventBatch={from:eventCursor,cursor:page.cursor,events:page.events
+          .filter(event=>event.taskId&&workspaceAllowsSession({workspace:event.project}))
+          .map(projectEvent)};
+        sendBatch();
+      }finally{eventReading=false;}
+    }
+    const flushEvents=()=>void drainEvents().catch(()=>{});
+    const eventTimer=setInterval(flushEvents,1000);
+    eventTimer.unref();
+    async function snapshot() {
+      if (!registered || collecting || abort.signal.aborted) return;
+      const device = findDevice(current.deviceId);
+      if (!device) return;
+      collecting = true;
+      const read = async (action, params) => {
+        const result = await dispatch({ type: 'call', tool: 'ra_read', arguments: { action, params } }, {
+          access: { device, scope: 'ra:read ra:control', client: 'hub-node-snapshot' },
+          authorized: () => socket === ws && !abort.signal.aborted && Boolean(findDevice(current.deviceId)),
+          signal: abort.signal, taskPort,
+        });
+        return toolPayload(result?.result);
+      };
+      try {
+        const [resources, page] = await Promise.all([read('get_host_resources', {}), read('list_tasks', { limit: 50 })]);
+        if (!resources || abort.signal.aborted) return;
+        const tasks = (page?.tasks ?? []).map(({ task_id, state }) => ({ task_id, state }));
+        const agents = (resources.agents ?? []).filter(agent => agent.ready === true || agent.state === 'ready')
+          .map(({ app, available, limit, scoped_execution, can_create_task }) =>
+            ({ app, ready: true, available, limit, scoped_execution, can_create_task }));
+        const payload = { hardware: { memory: resources.hardware?.memory, gpus: resources.hardware?.gpu },
+          tasks, agents, active_tasks: page?.active ?? resources.sessions?.active ?? 0,
+          waiting_approvals: page?.counts?.WAITING ?? resources.sessions?.waiting ?? 0 };
+        const encoded = JSON.stringify(payload);
+        if (encoded !== lastSnapshot || Date.now() - lastSnapshotAt >= 60000) {
+          lastSnapshot = encoded;
+          lastSnapshotAt = Date.now();
+          send({ type: 'node_snapshot', payload, proof: signHubFrame('node_snapshot', nonce, payload, current.privateKey) });
+        }
+      } finally { collecting = false; }
+    }
+    const publishSnapshot = () => { void snapshot().catch(() => {}); };
     let submitted = 0;
-    let lastHeard = Date.now();
-    const seen = new Map(), transferPending = new Map(), peerPending = new Map(), mobileSeen = new Map();
+    let lastHeard = performance.now();
+    const seen = new Map(), transferPending = new Map(), peerPending = new Map(), mobileSeen = new Map(), authorityPending=new Map();
     const mobile = mobileUrl && createMobileRelay({ localUrl: mobileUrl,
-      authorize: admin => Boolean(current.control && socket === ws && registered && findDevice(current.deviceId)
+      authorize: admin => Boolean(socket === ws && registered && findDevice(current.deviceId)
         && validHubSecret(admin?.id) && typeof admin.public === 'string' && typeof admin.label === 'string'),
       delegate: admin => mobileDelegate(current, admin), emit: event => send({ type: 'pwa_event', ...event }),
     });
+    const detachEvents = subscribeTaskEvents({
+      wants: () => false,
+      observes: () => false,
+      publish(event) {
+        if (!registered || socket !== ws || !event.taskId || !workspaceAllowsSession({ workspace: event.project })) return;
+        if(taskPort?.hubEvents)flushEvents();
+        else if (eventNames.has(event.name)) {
+          const payload = projectEvent(event);
+          send({ type: 'task_event', payload, proof: signHubFrame('task_event', nonce, payload, current.privateKey) });
+        }
+        publishSnapshot();
+      },
+    });
     const initial = setTimeout(() => ws.terminate(), 10000);
     const heartbeat = setInterval(() => {
-      if (Date.now() - lastHeard > 30000) ws.terminate();
+      if (performance.now() - lastHeard > 30000) ws.terminate();
+      else {
+        publishSnapshot();
+        for(const [token,lease] of leases) if(lease.until<=performance.now())leases.delete(token);
+      }
     }, 10000);
     heartbeat.unref();
     ws.on('error', () => {});
     ws.on('ping', () => {
-      lastHeard = Date.now();
+      lastHeard = performance.now();
       if (!findDevice(current.deviceId)) {
         status = 'local_authorization_revoked';
         ws.terminate();
@@ -122,13 +224,16 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     });
     ws.on('close', reason => {
       abort.abort();
+      detachEvents();
       mobile?.close();
       for (const settle of transferPending.values()) settle({ disconnected: true });
       for (const settle of peerPending.values()) settle();
+      for (const settle of authorityPending.values()) settle();
       clearTimeout(initial);
-      clearInterval(heartbeat);
+      clearInterval(heartbeat);clearInterval(eventTimer);
       if (socket !== ws) return;
       socket = undefined;
+      clearAuthority();
       transferReader = undefined;
       peerInvoker = undefined;
       devices = [];
@@ -140,7 +245,6 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
       if ([4400, 4403, 4406].includes(reason) || status === 'hub_identity_changed' || status === 'local_authorization_revoked') {
         status = ['hub_identity_changed', 'local_authorization_revoked'].includes(status)
           ? status : reason === 4406 ? 'unsupported_protocol_version' : 'device_not_paired';
-        code = undefined;
         return;
       }
       status = reason === 4401 ? 'approval_pending' : 'offline';
@@ -149,7 +253,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     });
     ws.on('message', async (raw, binary) => {
       if (binary || socket !== ws) return;
-      lastHeard = Date.now();
+      lastHeard = performance.now();
       let frame, payload;
       try {
         frame = JSON.parse(raw.toString());
@@ -157,19 +261,36 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         if (frame.type === 'challenge' && nonce === undefined) {
           if (frame.protocol_version !== HUB_VERSION || typeof frame.nonce !== 'string') return ws.close(4406);
           nonce = frame.nonce;
-          const capabilities = hubIdentityCapabilities({ control: current.control, mobile: Boolean(mobile), tools });
+          const capabilities = hubIdentityCapabilities({ mobile: Boolean(mobile), tools });
+          const build = await observeMcpServerBuild();
+          if (socket !== ws || abort.signal.aborted) return;
           const identity = {
-            computer_id: id(), label: name(), public_key: current.publicKey, capabilities,
-            ...(code && !current.hubKey ? { code } : {}),
+            computer_id: id(), label: name(), public_key: current.publicKey, capabilities, server_build: build,
+            manifest: { platform: process.platform, root: workspaceRoot(), relay_version: build?.package_version ?? 'unknown' },
+            ...(current.enrollment && { enrollment: {
+              challenge: hubPkceChallenge(current.enrollment.verifier),
+              ...(current.enrollment.id && { request_id: current.enrollment.id }),
+              ...(current.enrollment.code && { code: current.enrollment.code, code_verifier: current.enrollment.verifier }),
+            } }),
           };
           return send({ type: 'identify', protocol_version: HUB_VERSION, payload: identity,
             proof: signHubFrame('identify', nonce, identity, current.privateKey) });
         }
         if (!nonce) return ws.terminate();
+        if (frame.type === 'authorization_pending' && !registered && current.enrollment) {
+          const pub = current.hubKey || payload?.hub_key;
+          if (!validHubSecret(payload?.id) || payload.hub_key !== pub || !verifyHubFrame('authorization_pending', nonce, payload, frame.proof, pub))
+            return ws.terminate();
+          current.hubKey = pub;
+          current.enrollment.id = payload.id;
+          if (payload.state === 'approved' && typeof payload.code === 'string') current.enrollment.code = payload.code;
+          persist(current);
+          status = 'approval_pending';
+          return;
+        }
         if (frame.type === 'registered' && !registered) {
           const pub = current.hubKey || payload.hub_key;
           if (payload.computer_id !== id() || payload.hub_key !== pub
-              || (!current.hubKey && (typeof pub !== 'string' || hubDigest(pub) !== current.hubPin))
               || !verifyHubFrame('registered', nonce, payload, frame.proof, pub)) {
             status = 'hub_identity_changed';
             return ws.terminate();
@@ -181,11 +302,13 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             current.hubKey = pub;
           }
           clearTimeout(initial);
-          code = undefined;
+          if (current.enrollment) { delete current.enrollment; persist(current); }
           registered = true;
           status = 'online';
+          eventCursor=Number.isSafeInteger(payload.event_cursor)?payload.event_cursor:0;
+          flushEvents();publishSnapshot();
           attempt = 0;
-          transferReader = (computer_id, read, { authorization, signal } = {}) => new Promise((resolve, reject) => {
+          transferReader = (computer_id, read, { authorization, delegation, signal } = {}) => new Promise((resolve, reject) => {
             const request_id = randomUUID();
             const timeout = setTimeout(() => transferPending.get(request_id)?.({
               error: read.agent ? 'transfer_source_unavailable' : '读取源电脑传输数据超时',
@@ -200,7 +323,18 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             });
             signal?.addEventListener('abort', cancel, { once: true });
             if (signal?.aborted) return cancel();
-            send({ type: 'transfer_read', request_id, computer_id, read, ...(authorization && { authorization }) });
+            send({ type: 'transfer_read', request_id, computer_id, read, ...(authorization && { authorization }), ...(delegation && {delegation}) });
+          });
+          authorityRequest=(token,required)=>new Promise(resolve=>{
+            if(socket!==ws||!registered||!findDevice(current.deviceId)||typeof token!=='string'||authorityPending.size>=64)return resolve(false);
+            const request_id=randomUUID(),payload={request_id,authority:token,required};
+            const timeout=setTimeout(()=>authorityPending.get(request_id)?.(),3000);
+            authorityPending.set(request_id,value=>{
+              clearTimeout(timeout);authorityPending.delete(request_id);
+              if(!value?.allowed||socket!==ws||value.required!==required){leases.delete(token);return resolve(false);}
+              resolve(rememberAuthority(token,value.policy_epoch,required==='control'?'ra:read ra:control':'ra:read'));
+            });
+            send({type:'authority_check',payload,proof:signHubFrame('authority_check',nonce,payload,current.privateKey)});
           });
           peerInvoker = (invocation, signal) => {
             if (signal?.aborted) return hubUnknown(invocation.params?.operation_id);
@@ -217,7 +351,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
                 clearTimeout(timeout);
                 signal?.removeEventListener('abort', abort);
                 peerPending.delete(request_id);
-                resolve(result ?? hubUnknown(invocation.params?.operation_id));
+                resolve(result ?? (invocation.tool === 'ra_control' || invocation.action === 'operation_status'
+                  ? hubUnknown(invocation.params?.operation_id, invocation) : hubPacket({ error: 'device_disconnected' })));
               });
               signal?.addEventListener('abort', abort, { once: true });
               if (socket !== ws || ws.readyState !== WebSocket.OPEN) return peerPending.get(request_id)();
@@ -227,17 +362,33 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           return;
         }
         if (!registered) return ws.terminate();
+        if(frame.type==='event_ack'){
+          if(verifyHubFrame('event_ack',nonce,payload,frame.proof,current.hubKey)&&eventBatch
+            && payload.from===eventBatch.from&&Number.isSafeInteger(payload.cursor)&&payload.cursor>=0){
+            eventCursor=payload.cursor;eventBatch=undefined;flushEvents();
+          }
+          return;
+        }
         if (frame.type === 'directory') {
           if (verifyHubFrame('directory', nonce, payload, frame.proof, current.hubKey) && Array.isArray(payload.devices)) {
+            if(policyEpoch!==payload.policy_epoch){leases.clear();policyEpoch=payload.policy_epoch;}
+            inbound = payload.inbound;
+            canControlPeers = payload.can_control_peers === true;
+            peerTargetSelectors = Array.isArray(payload.peer_target_selectors) ? payload.peer_target_selectors : [];
             devices = payload.devices.filter(row => validComputerId(row?.computer_id) && typeof row.name === 'string'
               && typeof row.online === 'boolean').map(({ computer_id, name, online, file_transfer }) => ({ computer_id, name, online,
                 ...(file_transfer === true ? { file_transfer } : {}) }));
             peerTargets = new Map((Array.isArray(payload.peer_targets) ? payload.peer_targets : [])
               .filter(row => validComputerId(row?.computer_id) && validPeerScope(row.scope))
               .map(row => [row.computer_id, row]));
-            if (mobile && current.control && Array.isArray(payload.mobile_admins) && payload.mobile_admins.length <= 16
+            if (mobile && Array.isArray(payload.mobile_admins) && payload.mobile_admins.length <= 16
                 && payload.mobile_admins.every(validHubSecret)) pruneDelegates(current, payload.mobile_admins, mobile);
           }
+          return;
+        }
+        if (frame.type === 'authority_result') {
+          if(verifyHubFrame('authority_result',nonce,payload,frame.proof,current.hubKey))
+            authorityPending.get(payload.request_id)?.(payload);
           return;
         }
         if (frame.type === 'peer_result') {
@@ -266,7 +417,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           return;
         }
         if (frame.type === 'transfer_read') {
-          if (!current.control || !findDevice(current.deviceId) || payload?.computer_id !== id()
+          if (!findDevice(current.deviceId) || payload?.computer_id !== id()
               || !validOperationId(payload.request_id) || !validComputerId(payload.destination) || payload.destination === id()
               || !Number.isSafeInteger(payload.expires) || payload.expires <= Date.now()
               || !validTransferRead(payload.read) || !verifyHubFrame('transfer_read', nonce, payload, frame.proof, current.hubKey)) return;
@@ -276,7 +427,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             let data;
             if (payload.read.agent) {
               if (!/^[a-f0-9]{64}$/.test(payload.actorRef || '')) return;
-              const authorized = () => socket === ws && binding?.control === true && Boolean(findDevice(current.deviceId));
+              const authorized = () => socket === ws && Boolean(findDevice(current.deviceId));
               const deadline = AbortSignal.timeout(Math.max(1, payload.expires - Date.now()));
               data = await readAgentTransferSource(current.deviceId, payload.destination, payload.actorRef, payload.read,
                 authorized, AbortSignal.any([abort.signal, deadline]));
@@ -302,18 +453,22 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             || seen.has(payload.request_id)) return rejected('invalid_invocation');
         if (submitted >= HUB_PENDING_LIMIT || seen.size >= 1024) return rejected('device_busy');
         const actor = payload.actor;
-        if (!validHubSecret(actor?.client) || !allowedScopes.has(actor.scope))
+        if (!validHubSecret(actor?.client) || !allowedScopes.has(actor.scope) || !rememberAuthority(actor.authority,actor.policy_epoch,actor.scope))
           return rejected('authentication_required');
         const device = findDevice(current.deviceId);
         if (!device) {
           status = 'local_authorization_revoked';
           return ws.terminate();
         }
-        const scope = current.control ? actor.scope : 'ra:read';
-        const client = 'hub-' + hubDigest(JSON.stringify(actor.kind === 'peer'
+        const scope = actor.scope;
+        const nodeActor = actor.subject_kind === 'node';
+        if (!['principal','node'].includes(actor.subject_kind) ||
+            actor.event_owner !== (nodeActor ? 'peer:' + actor.client : actor.client)) return rejected('authentication_required');
+        const client = 'hub-' + hubDigest(JSON.stringify(nodeActor
           ? [current.hubKey, 'peer', actor.client] : [current.hubKey, actor.client]));
-        const operationOwner = actor.kind === 'peer' ? client : undefined;
-        const authorized = () => socket === ws && !abort.signal.aborted && Boolean(findDevice(current.deviceId));
+        const operationOwner = nodeActor ? client : undefined;
+        const authorized = () => socket === ws && !abort.signal.aborted && Boolean(findDevice(current.deviceId))
+          && currentAuthority(actor.authority,scope.includes('ra:control')?'control':'read');
         seen.set(payload.request_id, payload.expires);
         submitted++;
         try {
@@ -324,11 +479,12 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
               return readAgentTransfer(requestDevice, source, read, { ...options, authorization: { payload, proof: frame.proof } });
             },
           };
-          const authorizeBackground = () => binding?.control === true && binding.publicKey === current.publicKey
-            && binding.hubKey === current.hubKey && Boolean(findDevice(current.deviceId));
+          const authorizeBackground = () => binding?.publicKey === current.publicKey
+            && binding.hubKey === current.hubKey && Boolean(findDevice(current.deviceId))
+            && currentAuthority(actor.authority);
           const proof = payload.arguments?.params;
           const receiptTickets = proof?.receipt_ticket || proof?.cancel_ticket || proof?.write_ticket ? await getReceiptTickets?.() : undefined;
-          send(await dispatch(payload, { receiptTickets, access: { scope, client, device }, authorized,
+          send(await dispatch(payload, { receiptTickets, access: { scope, client, device, hub_grant:actor.authority, hub_event_owner:actor.event_owner }, authorized,
             signal: abort.signal, operationOwner, pairedHub, authorizeBackground, taskPort, pairedAuthority: true }));
         } finally { submitted--; }
       } catch {
@@ -339,27 +495,31 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
   };
   const canManage = device => !binding || binding.deviceId === device.id || !findDevice(binding.deviceId);
   const canInvoke = device => Boolean(binding && findDevice(binding.deviceId) && findDevice(device.id));
-  const canTransfer = (device, target) => binding?.deviceId === device.id && binding.control && Boolean(findDevice(device.id))
+  const canTransfer = (device, target) => binding?.deviceId === device.id && Boolean(findDevice(device.id))
     && status === 'online' && devices.some(row => row.computer_id === target && row.online && row.file_transfer);
-  const describe = device => !canManage(device) && !canInvoke(device) ? { state: 'managed_elsewhere' } : {
-    state: status, ...(canManage(device) && { url: binding?.url || defaultUrl }), control: Boolean(binding?.control),
+  const describe = device => !canManage(device) && !canInvoke(device) ? { state: 'managed_elsewhere', bound: Boolean(binding) } : {
+    state: status, bound: Boolean(binding), inbound, can_control_peers: canControlPeers,
+    peer_target_selectors: peerTargetSelectors,
+    ...(canManage(device) && { url: binding?.url || defaultUrl }),
     devices: devices.map(row => {
       const grant = peerTargets.get(row.computer_id);
       return { ...row, ...(row.computer_id === id() && { local: true }), ...(grant && { peer_scope: grant.scope }),
         peer_access: !grant?.supported ? 'none' : allowsPeerTool(grant.scope, 'ra_control') && grant.control ? 'control' : 'read' };
     }),
+    ...(binding?.enrollment?.id && canManage(device) && { authorization_request_id: binding.enrollment.id }),
     ...(binding && canManage(device) ? { binding_fingerprint: hubDigest(binding.publicKey).slice(0, 16) } : {}),
   };
   function readAgentTransfer(device, source, read, options) {
-    if (!binding?.control || !canInvoke(device)) throw Error('transfer_authorization_lost');
+    if (!canInvoke(device)) throw Error('transfer_authorization_lost');
     if (status !== 'online' || !transferReader) throw Error('transfer_source_unavailable');
     return transferReader(source, read, options);
   }
   const adapter = {
     describe,
+    authorizeGrant,
     canTransfer,
     readAgentTransfer,
-    async invokePeer(device, invocation, { signal, onUnsent } = {}) {
+    async invokePeer(device, invocation, { signal, onUnsent, scope } = {}) {
       if (!canInvoke(device)) return hubPacket({ error: 'hub_local_authorization_required' });
       if (!validPeerInvocation(invocation) || invocation.computer_id === id())
         return hubPacket({ error: 'invalid_peer_invocation' });
@@ -367,8 +527,13 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         onUnsent?.();
         return hubPacket({ error: 'hub_offline' });
       }
+      if (invocation.action === 'list_nodes' && invocation.tool === 'ra_read') {
+        const result = await peerInvoker({ ...invocation, task_scope: scope === 'ra:read' ? scope : invocation.task_scope }, signal);
+        return canInvoke(device) ? result : hubPacket({ error: 'hub_local_authorization_required' });
+      }
       const grant = peerTargets.get(invocation.computer_id);
       if (!grant) return hubPacket({ error: 'peer_grant_required' });
+      if (scope && !scope.split(' ').includes('ra:control') && (invocation.tool === 'ra_control' || invocation.action === 'describe' && invocation.params?.action && hubAdapterCapabilities.ra_control.includes(invocation.params.action))) return hubPacket({ error: 'scope_required' });
       if (!allowsPeerTool(grant.scope, invocation.tool)) return hubPacket({ error: 'scope_required' });
       const result = await peerInvoker(invocation, signal);
       const current = peerTargets.get(invocation.computer_id);
@@ -384,18 +549,16 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         if (binding && mobileUrl) pruneDelegates(binding, []);
         fs.rmSync(bindingPath, { force: true });
         stop();
-        binding = code = undefined;
+        binding = undefined;
         status = 'disabled';
-      } else if (input?.action === 'pair') {
+      } else if (input?.action === 'authorize') {
         if (binding) throw Error('hub_disconnect_before_pairing');
-        const hubPin = deviceInvitePin(input.code);
-        if (!hubPin || typeof input.control !== 'boolean')
-          throw Error('invalid_hub_pairing');
-        const fresh = { ...hubKeyPair(), url: parseHubUrl(input.url || defaultUrl), deviceId: device.id, control: input.control, hubPin };
+        if (input.code !== undefined) throw Error('invalid_hub_action');
+        const fresh = { ...hubKeyPair(), url: parseHubUrl(input.url || defaultUrl), deviceId: device.id,
+          enrollment: { verifier: randomBytes(32).toString('base64url') } };
         persist(fresh);
         binding = fresh;
         attempt = 0;
-        code = input.code;
         onPaired?.();
         connect();
       } else throw Error('invalid_hub_action');

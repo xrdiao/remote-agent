@@ -1,14 +1,18 @@
-import { FUSION_STATUS_WAIT_MS } from '../../fusion/contract.mjs';
+import { FUSION_STATUS_WAIT_MS, workerPlacement, workerPeerGrants } from '../../fusion/contract.mjs';
 import path from 'node:path';
+import { timing } from '../../task-timing.mjs';
 import { commandTimeout } from './command-timeout.mjs';
 import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskAddressCapability, taskAgentIds, taskSendModes, taskTransports } from '../../agents/definitions.mjs';
 import { taskStates } from '../../core/protocol.mjs';
 import { mcpPhoneSchemas, phoneTools, validateMcpPhoneArgs } from '../../phone/agent.mjs';
 import { NEW_TASK_APPROVAL_MODES } from '../../agent/new-task-approval.mjs';
+import { workerNativeActions } from '../../hub/action-registry.mjs';
 
 export const mcpOperationUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const text=(max=16000)=>({type:'string',minLength:1,maxLength:max});
 const integer = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
+
+export const observationWait = { ...integer(0, timing('task_long_poll')), default: 0 };
 
 const mutation={readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true};
 const reading={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true};
@@ -131,9 +135,11 @@ export const definitions=[
   ...pullActions,
   ...phoneDefinitions,
   withPolicy(tool('list_devices','List the paired RA computer represented by this server.'), { host: true }),
+  withPolicy(taskTool('list_nodes', 'Discover this computer and currently authorized Hub nodes. Filter by app, capability, targets, online or access.',
+    workerNativeActions[0].inputSchema.properties, []), { linuxLite: true }),
   withPolicy(tool('list_agents','Discover native agents available on this paired computer.'), { internal: true }),
   withPolicy(taskTool('get_host_resources', 'Read host hardware and ready Agents. Set detail=true for all Agents, installed models and skills.', { detail }), { linuxLite: true, observe: true, projection: 'hostResources' }),
-  withPolicy(taskTool('list_cluster_overview', 'Read a bounded overview of authorized computers and ready Agents. Prefer the target’s direct MCP entry (local=true). Use the paired direct route as a fallback. in_use counts host app occupancy, and available and limit describe the caller’s device app slots. Set detail=true for all Agents and readiness evidence.', { detail }), { linuxLite: true, observe: true }),
+  withPolicy(taskTool('list_cluster_overview', 'Collect cross-node resource diagnostics with explicit live probes. Use list_nodes for target selection and get_host_resources for one computer.', { detail }), { linuxLite: true, observe: true }),
   withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or read a work item by work_id alone. Use wait_ms to wait for delivery or a blocker. The view includes the current phase, Worker results and delivery. Set detail=true for native evidence.',
     { run_id: operation.operation_id, project_path: text(1024), work_id: operation.operation_id, detail,
       wait_ms: integer(0, FUSION_STATUS_WAIT_MS) }), { observe: true }),
@@ -143,13 +149,14 @@ export const definitions=[
     session_policy: { type: 'string', enum: ['reuse', 'new'] }, approval_mode: { type: 'string', enum: NEW_TASK_APPROVAL_MODES },
     peer_computers: { type: 'object', description: 'On new work only, authorize local Workers for specific paired computer IDs. Values are read or write.',
       additionalProperties: { type: 'string', enum: ['read', 'write'] } },
-    worker_targets: { type: 'object', description: 'Map a Worker target name to an existing authorized RA Peer workspace ID.' },
+    worker_targets: { type: 'object', description: 'Explicit Worker placements. Scoped execution is the default. mode=core authorizes a normal task with the native app’s permissions for this work.',
+      additionalProperties: { ...workerPlacement, properties: { ...workerPlacement.properties, mode: { type: 'string', enum: ['scoped','core'] } } } },
     batch: { type: 'object', description: 'Optional independent tasks already defined by the caller. Fusion starts them immediately and wakes the main Agent for verification.',
       additionalProperties: false, required: ['tasks'], properties: { tasks: { type: 'array', minItems: 1, maxItems: 24,
-        items: { type: 'object', required: ['goal', 'scope'], properties: { goal: text(), scope: { type: 'array', items: text(1024) },
-          workerId: text(160), target: text(50), access: { type: 'string', enum: ['read', 'write'] },
-          peerComputers: { type: 'array', minItems: 1, maxItems: 12, items: text(16) },
-          execution: { type: 'object', properties: { model: text(180), effort: text(60) } } } } } } },
+        items: { type: 'object', required: ['goal'], properties: { goal: text(), scope: { type: 'array', items: text(1024) },
+          workerId: text(160), target: { anyOf: [text(50), workerPlacement] }, access: { type: 'string', enum: ['read', 'write'] },
+          peerGrants: workerPeerGrants,
+          execution: { type: 'object', properties: { app: text(50), model: text(180), effort: text(60) } } } } } } },
     ...operation,
   }, ['prompt', 'operation_id'], mutation),
   taskTool('fusion_update', 'Stop, resume, reconcile or answer a pending Fusion question, plan or exact native interaction. Run fusion_status attention next_call after obtaining the user decision.', {
@@ -163,7 +170,7 @@ export const definitions=[
     native_action: { type: 'object', description: 'Compatibility payload for older next_call responses.' }, ...operation,
   }, ['run_id', 'operation_id'], mutation),
   withPolicy(taskTool('list_sessions','List authorized local sessions by recent activity, 10 per page by default. active_only includes running or waiting sessions. Use next_cursor with the same filters and limit.',sessionListInput), { projection: 'sessionPage' }),
-  withPolicy(taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. Settings takes kind. History is paged with next_before as before.',
+  withPolicy(taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. For view=settings, kind is required: model, effort, fast or permission. Use returned native values, not display labels. History is paged with next_before as before.',
     {...sess,detail,summary:{type:'boolean',default:false},view:{type:'string',enum:['history','summary','settings','queue','actions'],default:'history'},...setting,if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)), { session: true, inferWindow: true, projection: 'session', versioned: true, observe: true }),
   withPolicy(taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now. Grok Build supports idle and queue. Claude now requests text-only native priority next on a compatible SDK turn, including a turn owned by this task caller. Read the original operation_status for native_append with same_turn or next_turn and the native result UUID. UNKNOWN preserves the original ID for readback. Devin now may interrupt. Unsupported modes fail. For task events, use submit_task with the same thread_id.',{...sess,message:taskOptional(16000),when,...operation,
     attachments:{type:'array',maxItems:4,items:text(256000),description:'Claude direct send only. Inline PNG/JPEG/GIF/WebP or UTF-8 text data URLs.'},
@@ -175,14 +182,14 @@ export const definitions=[
   withPolicy(tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession), { internal: true, session: true, capability: 'nativeQueue' }),
   withPolicy(taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation), { session: true, capability: 'nativeQueue' }),
   diagnosticsRead,
-  withPolicy(taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Direct OAuth controllers can issue a read-only receipt ticket before a write with issue_receipt_ticket:true and the original action and client_request_id. Redeem with receipt_ticket on this computer over an authorized route. A ticket reads the stored receipt.',
-    { ...operation, action: text(160), client_request_id: clientRequestIdSchema, detail,
+  withPolicy(taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Direct OAuth controllers can issue a read-only receipt ticket before a write with issue_receipt_ticket:true and the original action and client_request_id. Redeem with receipt_ticket on this computer over an authorized route. A ticket reads the stored receipt. For in-progress receipts, follow next_call to wait for the next change.',
+    { ...operation, action: text(160), client_request_id: clientRequestIdSchema, detail, if_version: versionCondition, wait_ms: observationWait,
       issue_receipt_ticket: { type: 'boolean', description: 'Set true on the destination’s direct OAuth connection before sending the write.' },
       issue_cancel_ticket: { type: 'boolean', description: 'Set true on the destination’s direct OAuth connection with action=cancel_task, task_id and the intended cancellation client_request_id.' },
       ...taskId,
       prepare_write: { type: 'object', description: 'Parameters of a write to pre-authorize on this direct target. Supply action and its original client_request_id separately.' },
       receipt_ticket: { ...routeTicket, description: 'Private ticket for this original operation. Use without other receipt selectors.' },
-      receipt_request: { type: 'object', description: 'Original submit parameters for an automatic recovery check. Requires its prepared receipt ticket.' } }), { linuxLite: true, observe: true }),
+      receipt_request: { type: 'object', description: 'Original submit parameters for an automatic recovery check. Requires its prepared receipt ticket.' } }), { linuxLite: true, observe: true, longPoll: true, versioned: true }),
   withPolicy(taskTool('list_files', 'List up to 128 entries of an authorized directory by default. Use limit (1–512) to change the bound.', {
     ...file, limit: { ...integer(1, 512), default: 128 },
   }, ['path']), { host: true, workspaceFile: true }),
@@ -197,7 +204,7 @@ export const definitions=[
   withPolicy(tool('patch_file','Replace one exact text occurrence in an existing UTF-8 file up to 8 MiB. Read the relevant lines with read_file and pass its whole-file SHA-256. old_text must appear exactly once, including whitespace and line endings. Pass an empty new_text to delete the match.', {
     ...file, old_text: text(131072), new_text: taskOptional(131072), expected_sha256: sha256, ...operation,
   },mutation), { host: true, workspaceFile: true }),
-  withPolicy(taskTool('transfer_file','Copy a binary file through the existing authorized Hub connection. Call on the receiving Relay. Supply source_computer_id, source_path and destination_path; expected_sha256 is required to replace an existing target. Check progress with operation_status.',
+  withPolicy(taskTool('transfer_file','Copy a binary file through the existing authorized Hub connection. Call on the receiving Relay. Supply source_computer_id, source_path and destination_path; The destination parent directory must already exist; expected_sha256 is required to replace an existing target. Check progress with operation_status.',
     { source_computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$' },
       source_path: text(2048), destination_path: text(2048), expected_sha256: sha256, ...operation },
     ['source_computer_id', 'source_path', 'destination_path', 'operation_id'], mutation), { host: true, transfer: true, transferIdentity: true }),
@@ -214,16 +221,21 @@ export const definitions=[
   taskTool('read_terminal','Read an owned RA terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',
     { ...terminal, since_seq: integer(0, Number.MAX_SAFE_INTEGER), tail_lines: integer(1, 1000) }, ['terminal_id']),
   tool('close_terminal','Close a previously opened RA terminal.',{...terminal,...operation},mutation),
-  withPolicy(taskTool('list_app_capabilities', 'Read native agent readiness, task modes, and scheduler slots together. Select app to probe only that agent. Set detail=true for action and transport evidence. include_sessions=true includes authorized session rows. Use list_sessions for a paged directory.',
+  withPolicy(taskTool('list_app_capabilities', 'Read native readiness and task modes. Select app to inspect one driver. Supply project_path to resolve an authorized workspace on this target. Set detail=true for native action evidence.',
     { detail, app: sess.app, if_version: versionCondition,
+      project_path: taskInput.project_path, include_models: { type: 'boolean', description: 'Read the selected app’s native model catalog. Requires app.' },
       include_sessions: { type: 'boolean', default: false } }), { versioned: true, observe: true, projection: 'appCapabilities' }),
   withPolicy(taskTool('list_task_unknown_sources','Count current UNKNOWN task records owned by this paired device, grouped by app, phase, timing window and reason. Historical records without an origin report legacy. Does not read or mutate native sessions.',{app:sess.app},[]), { internal: true }),
   withPolicy(taskTool('list_dispatch_capacity','Read scheduler seats by app. Available seats do not imply native readiness. Use list_app_capabilities for executability. Set detail=true for holders and evidence.',{app:sess.app,detail},[]), { internal: true }),
   withPolicy(taskTool('create_task','Create only. Use start_task on the returned task_id when execution is authorized and ready. ' + taskRouteHelp + ' ' + newTaskApprovalHelp,taskInput,['app','project_path','prompt','operation_id'],mutation), { internal: true, newTask: true, receipt: 'task' }),
-  withPolicy(taskTool('submit_task','Submit a prompt with app and project_path, or continue_task_id. Use a stable client_request_id. RA reuses a matching idle session and queues authorized work.',
-    {...taskInput,exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation), { newTask: true, continuation: true, receipt: 'task', routedWriteOrder: 1, recoveryTicket: true }),
+  withPolicy(taskTool('submit_task','Submit a prompt with app and project_path, or continue_task_id. Use a stable client_request_id. RA reuses a matching idle session and queues authorized work. When continuing an owned task or selecting an explicit thread, omit approval_mode; existing native approval settings are retained. Do not combine continue_task_id with session_policy=new.',
+    {...taskInput, exact_project: { type: 'boolean', description: 'For a paired target, require the canonical project returned by list_app_capabilities to remain the same at submission.' },
+    native_scope: { type: 'object', additionalProperties: false, required: ['access','paths'],
+      properties: { access: { type: 'string', enum: ['read','write'] },
+        paths: { type: 'array', minItems: 1, maxItems: 64, items: text(320) } } },
+    exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation), { newTask: true, continuation: true, receipt: 'task', routedWriteOrder: 1, recoveryTicket: true }),
   withPolicy(taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation), { internal: true, receipt: 'task' }),
-  withPolicy(taskTool('get_task','Read the original task_id and any current pending approval. Terminal tasks include a bounded ledger output preview for business verification. state_source identifies the ledger, archive or a correlated native observation; updated is the ledger write time. Set detail=true for native IDs and evidence. For UNKNOWN follow recovery guidance on the original ID.',{...taskId,detail,if_version:versionCondition},['task_id']), { projection: 'task', longPoll: true, versioned: true, observe: true }),
+  withPolicy(taskTool('get_task','Read the original task and its pending approval or terminal output preview. Follow next_call to wait for a change on the same task without polling. Set detail=true for native IDs and evidence. For UNKNOWN recover on the original ID.',{...taskId,detail,if_version:versionCondition},['task_id']), { projection: 'task', longPoll: true, versioned: true, observe: true }),
   withPolicy(taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Filter by app, project_path, project_match or state. Reuse the filters, order and limit with next_cursor. Counts cover all ledger matches. Pass app for its dispatch slots, or include_capacity=true for every app. Use detail=true for full records.',taskListInput,[]), { projection: 'taskPage', versioned: true }),
   withPolicy(taskTool('list_task_occupancy','List redacted local dispatch holders across all paired and former devices. Requires ra:control. The ledger state is a candidate for verification, not proof of native activity or staleness.',
     {app:sess.app, limit:integer(1,100), after:taskId.task_id},[]), { localControl: true }),
@@ -341,6 +353,8 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
     const byId = args.operation_id !== undefined;
     const request = args.action !== undefined && args.client_request_id !== undefined;
     const validCancel = issuingCancel && args.issue_cancel_ticket === true && args.action === 'cancel_task' && args.task_id !== undefined;
+    if ((issuingReceipt || issuingCancel || preparingWrite) && (args.if_version !== undefined || args.wait_ms !== undefined))
+      throw Error('invalid_receipt_reference');
     if (!ticket && args.receipt_request !== undefined) throw Error('invalid_receipt_reference');
     if (ticket ? ['operation_id', 'action', 'client_request_id', 'issue_receipt_ticket', 'issue_cancel_ticket', 'task_id', 'prepare_write'].some(key => args[key] !== undefined)
       : byId ? args.client_request_id !== undefined || issuingReceipt || issuingCancel || preparingWrite || args.task_id !== undefined

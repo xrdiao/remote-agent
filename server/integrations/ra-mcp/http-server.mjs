@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import { createCommandDispatch } from '../../command.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DATA_DIR } from '../../../lib/auth.mjs';
+import { toolPayload } from '../../../lib/mcp-tool-result.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -14,7 +16,7 @@ const HEADERS = {'cache-control':'no-store','x-content-type-options':'nosniff','
 
 // Temporary opt-in diagnostics, activated only by a local, time-bounded marker.
 // Do not log arbitrary client-supplied strings, URLs, headers, payloads, IDs or error messages.
-const TRACE_ROUTES = new Set(['/mcp','/oauth/register','/oauth/authorize','/oauth/pair','/oauth/status','/oauth/token',
+const TRACE_ROUTES = new Set(['/mcp','/oauth/register','/oauth/authorize','/oauth/consent','/oauth/status','/oauth/token',
   '/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp',
   '/.well-known/oauth-authorization-server','/.well-known/openid-configuration']);
 const TRACE_METHODS = new Set(['initialize','notifications/initialized','tools/list','tools/call','ping',
@@ -202,6 +204,15 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
   const catalog = catalogForTools(definitions);
   const instructions = mcpGuidance(definitions);
   const receiptTickets = auth.receiptTickets && { ...auth.receiptTickets, originTransferTransport: getPairedHub };
+  const invoke = (access, name, args, context) => {
+    const { authorized, signal } = context;
+    return dispatch(access, name, args, {
+      ...context, describedTools: definitions, receiptTickets, taskPort, pairedHub: getPairedHub?.(),
+      eventCall: events?.callTool && ((action, params) => events.callTool(action, params, access,
+        () => authorized() && !signal.aborted, signal)),
+    });
+  };
+  const command = createCommandDispatch({ dispatch: invoke, definitions });
   const build = observeMcpServerBuild();
   async function handle(req,res,url) {
     const trace=beginTrace(req,res,url);
@@ -238,14 +249,20 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
       tools:definitions.filter(tool=>!access||canWrite||tool.annotations.readOnlyHint),
       _meta:{[DISCOVERY_META]:discovery},
     }));
-    const oauthRequired=(scope,error='invalid_token')=>({
-      content:[{type:'text',text:'Connect and approve this Remote Agent device to use this tool.'}],
-      isError:true,
-      _meta:{'mcp/www_authenticate':[
-        'Bearer resource_metadata="'+auth.issuer+'/.well-known/oauth-protected-resource", error="'+error+
-        '", error_description="Remote Agent device pairing required", scope="'+scope+'"'
-      ]}
-    });
+    const oauthRequired=(scope,error='invalid_token')=>{
+      const needsControl = error === 'insufficient_scope';
+      const description = needsControl ? 'Remote Agent control scope required' : 'Remote Agent device pairing required';
+      return {
+        content:[{type:'text',text:needsControl
+          ? 'This connection has read access. Ask the owner to grant ra:control to use this tool.'
+          : 'Connect and approve this Remote Agent device to use this tool.'}],
+        isError:true,
+        _meta:{'mcp/www_authenticate':[
+          'Bearer resource_metadata="'+auth.issuer+'/.well-known/oauth-protected-resource", error="'+error+
+          '", error_description="'+description+'", scope="'+scope+'"'
+        ]}
+      };
+    };
     const cancellation = new AbortController();
     res.once('close', () => cancellation.abort());
     const verifyToken = () => {
@@ -268,15 +285,14 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
       if(!access)return oauthRequired(required);
       if(name==='ra_control'&&!canWrite)return oauthRequired(required,'insufficient_scope');
       const signal = AbortSignal.any([cancellation.signal, context.signal]);
-      const stillAuthorized = () => !signal.aborted && authorized();
-      const result = await dispatch(access,name,args,{
-        signal, authorized, authorizeBackground, describedTools: definitions, receiptTickets, taskPort,
-        eventCall: events?.callTool && ((action, params) => events.callTool(action, params, access, stillAuthorized, signal)),
-        pairedHub: getPairedHub?.(),
-      });
+      const result = await invoke(access, name, args, { signal, authorized, authorizeBackground });
+      // JSON action outcomes carry recovery information even when the action was rejected.
+      // Reserve the transport error flag for failures without a usable outcome and OAuth challenges.
+      const outcome = result.isError && !result._meta?.['mcp/www_authenticate'] && typeof toolPayload(result)?.error === 'string'
+        ? { ...result, isError: false } : result;
       if (name === 'ra_read' && args.action === 'describe')
-        return { ...result, _meta: { ...result._meta, [DISCOVERY_META]: discovery } };
-      return result;
+        return { ...outcome, _meta: { ...outcome._meta, [DISCOVERY_META]: discovery } };
+      return outcome;
     });
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     try {
@@ -291,5 +307,5 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
       else res.once('close',()=>sdk.close().catch(()=>{}));
     }
   }
-  return {handle,auth:{ ...auth, receiptTickets },manualWakeup:events?.manualWakeup,close() { workDiagnostics.close(); events?.close(); }};
+  return {handle,command,auth:{ ...auth, receiptTickets },manualWakeup:events?.manualWakeup,close() { workDiagnostics.close(); events?.close(); }};
 }

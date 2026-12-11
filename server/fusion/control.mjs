@@ -7,7 +7,8 @@ import { insidePath, localFilePath, pathKey } from '../../lib/platform.mjs';
 import { workspaces } from '../../lib/files.mjs';
 import { commitFusion, fusionProject, fusionEffect, newFusionAttempt, fusionAttemptWorkIds, NATIVE_UNSETTLED } from './state.mjs';
 import { FUSION_TIERS, validateExecution, validateCost, fusionModelView } from './cost.mjs';
-import { remotePeerProject, peerFusionProjects, verifyRemotePeerProject } from './remote-peer.mjs';
+import { hubWorkerTarget, verifyHubWorkerProject } from './hub-worker.mjs';
+import { peerFileScopePath, peerGrantAccess } from './peer-tools.mjs';
 import { fusionProviders } from '../agents/registry-access.mjs';
 import { indexFusionRun } from './run-index.mjs';
 import { LEGACY_FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, normalizeFusionRead, validateFusionAction, validateFusionSnapshot } from './contract.mjs';
@@ -149,9 +150,9 @@ function taskMemory(task) {
 }
 export function fusionWorkspaceView(controller, query = {}, providers = fusionProviders) {
   if (query.view === 'dispatch') return {
-    project: controller.project, peerWorkspaces: peerFusionProjects(), tier: FUSION_TIERS[controller.tier], budget: controller.budget,
+    project: controller.project, tier: FUSION_TIERS[controller.tier], budget: controller.budget,
     works: controller.works.filter(work => !['completed', 'stopped'].includes(work.status))
-      .map(work => ({ id: work.id, title: work.title, status: work.status, read: workspaceRead('work', work.id) })),
+      .map(({ id, title, status, workerTargets }) => ({ id, title, status, workerTargets, read: workspaceRead('work', id) })),
     agents: controller.agents.map(agent => {
       const { assignment, project } = workerResource(controller, agent);
       return { id: agent.id, label: agent.label, status: agent.status, app: assignment?.app, projectId: project?.id,
@@ -197,20 +198,20 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
   }
   if (query.view === 'worker' && !controller.agents.some(row => row.id === query.id)) throw new FusionControlError('Worker 不存在', 'input.id', '默认agents索引中的真实id，复制其read', { action: 'read_workspace' });
   const sources = selectedWork && currentPlan(selectedWork)?.confirmed ? workSources(controller, selectedWork.id) : null;
-  const result = { ...common, peerWorkspaces: peerFusionProjects(), main: { app, model, effort, bindingId },
+  const result = { ...common, main: { app, model, effort, bindingId },
     project: controller.project, tier: controller.tier, budget: controller.budget, scheduling: FUSION_SCHEDULING,
     apps: providers.list().map(({ app, name, controller, worker }) => ({ app, name, controller, worker })),
     protocol: query.view !== 'protocol' ? { required: ACTION_FIELDS, read: workspaceRead('protocol'),
       views: `默认agents是子代理索引；工作详情用顶层workId，query 只填 section 及分页；其他view=${WORKSPACE_VIEWS.join('/')}，worker需id。复制read，原文沿nextOffset继续。` } : { required: ACTION_FIELDS, evidence: EVIDENCE_FIELDS,
       read_workspace: '工作详情用顶层workId，不填input.view/id；input只承载section/offset/length。其他读取复制返回read。',
-      create_work: '远端工作项仅可选 peerWorkspaces 列出的已授权 RA Peer host，并须填目标电脑实际绝对目录 project.root；远端 OpenCode 成本未知时不得设置数字预算。远端工作项必须读取 create_work 或 read_workspace(workId) 的 remoteExecution，使用其目标默认模型与空 effort；本机 list_models 不适用于远端。同一需求的分工、方案确认和补做沿用原workId。',
+      create_work: '工作项沿用主控项目。远端调用由目标 Core 管理，调用成本未知时不设数字预算。',
       plan: '登记范围和判据，派工用 dispatch。scope 填非空项目相对路径列表。文字说明写 summary。更新方案可保留仍有效的判据 ID。主控自行执行无需创建 Task。若需用户确认，等明确批准。',
       taskId: 'Task是工作记录，Worker是负责人；同一Worker可负责多个Task，各自输入、执行和评审独立，不因复用覆盖。id在工作台内唯一；主控自做不创建Task。',
-      dispatch: '提交一个或多个任务。每项填 goal、scope、acceptance。access 默认 read，dependsOn 默认空。可指定 workerId 或 execution，否则沿用项目原生能力，优先匹配空闲 Worker。',
+      dispatch: '填 goal 和执行工作区 scope。省略 target 使用本机项目。target 可用本工作项已授权别名或 {target,workspace,app}，scope 按该目录解释。要在本机开发并读取其他电脑时，在 peerGrants 按电脑 ID 分别指定 read 和实际绝对 paths。',
       ...(providers.get(app)?.legacyDispatch && { legacyDispatch: providers.get(app).legacyDispatch }),
       wait: '等待工作台事件。传统模式存在待验收结果时会返回当前阻塞。',
-      continue_task: '提供 taskId 与 prompt，续接原 Task、Worker 与原生上下文；可选 access、scope、peerGrants 更新下一轮权限，不超过该工作项原始授权。peerGrants 是 computer_id 到 read/write 的映射，{} 撤销全部远端授权。',
-      peer: '主 Agent 可用 peer={tool:"list_peer_computers",arguments:{}} 发现本工作项授权的电脑，然后使用同一 RA 参数调用 ra_read/ra_control；transfer_file 在接收端发起。多工作项时指定 workId。',
+      continue_task: '提供 taskId 与 prompt，续接原 Task、Worker 与原生上下文；可选 access、scope、peerGrants 更新下一轮权限，不超过该工作项原始授权。peerGrants 单独控制附加电脑和文件路径，{} 撤销全部远端授权。',
+      peer: '主 Agent 可用 peer={tool:"ra_read",arguments:{action:"list_nodes"}} 发现本工作项授权的电脑，然后使用同一 RA 参数调用 ra_read/ra_control；transfer_file 在接收端发起。多工作项时指定 workId。',
       workers: '按需读取已有 Worker 的近期结果。',
       list_models: '读取已登记的原生型号和可用设置。',
       review: '核对真实输出后提交 taskId、verdict 和 summary，说明核对结果。attemptId 可指定历史待审轮次。',
@@ -277,7 +278,8 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
 }
 function workView(work) {
   return { id: work.id, title: work.title, goal: work.goal, project: work.project, status: work.status,
-    ...(work.peerGrants && { peerComputers: work.peerGrants }),
+    ...(work.peerGrants && { authorizedPeers: work.peerGrants }),
+    ...(work.workerTargets && { workerTargets: work.workerTargets }),
     planId: work.planId, plan: work.plans.find(plan => plan.id === work.planId), lastDelivery: work.deliveries.at(-1)?.summary || '' };
 }
 function findWork(controller, id) {
@@ -347,13 +349,15 @@ export function assertScopedFusionProject(project, scope = []) {
 export function authorizeFusionTask(work, task, scoped = false) {
   const plan = currentPlan(work);
   if (!plan?.confirmed) throw new Error('方案尚未确认，不能派工');
+  if (['stopping', 'stopped'].includes(work.status)) throw new Error('该工作项已停止派工');
+  if (task.workerProject) {
+    verifyHubWorkerProject(task.workerProject);
+    return;
+  }
   for (const file of task.scope) if (!plan.scope.some(root => within(root, file, work.project)))
     throw new FusionControlError(`任务范围未获授权：${file}。请选择已登记范围内实际需要的路径`,
-      'task.scope', { type: '非空项目相对路径列表', allowed: plan.scope, instructions: '执行限制写 goal 或 execution.input' },
-      workspaceRead('work', work.id));
-  if (['stopping', 'stopped'].includes(work.status)) throw new Error('该工作项已停止派工');
-  if (task.workerProject) verifyRemotePeerProject(task.workerProject);
-  else if (scoped) assertScopedFusionProject(work.project, task.scope);
+      'task.scope', { allowed: plan.scope }, workspaceRead('work', work.id));
+  if (scoped) assertScopedFusionProject(work.project, task.scope);
 }
 function evidenceFor(controller, criteria, evidence, workId, closingTurn = '', read = workspaceRead('work', workId)) {
   if (!Array.isArray(evidence)) throw new FusionControlError('需要逐项验收证据', 'evidence', EVIDENCE_FIELDS, read);
@@ -381,15 +385,36 @@ function evidenceFor(controller, criteria, evidence, workId, closingTurn = '', r
       `evidence[${index}].attemptId`, { source: EVIDENCE_FIELDS.attemptId, reference: EVIDENCE_FIELDS.reference, ...(closingTurn ? { currentMainReference: `main-turn:${closingTurn}` } : {}) }, read);
   }
 }
-function taskSpec(controller, work, spec) {
+function taskWorkspaceScope(work, project, scope) {
+  const read = workspaceRead('work', work.id);
+  if (!Array.isArray(scope)) return scopeList(scope, 'task.scope', read);
+  const windows = project.platform === 'win32' || !project.host && process.platform === 'win32';
+  const paths = windows ? path.win32 : path.posix;
+  const normalized = scope.map(value => {
+    if (typeof value !== 'string') return value;
+    const input = windows ? value.replaceAll('\\', '/') : value;
+    if (!paths.isAbsolute(input) && !path.win32.isAbsolute(input)) return value;
+    const relative = paths.isAbsolute(input) ? paths.relative(project.root, input) : '..';
+    if (paths.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + paths.sep))
+      throw new FusionControlError(`路径不在 Worker 执行目录内：${value}`, 'task.scope',
+        { workspace: project.root, instructions: '本机 Worker 的远端文件放在 peerGrants[电脑 ID].paths。远端执行填写 target.workspace。' }, read);
+    return relative.split(paths.sep).join('/') || '.';
+  });
+  return scopeList(normalized, 'task.scope', read);
+}
+
+function taskSpec(controller, work, spec, project = work.project) {
   const id = spec.id || crypto.randomUUID();
   text(id, 'task.id');
   if (controller.tasks.some(row => row.id === id)) throw new Error('任务 ID 已存在');
-  text(spec.goal, 'task.goal'); scopeList(spec.scope, 'task.scope', workspaceRead('work', work.id)); array(spec.acceptance, 'task.acceptance');
+  text(spec.goal, 'task.goal');
   const { access = 'read', dependsOn = [] } = spec;
+  const peerOnly = spec.scope === undefined && !spec.target && access === 'read' && spec.peerGrants !== undefined;
+  const scope = peerOnly ? [] : taskWorkspaceScope(work, project, spec.scope);
+  array(spec.acceptance, 'task.acceptance');
   if (!['read', 'write'].includes(access)) throw new Error('任务权限使用 read 或 write');
   if (!Array.isArray(dependsOn)) throw new Error('dependsOn 需要任务 ID 列表');
-  return { id, workId: work.id, goal: spec.goal, access, scope: spec.scope, dependsOn,
+  return { id, workId: work.id, goal: spec.goal, access, scope, dependsOn,
     acceptance: spec.acceptance.map((value, index) => ({ id: `${id}:${index + 1}`, text: value })),
     required: spec.required !== false, priority: Number.isInteger(spec.priority) ? spec.priority : 0,
     status: 'planned', workerId: '', assignmentIds: [], attemptIds: [], reviews: [], inputs: [], executor: 'child' };
@@ -439,10 +464,10 @@ function assign(controller, work, task, execution, cost, selection, providers) {
   authorizeFusionTask(work, task, controller.projectScoped === true);
   if (typeof execution?.input !== 'string') throw new Error('execution.input 需要字符串；没有补充时填空字符串');
   const project = fusionWorkerProject(work, task);
-  if (remotePeerProject(project)) {
-    verifyRemotePeerProject(project);
-    if (execution.app !== 'opencode' || typeof execution.model !== 'string' || !/^[a-zA-Z0-9_.\/-]{3,180}$/.test(execution.model)
-        || execution.effort) throw new Error('RA Peer Worker 仅支持指定远端 OpenCode 模型，暂不支持推测思考档位');
+  if (hubWorkerTarget(project)) {
+    verifyHubWorkerProject(project);
+    if (typeof execution.app !== 'string' || typeof execution.model !== 'string' || typeof execution.effort !== 'string')
+      throw Error('fusion_invalid_update');
     if (controller.budget) throw new Error('远端原生计费未证实；不能对远端 Worker 承诺数字预算');
     if (!cost || typeof cost.reason !== 'string' || !cost.reason.trim() || !Array.isArray(cost.sources))
       throw new Error('远端执行需要显式成本依据及来源列表；未知成本须如实说明');
@@ -526,11 +551,22 @@ export function readFusionSnapshot(controller, action, native) {
 export function boundedFusionPeerGrants(work, requested) {
   if (!requested || typeof requested !== 'object' || Array.isArray(requested) || Object.keys(requested).length > 12)
     throw Error('fusion_invalid_peer_grant');
-  return Object.entries(requested).map(([id, access]) => {
-    if (!/^[a-f0-9]{16}$/.test(id) || !['read', 'write'].includes(access)) throw Error('fusion_invalid_peer_grant');
+  return Object.entries(requested).map(([id, request]) => {
+    const explicit = request !== null && typeof request === 'object' && !Array.isArray(request);
+    const access = explicit ? request.access : request;
+    const paths = explicit ? request.paths : undefined;
+    if (!/^[a-f0-9]{16}$/.test(id) || !['read', 'write'].includes(access)
+        || explicit && Object.keys(request).some(key => !['access', 'paths'].includes(key))
+        || paths !== undefined && (access !== 'read' || !Array.isArray(paths) || !paths.length
+          || paths.length > 24 || paths.some(value => !peerFileScopePath(value))))
+      throw new FusionControlError('无效的 Worker 电脑权限', 'peerGrants',
+        { computer_id: id, example: { access: 'read', paths: ['/absolute/path'] } });
     const grant = work.peerGrants?.find(row => row.computer_id === id);
-    if (!grant || access === 'write' && grant.access !== 'write') throw Error('fusion_peer_not_authorized');
-    return { ...grant, access };
+    if (!grant || access === 'write' && grant.access !== 'write')
+      throw new FusionControlError('fusion_peer_not_authorized', 'peerGrants', { requested: id,
+        allowed: (work.peerGrants ?? []).map(row => ({ computer_id: row.computer_id, access: row.access })) },
+      workspaceRead('work', work.id));
+    return { ...grant, access, ...(explicit && { independent: true }), ...(paths && { paths: [...new Set(paths.map(peerFileScopePath))] }) };
   });
 }
 
@@ -542,7 +578,7 @@ export function updateFusionTaskPermissions(run, work, task, action, provider) {
     throw Error('fusion_native_dynamic_permissions_unsupported');
   const access = action.access ?? task.access;
   if (!['read', 'write'].includes(access)) throw Error('fusion_invalid_task_access');
-  const scope = action.scope === undefined ? task.scope : scopeList(action.scope, 'task.scope', workspaceRead('work', work.id));
+  const scope = action.scope === undefined ? task.scope : taskWorkspaceScope(work, work.project, action.scope);
   const peerGrants = action.peerGrants === undefined ? task.peerGrants : boundedFusionPeerGrants(work, action.peerGrants);
   const proposed = { ...task, access, scope, ...(peerGrants !== undefined && { peerGrants }) };
   authorizeFusionTask(work, proposed, true);
@@ -550,33 +586,43 @@ export function updateFusionTaskPermissions(run, work, task, action, provider) {
   return true;
 }
 
-export function dispatchFusionTasks(next, work, action, native, providers) {
+export function dispatchFusionTasks(next, work, action, native, providers, placements = []) {
   if (!Array.isArray(action.tasks) || !action.tasks.length) throw new Error('派工需要 tasks');
   const specs = structuredClone(action.tasks);
-  const tasks = specs.map(spec => {
-    const task = taskSpec(next, work, { ...spec, acceptance: spec.acceptance ?? [spec.goal] });
-    if (spec.peerGrants !== undefined) {
-      if (spec.peerComputers !== undefined || spec.target) throw Error('fusion_invalid_peer_grant');
-      task.peerGrants = boundedFusionPeerGrants(work, spec.peerGrants);
-    }
+  const routes = [];
+  const tasks = specs.map((spec, index) => {
     if (spec.peerComputers !== undefined) {
-      if (spec.target || !Array.isArray(spec.peerComputers) || !spec.peerComputers.length
-          || new Set(spec.peerComputers).size !== spec.peerComputers.length)
-        throw Error('fusion_invalid_peer_grant');
-      task.peerGrants = spec.peerComputers.map(id => {
-        const grant = work.peerGrants?.find(row => row.computer_id === id);
-        if (!grant) throw Error('fusion_peer_not_authorized');
-        return grant;
-      });
+      const read = workspaceRead('work', work.id);
+      const error = new FusionControlError('派工只使用 peerGrants 指定附加电脑权限', 'peerGrants',
+        { instructions: '删除 peerComputers，并在 peerGrants 中指定电脑 ID 和所需权限。' }, read);
+      if (spec.peerGrants !== undefined && !spec.target && Array.isArray(spec.scope)
+          && !spec.scope.some(file => typeof file === 'string' && (path.posix.isAbsolute(file) || path.win32.isAbsolute(file)))) {
+        const corrected = specs.map(({ peerComputers, ...rest }) => rest);
+        if (specs.every(row => row.peerComputers === undefined || row.peerGrants !== undefined))
+          error.feedback.next_call = { name: 'ra_fusion', arguments: { ...action, tasks: corrected } };
+      }
+      throw error;
     }
-    if (spec.target) {
-      if (!Object.hasOwn(next.workerTargets ?? {}, spec.target)) throw Error('未授权的远端 Worker 目标');
-      task.workerProject = next.workerTargets[spec.target].project;
+    const named = work.workerTargets ?? {};
+    const route = typeof spec.target === 'string' && Object.hasOwn(named, spec.target) ? named[spec.target] : placements[index];
+    if (spec.target && (!route || typeof spec.target !== 'string' && (route.mode === 'core'
+        || !work.peerGrants?.some(grant => grant.computer_id === hubWorkerTarget(route.project) && grant.access === 'write'))))
+      throw new FusionControlError('未授权的远端 Worker 目标', 'tasks[].target',
+        { allowed: Object.keys(named), instructions: '使用本工作项已授权的别名或已授权电脑上的实际工作区。' }, workspaceRead('work', work.id));
+    if (route && spec.peerGrants !== undefined)
+      throw new FusionControlError('远端原生 Worker 只使用其执行工作区', 'tasks[].peerGrants',
+        { instructions: '需要在一个任务里同时本地开发和远端读文件时，省略 target 并使用 peerGrants。' });
+    const task = taskSpec(next, work, { ...spec, acceptance: spec.acceptance ?? [spec.goal] }, route?.project);
+    if (spec.peerGrants !== undefined) task.peerGrants = boundedFusionPeerGrants(work, spec.peerGrants);
+    if (route) {
+      routes[index] = route;
+      task.workerProject = route.project;
+      task.workerMode = route.mode ?? 'scoped';
     }
     return task;
   });
   if (next.projectScoped && !currentPlan(work)) {
-    const plan = { id: crypto.randomUUID(), summary: work.goal, scope: [...new Set(tasks.flatMap(task => task.scope))],
+    const plan = { id: crypto.randomUUID(), summary: work.goal, scope: [...new Set(tasks.filter(task => !task.workerProject).flatMap(task => task.scope))],
       criteria: [{ id: 'delivery', text: work.goal }], requiresConfirmation: false, confirmed: true, created: Date.now() };
     work.plans.push(plan);
     work.planId = plan.id;
@@ -593,11 +639,10 @@ export function dispatchFusionTasks(next, work, action, native, providers) {
     const selected = workers[index];
     const picked = spec.workerId;
     const prior = next.assignments.findLast(row => row.agentId === picked);
-    const route = spec.target && next.workerTargets[spec.target];
-    if (route && spec.execution && ['app', 'model', 'effort'].some(key =>
-      spec.execution[key] !== undefined && spec.execution[key] !== route[key]))
-      throw Error('请使用该目标已核验的原生默认设置');
-    spec.execution = route ? { app: route.app, model: route.model, effort: route.effort, input: spec.prompt ?? '' }
+    const route = routes[index];
+    if (route && spec.execution?.app && spec.execution.app !== route.app) throw Error('fusion_target_conflict');
+    spec.execution = route ? { app: route.app, model: spec.execution?.model ?? route.model,
+      effort: spec.execution?.effort ?? route.effort, input: spec.prompt ?? '' }
       : taskExecution(next, spec.execution, spec.prompt, prior);
     if (task.peerGrants && !providers.forProject(spec.execution.app, work.project, 'worker').peerTools)
       throw Error('fusion_worker_peer_unsupported');
@@ -632,7 +677,7 @@ export function dispatchFusionTasks(next, work, action, native, providers) {
   }) };
 }
 
-export function applyFusionControl(controller, action, native, { providers = fusionProviders } = {}) {
+export function applyFusionControl(controller, action, native, { providers = fusionProviders, placements } = {}) {
   const key = fusionActor(controller, native);
   if (!action || !LEGACY_FUSION_ACTIONS.includes(action.action)) validateFusionAction(action);
   const previous = controller.commands.find(row => row.key === key);
@@ -652,7 +697,7 @@ export function applyFusionControl(controller, action, native, { providers = fus
       const project = action.project ? fusionProject(action.project.root, action.project.host || '') : next.project;
       if (next.projectScoped && project?.id !== next.project.id) throw new Error('工作台的协作授权限于当前项目');
       if (!project || !project.host && !fs.statSync(project.root).isDirectory()) throw new Error('请选择真实项目目录');
-      if (project.host.startsWith('ra-peer:')) verifyRemotePeerProject(project);
+      if (project.host.startsWith('ra-peer:') || hubWorkerTarget(project)) throw Error('fusion_target_conflict');
       const work = { id: crypto.randomUUID(), title: action.title, goal: action.goal, project, created: Date.now(),
         status: 'planned', plans: [], planId: '', deliveries: [], candidate: null };
       next.works.push(work); result = { workId: work.id, status: work.status, read: workspaceRead('work', work.id) };
@@ -678,7 +723,7 @@ export function applyFusionControl(controller, action, native, { providers = fus
         ...(plan.confirmed && { dispatchScope: { action: 'dispatch', workId: work.id, field: 'tasks[].scope', allowed: plan.scope,
           instructions: '选实际需要的非空相对路径。限制写 goal 或 execution.input。' } }) };
     } else if (action.action === 'dispatch') {
-      result = dispatchFusionTasks(next, findWork(next, action.workId), action, native, providers);
+      result = dispatchFusionTasks(next, findWork(next, action.workId), action, native, providers, placements);
     } else if (action.action === 'continue_task') {
       const task = findTask(next, action.taskId), work = findWork(next, task.workId);
       if (next.attempts.some(row => row.taskId === task.id && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'))) throw new Error('原生执行未结束或结果未知，不能重新提交');
@@ -696,6 +741,7 @@ export function applyFusionControl(controller, action, native, { providers = fus
       if (action.title !== undefined) next.agents.find(row => row.id === task.workerId).label = workerLabel(action.title);
       const prior = next.assignments.findLast(row => row.taskId === task.id);
       const execution = taskExecution(next, action.execution, prompt, prior);
+      if (task.workerProject && execution.app !== prior.app) throw Error('fusion_target_conflict');
       const permissionChange = ['access', 'scope', 'peerGrants'].some(key => action[key] !== undefined);
       const priorAttempt = next.attempts.findLast(row => row.taskId === task.id);
       if (permissionChange && (!priorAttempt?.bindingId || !priorAttempt.native?.threadId
@@ -802,10 +848,9 @@ export function applyFusionControl(controller, action, native, { providers = fus
 }
 
 export function fusionControllerPrompt() {
-  return '你是 Fusion 主 Agent。ra_fusion 的 communicate 用于读取收件箱、查看分工和发送消息。'
-    + 'Worker 挂载 ra_fusion_collaborate 时可查看队友、通信、求助和提议。Codex 支持运行中插话，其他本机驱动通过工具或下轮收件箱接收；'
-    + '远端 OpenCode Peer Worker 仅在续接输入收到收件箱，运行中协作工具不可用。'
-    + '派发、续接、取消和交付由主 Agent 按用户目标与项目说明决定。遵循工作区授权和原生权限。';
+  return '你是 Fusion 主 Agent，负责用户目标和交付。按任务独立性、预期收益、关键路径耗时和协调成本自主决定是否并行。'
+    + '派工只交代目标、必要输入和验收标准。可用 communicate 交换进展、处理求助和等待结果。'
+    + 'scope 属于 Worker 执行工作区；本机 Worker 的远端文件用 peerGrants 指定电脑和实际路径。核对授权范围和实际结果，完成时用 deliver 登记交付。';
 }
 
 const WORKER_RULES = '你是 Fusion Worker。遵循项目 AGENTS.md 和已授权范围。read 为只读，write 限于 scope。保留原生审批。使用指定目录。派发权属于主 Agent，Worker 不得启动其他 Agent。不得创建 worktree、合并、提交、推送、发布，或修改其他任务及普通会话。\n';
@@ -821,9 +866,9 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
   const fields = { project: { root: project.root, host: project.host || '' }, planId: assignment.planId,
     goal: task.goal, access: task.access, scope: task.scope, acceptance: task.acceptance,
     review: review?.verdict === 'rework' ? review : null, dependencies,
-    ...(task.peerGrants && { peerComputers: task.peerGrants.map(row => ({
-      ...row, access: task.access === 'read' ? 'read' : row.access,
-    })), peerToolGuide: 'Use ra-peer list_peer_computers to discover effective access and local receive-only target. Binary pull uses transfer_file on local; push requires remote write. Use stable write IDs and original operation_status. Ask main to continue_task with updated permissions if needed.' }) };
+    ...(task.peerGrants && { peerGrants: task.peerGrants.map(({ independent, ...row }) => ({
+      ...row, access: peerGrantAccess(row.access, independent, task.access),
+    })), peerToolGuide: 'Use target and the granted paths directly with ra-peer. Optional list_nodes shows effective access and local receive scope.' }) };
   const hashes = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, contextHash(value)]));
   const binding = controller.bindings.find(row => row.id === attempt.bindingId);
   const previous = binding && controller.attempts.findLast(row => row.id !== attempt.id && row.bindingId === binding.id

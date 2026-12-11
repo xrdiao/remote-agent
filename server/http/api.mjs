@@ -6,8 +6,8 @@ import { authenticateRequest, verifyBodyDigest } from '../../lib/device-proof.mj
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
-import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping, redeemTrustedEntry } from '../../lib/auth.mjs';
-import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing } from './entries.mjs';
+import { DATA_DIR, findDevice, needsTotp, totpConfig, verifyTotp, pairingSession, listDevices, removeDevice, updateDevice, computerId, computerName, urlKey, appBase, groupDevices, deviceGrouping, enrollmentLink, readState } from '../../lib/auth.mjs';
+import { inviteEntry, joinEntry, entryRequests, decideEntry, entryStatus, cancelEntry, requestPairing, redeemEntry } from './entries.mjs';
 import { pushPublicKey, openEventStream, closeEventStreams, deliver } from '../../lib/notify.mjs';
 import { clientIp, lockedOut, recordFailure } from './ratelimit.mjs';
 import { json, readJson, verifyBufferedBody, originAllowed, corsHeaders, SECURITY_HEADERS } from './static.mjs';
@@ -18,13 +18,11 @@ import { peerTransferApi } from './transfer/peer.mjs';
 import { voiceStatus, loadWorker } from '../voice/service.mjs';
 import { voiceEngines } from '../voice/config.mjs';
 import { uploads, removeUpload, registerUpload, updateUpload } from '../../lib/uploads.mjs';
-import { workspaceFingerprints } from '../peer/access.mjs';
 import { overviewSnapshot, overviewPreview, refreshOverview } from '../overview.mjs';
 import { inspectCodexOverviewSession, manageOverviewSession } from '../overview-actions.mjs';
 import { uploadDocument, imageTypes } from '../../lib/shared-rules.mjs';
 import { localFilePath } from '../../lib/platform.mjs';
 import { relayAutostart } from '../autostart.mjs';
-import { managePeerTasks, receivePeerTask, receivePeerWorkspace } from '../peer/api.mjs';
 import { phoneTargets, phoneTicket, stopPhoneControl } from '../phone/control.mjs';
 import { handleRaCore } from './ra-core.mjs';
 import { readTaskDiagnostics } from '../agent/task-diagnostics.mjs';
@@ -47,9 +45,6 @@ function deviceView(d, current) {
 export async function handleApi(req, res, route, raCore, getPairedHub, overviewConnection, getReceiptTickets, taskPort) {
   const ip = clientIp(req);
   if (req.method === 'POST' && !originAllowed(req)) return json(req, res, 403, { error: 'bad origin' });
-  if (route === '/api/peer-task') return receivePeerTask(req, res);
-  if (route === '/api/peer-workspace') return receivePeerWorkspace(req, res);
-  if (route === '/api/peer-agent') return (await import('../peer/agent.mjs')).receivePeerAgent(req, res, { getReceiptTickets, taskPort });
   if (route.startsWith('/api/video/') && ['GET', 'HEAD'].includes(req.method)) {
     const grant = videoGrant(route.slice('/api/video/'.length), 'video');
     if (!grant) return json(req, res, 401, { error: '视频链接已过期或设备授权已失效，请重新打开视频' });
@@ -69,69 +64,50 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
   if (route.startsWith('/api/approval/')) return approvalApi(req, res, route);
   const device = deviceFor(req);
 
-  if (route === '/api/entries/import-key' && req.method === 'POST') {
-    if (lockedOut(ip, { totp: true })) return json(req, res, 429, { error: '尝试次数过多，请稍后再试' });
-    const { code, signature, totp } = await readJson(req);
-    let result;
-    try { result = redeemTrustedEntry({ code, signature, totp, origin: req.headers.origin }); }
-    catch {
-      recordFailure(ip);
-      return json(req, res, 401, { error: '导入码无效、已使用或已过期，或与当前入口密钥不匹配' });
-    }
-    if (result.needTotp) {
-      if (totp) recordFailure(ip, { totp: true });
-      return json(req, res, 401, { needTotp: true, error: totp ? '验证码不对' : '' });
-    }
-    return json(req, res, 200, { ...result, id: computerId(), name: computerName(), key: urlKey().toString('base64url') });
-  }
-
-  if (['/api/entries/join', '/api/entries/status', '/api/entries/cancel'].includes(route) && req.method === 'POST') {
-    if (lockedOut(ip)) return json(req, res, 429, { error: '尝试次数过多，请稍后再试' });
+  if (['/api/pair', '/api/entries/import-key', '/api/entries/join', '/api/entries/status', '/api/entries/cancel'].includes(route))
+    return json(req, res, 410, { error: 'enrollment_required' });
+  if (route.startsWith('/api/enrollment/') && req.method === 'POST') {
+    const origin = req.headers.origin;
+    if (!origin) return json(req, res, 403, { error: 'bad origin' });
+    const action = route.slice('/api/enrollment/'.length);
+    if (lockedOut(ip, { totp: action === 'token' })) return json(req, res, 429, { error: 'enrollment_rate_limited' });
     const body = await readJson(req);
     try {
-      if (route.endsWith('/cancel')) { cancelEntry(body.id, body.secret); return json(req, res, 200, { ok: true }); }
-      const result = route.endsWith('/join') ? joinEntry(body.invitation, body.name, body.publicKey, req.headers.origin) : entryStatus(body.id, body.secret);
-      return json(req, res, 200, { ...result, id: route.endsWith('/join') ? result.id : computerId(), name: computerName() });
+      if (action === 'request') {
+        if (!body || Object.keys(body).some(key => !['name', 'public_key', 'code_challenge', 'invitation'].includes(key)))
+          return json(req, res, 400, { error: 'invalid_enrollment_request' });
+        const { name, public_key, code_challenge, invitation } = body;
+        const batch = !invitation && pairingSession();
+        const result = invitation ? joinEntry(invitation, name, public_key, origin, code_challenge)
+          : requestPairing(batch, name, public_key, origin, code_challenge);
+        return json(req, res, 202, { ...result, ...(batch?.headless && { headless: true }) });
+      }
+      if (action === 'status') return json(req, res, 200, entryStatus(body.id, body.secret, origin));
+      if (action === 'cancel') {
+        cancelEntry(body.id, body.secret, origin);
+        return json(req, res, 200, { ok: true });
+      }
+      if (action !== 'token') return json(req, res, 404, { error: 'not_found' });
+      const grant = redeemEntry(body, origin);
+      if (grant.needTotp) {
+        if (body.totp) recordFailure(ip, { totp: true });
+        return json(req, res, 401, { needTotp: true, error: body.totp ? '验证码不对' : '' });
+      }
+      return json(req, res, 200, { ...grant, id: computerId(), name: computerName(), key: urlKey().toString('base64url') });
     } catch (error) {
       recordFailure(ip);
-      return json(req, res, 401, { error: error.message });
+      return json(req, res, 401, { error: error.message === 'enrollment_not_open' ? error.message : 'invalid_grant' });
     }
   }
 
   if (device && req.method === 'POST' && route !== '/api/upload' && route !== '/api/transfer/upload') {
-    const limit = route === '/api/transfer/download' || route === '/api/transfer/peer-source' ? 1024 * 1024
-      : route === '/api/ra-core/invoke' || route === '/api/hub/invoke' ? 224 * 1024 : undefined;
+    const limit = route === '/api/transfer/download' || route === '/api/transfer/peer-source' ? 1024 * 1024 : undefined;
     try { await verifyBufferedBody(req, limit); }
     catch (error) { if (!res.destroyed) return json(req, res, 400, { error: error.message }); return; }
   }
 
   if (route === '/api/me') {
     return json(req, res, 200, { paired: Boolean(device), needTotp: needsTotp(device), totp: Boolean(totpConfig()), id: computerId(), name: computerName(), device: device?.id || '' });
-  }
-
-  if (route === '/api/pair' && req.method === 'POST') {
-    if (lockedOut(ip)) return json(req, res, 429, { error: '尝试次数过多，请 15 分钟后再试' });
-    const { code, name, totp, publicKey } = await readJson(req);
-    const batch = pairingSession(code);
-    if (!batch && (!device || code)) {
-      recordFailure(ip);
-      return json(req, res, 401, { error: '配对链接无效或已过期（3 分钟内有效）。请在电脑上重新运行 npm run pair' });
-    }
-    const needsVerification = totpConfig() && (!device || needsTotp(device));
-    if (needsVerification && lockedOut(ip, { totp: true }))
-      return json(req, res, 429, { error: '尝试次数过多，请 15 分钟后再试' });
-    if (needsVerification && !verifyTotp(totp)) {
-      if (totp) recordFailure(ip, { totp: true });
-      return json(req, res, 401, { needTotp: true, error: totp ? '验证码不对' : '' });
-    }
-    if (device && !batch) {
-      if (needsVerification) updateDevice(device.id, { verifiedAt: Date.now() });
-      return json(req, res, 200, { token: bearer(req), id: computerId(), name: computerName(), device: device.id, key: urlKey().toString('base64url') });
-    }
-    try {
-      const request = requestPairing(batch, name, publicKey, req.headers.origin);
-      return json(req, res, 202, { ...request, pending: true, key: urlKey().toString('base64url'), ...(batch.headless && { headless: true }) });
-    } catch (error) { return json(req, res, 400, { error: error.message }); }
   }
 
   if (!device) return json(req, res, 401, { error: '设备未配对' });
@@ -166,12 +142,9 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
       return json(req, res, 503, { error: 'task_diagnostics_unavailable' });
     }
   }
-  if (route === '/api/hub/invoke' || route === '/api/hub' && getPairedHub)
+  if (route === '/api/hub' && getPairedHub)
     return pairedHubApi(req, res, route, device, getPairedHub);
-  if (route.startsWith('/api/ra-core/')) return handleRaCore(req, res, route, device.id, () => {
-    const paired = findDevice(bearer(req));
-    return paired?.id === device.id && !needsTotp(paired);
-  }, raCore);
+  if (route.startsWith('/api/ra-core/')) return handleRaCore(req, res, route, device.id, raCore);
   if (route === '/api/phone' && req.method === 'GET') return json(req, res, 200, phoneTargets(device.id));
   if (route === '/api/phone' && req.method === 'POST') {
     const body = await readJson(req);
@@ -182,10 +155,6 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
       : body.role === 'resume' ? json(req, res, 410, { error: '手机远控已结束，请重新发起' })
         : json(req, res, 409, { error: '目标手机尚未就绪或正在接受控制' });
   }
-  if (route === '/api/peers' || route.startsWith('/api/peers/')) return managePeerTasks(req, res, route, () => {
-    const paired = findDevice(bearer(req));
-    return paired?.id === device.id && !needsTotp(paired);
-  });
   if (route === '/api/autostart' && ['GET', 'POST'].includes(req.method)) {
     let enabled;
     if (req.method === 'POST') {
@@ -204,15 +173,8 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
     const { groupId, base } = await readJson(req);
     try {
       const result = inviteEntry(device, groupId);
-      let link = '';
-      try {
-        const target = new URL(String(base || ''));
-        if (target.protocol === 'http:' || target.protocol === 'https:') {
-          target.hash = `entry=${urlKey().toString('base64url')}.${result.invitation}`;
-          link = target.href;
-        }
-      } catch {}
-      if (!link) link = `${appBase()}#entry=${urlKey().toString('base64url')}.${result.invitation}`;
+      const state = readState();
+      const link = enrollmentLink(base || appBase(), state.relayUrl || state.localUrl, result.invitation);
       const qr = new QRCode(-1, 1);
       qr.addData(link); qr.make();
       return json(req, res, 200, { ...result, link, qr: qr.modules });
@@ -225,7 +187,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
     // readJson yields: recheck the approving credential before granting access.
     const approver = findDevice(bearer(req));
     if (!approver || needsTotp(approver)) return json(req, res, 401, { error: '授权入口已失效' });
-    try { decideEntry(id, code, approve); return json(req, res, 200, { ok: true }); }
+    try { decideEntry(id, code, approve, approver.id); return json(req, res, 200, { ok: true }); }
     catch (error) { return json(req, res, 409, { error: error.message }); }
   }
   if (route === '/api/devices/group' && req.method === 'POST') {
@@ -296,7 +258,8 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
 
   if (route === '/api/devices') {
     const devices = listDevices(), groups = deviceGrouping(devices);
-    return json(req, res, 200, { devices: devices.map(d => ({ ...deviceView(d, device), ...groups.get(d.id) })), requests: entryRequests() });
+    return json(req, res, 200, { devices: devices.map(d => ({ ...deviceView(d, device), ...groups.get(d.id) })),
+      requests: entryRequests(undefined, device.id) });
   }
   if (route === '/api/devices/remove' && req.method === 'POST') {
     const { id } = await readJson(req);
@@ -313,14 +276,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
   }
   if (route === '/api/overview' && req.method === 'GET') {
     refreshOverview();
-    let pairedPeers = [];
-    // The graph needs only the peer IDs, and invalid optional trust metadata
-    // must not prevent ordinary overview reads.
-    try {
-      pairedPeers = Object.entries(workspaceFingerprints())
-        .filter(([, fingerprint]) => /^SHA256:[\w-]{43}$/.test(fingerprint || '')).map(([id]) => id);
-    } catch {}
-    return json(req, res, 200, { id: computerId(), name: computerName(), pairedPeers,
+    return json(req, res, 200, { id: computerId(), name: computerName(),
       ...overviewSnapshot(device.id, undefined, null, { headless: true }), ...overviewConnection?.(device.id) });
   }
   if (route === '/api/overview/preview' && req.method === 'GET') {

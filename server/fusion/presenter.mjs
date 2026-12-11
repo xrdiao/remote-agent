@@ -130,9 +130,11 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
   const latest = index('attempts', 'taskId');
   const assignments = index('assignments', 'taskId');
   const selected = run.tasks.filter(task => workIds.has(task.workId));
-  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait, peerCalls, permissions, nativePermissions }) => ({
+  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait, peerCalls, permissions, nativePermissions, remoteObservation, remoteTaskId, operationReceipt }) => ({
     id, status, submission, session_route: sessionRoute, binding_id: bindingId, native, accepted_at: acceptedAt,
     ended_at: endedAt, duration_ms: durationMs, result, error, capacity_wait: capacityWait, ...(permissions && { permissions }), ...(nativePermissions && { native_permissions: nativePermissions }), ...(peerCalls && { peer_calls: peerCalls }),
+    ...(remoteTaskId && { target_task_id: remoteTaskId }), ...(remoteObservation && { task_observation: remoteObservation }),
+    ...(operationReceipt && { operation_receipt: operationReceipt }),
   });
   const tasks = (detail ? selected : selected.slice(-24)).map(task => {
     const attempt = latest.get(task.id), text = attempt?.result?.text;
@@ -141,6 +143,7 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
       app: assignments.get(task.id)?.app, attempt_id: attempt?.id,
       ...(text && { result: text.slice(0, 800), ...(text.length > 800 && { result_truncated: true }) }),
       ...(error && { error: error.slice(0, 300) }),
+      ...(attempt?.remoteObservation && { task_observation: attempt.remoteObservation }),
       ...(detail && { attempts: run.attempts.filter(row => row.taskId === task.id).map(attemptView), reviews: task.reviews }) };
   });
   const blockers = [...attention, ...interactions.map(({ workId, taskId }) => ({ workId, taskId, kind: 'native' }))];

@@ -1,5 +1,6 @@
+import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { signHubFrame, validHubSecret } from './protocol.mjs';
+import { hubDigest, signHubFrame, validHubSecret } from './protocol.mjs';
 
 const authWindow = 60000;
 const noncePattern = /^[A-Za-z0-9_-]{22}$/;
@@ -9,7 +10,7 @@ export const mobileDigest = bytes => createHash('sha256').update(bytes).digest('
 export const mobileProofMessage = (issuer, origin, id, scope, { ts, nonce, body }) =>
   JSON.stringify(['ra-hub-admin-v1', issuer, origin, id, scope, ts, nonce, body ?? null]);
 
-export function createHubAdmin({ issuer, store, status, changed, revokeAdmin, createMedia }) {
+export function createHubAdmin({ issuer, store, status, changed, allowPair, revokeAdmin, createMedia }) {
   const seen = new Map();
   const origin = req => {
     const value = req.headers.origin ?? issuer;
@@ -71,7 +72,7 @@ export function createHubAdmin({ issuer, store, status, changed, revokeAdmin, cr
   async function handle(req, res, url) {
     if (!origin(req)) return json(req, res, 403, { error: 'hub_origin_forbidden' });
     if (req.method === 'OPTIONS') return res.writeHead(204, cors(req)).end();
-    const action = url.pathname.slice('/api/hub-admin/'.length);
+    const action = url.pathname.slice('/api/hub-window/'.length);
     if (req.method === 'GET' && action === 'identity') {
       const nonce = url.searchParams.get('nonce');
       if (!noncePattern.test(nonce)) return json(req, res, 400, { error: 'invalid_admin_request' });
@@ -81,48 +82,82 @@ export function createHubAdmin({ issuer, store, status, changed, revokeAdmin, cr
     }
     if (req.method === 'GET' && action === 'status') {
       const verified = verifyHttp(req, false);
-      return verified ? json(req, res, 200, status()) : json(req, res, 401, { error: 'hub_admin_authentication_required' });
+      const snapshot = verified && await status();
+      return verified && active(verified.admin) ? json(req, res, 200, snapshot)
+        : json(req, res, 401, { error: 'hub_admin_authentication_required' });
     }
     if (req.method !== 'POST') return json(req, res, 405, { error: 'method_not_allowed' });
     try {
       const { data, digest } = await jsonBody(req);
-      if (action === 'pair' && !store.adminInviteValid(data.code)) throw Error('invalid_admin_invitation');
-      const verified = action === 'pair' ? proof(req, req.headers['x-ra-hub-proof'], '', 'POST ' + req.url,
+      const enrollment = ['authorize','enrollment-token'].includes(action);
+      if (enrollment && typeof data.public_key !== 'string') throw Error('invalid_enrollment_request');
+      if (action === 'authorize' && !data.request_id && !allowPair(req.socket.remoteAddress)) throw Error('enrollment_rate_limited');
+      const verified = enrollment ? proof(req, req.headers['x-ra-hub-proof'], '', 'POST ' + req.url,
         { key: data.public_key, write: true, body: digest }) : verifyHttp(req, true, digest);
-      if (!verified || action === 'pair' && !verified.admin.public)
+      if (!verified || enrollment && !verified.admin.public)
         return json(req, res, 401, { error: 'hub_admin_authentication_required' });
+      const { id: ownerId, public: key, origin: ownerOrigin } = verified.admin;
+      const write = (command, intent) =>
+        store.administer({ kind: 'owner', id: ownerId, public: key, origin: ownerOrigin }, command, intent);
       let result;
       switch (action) {
-        case 'pair':
-          result = { admin_id: store.registerAdmin(data.code, verified.admin.public, verified.admin.origin, data.label) };
+        case 'authorize': {
+          const applicant = { key: verified.admin.public, origin: verified.admin.origin, label: data.label,
+            challenge: data.code_challenge, ...(data.request_id && { request_id: data.request_id }) };
+          result = await store.enrollment.request('owner', hubDigest(applicant.key), applicant);
+          if (result.state === 'denied') throw Error('enrollment_not_open');
+          if (result.state === 'pending' && !data.request_id) changed();
+          if (result.device && !store.admin(result.device)) throw Error('authorization_revoked');
+          break;
+        }
+        case 'enrollment-token': {
+          const applicant = { key: verified.admin.public, origin: verified.admin.origin, challenge: data.code_challenge,
+            request_id: data.request_id, code: data.code, code_verifier: data.code_verifier };
+          const grant = await store.enrollment.redeem('owner', hubDigest(applicant.key), applicant);
+          if (!store.admin(grant.device)) throw Error('authorization_revoked');
+          result = { admin_id: grant.device, token_type: 'key-bound' };
           changed();
           break;
-        case 'code':
-          if (!['device', 'oauth'].includes(data.kind)) throw Error('invalid_invite_kind');
-          result = { code: store.createInvite(data.kind), expires_in_seconds: 180 };
+        }
+        case 'open-enrollment': {
+          const page = new URL(data.pairing_page ?? '/', verified.admin.origin);
+          if (page.origin !== verified.admin.origin || page.username || page.password || page.hash || page.search)
+            throw Error('invalid_pairing_page');
+          const window = await write('open-enrollment', { kind: data.kind, preset: data.preset ?? {}, subject: data.subject ?? '' });
+          const authorization_uri = page.href + '#hub-authorize=' + encodeURIComponent(issuer) + '&kind=' + encodeURIComponent(data.kind);
+          const qr = new QRCode(-1, 1);
+          qr.addData(authorization_uri);
+          qr.make();
+          result = { ...window, authorization_uri, qr: qr.modules };
+          changed();
           break;
+        }
         case 'decide':
           if (typeof data.approve !== 'boolean' || !validHubSecret(data.id)) throw Error('invalid_admin_request');
-          store.decide(data.id, data.approve);
+          await write('decide', { id: data.id, approve: data.approve });
           changed();
           result = { ok: true };
           break;
-        case 'peer-grant':
-          result = store.grantPeer(data.source, data.target, data.scope);
+        case 'set-node': {
+          const { target, ...fields } = data;
+          const node = await write('set-node', { target, fields });
+          result = { computer_id: node.id, alias: node.alias };
           changed();
           break;
-        case 'peer-revoke':
-          result = { revoked: store.revokePeer(data.source, data.target) };
+        }
+        case 'set-principal': {
+          result = await write('set-principal', { id: data.id, fields: data.fields });
           changed();
           break;
+        }
         case 'revoke':
-          if (!['device', 'oauth'].includes(data.kind)) throw Error('invalid_revoke_target');
+          if (!['node', 'agent', 'owner'].includes(data.kind)) throw Error('invalid_revoke_target');
           if (typeof data.id !== 'string') throw Error('invalid_admin_request');
-          result = { revoked: store.revoke(data.kind, data.id) };
+          result = { revoked: await write('revoke', { kind: data.kind, id: data.id }) };
           changed();
           break;
         case 'disconnect':
-          result = { revoked: store.revoke('admin', verified.admin.id) };
+          result = { revoked: await write('revoke', { kind: 'owner', id: ownerId }) };
           revokeAdmin(verified.admin.id);
           changed();
           break;
@@ -133,7 +168,8 @@ export function createHubAdmin({ issuer, store, status, changed, revokeAdmin, cr
       }
       return json(req, res, 200, result);
     } catch (error) {
-      return json(req, res, 400, { error: /^[a-z_]+$/.test(error.message) ? error.message : 'invalid_admin_request' });
+      return json(req, res, error.message === 'authorization_revoked' ? 403 : 400,
+        { error: /^[a-z_]+$/.test(error.message) ? error.message : 'invalid_admin_request' });
     }
   }
   return { handle, verifyHttp, proof, active, origin, cors, json };

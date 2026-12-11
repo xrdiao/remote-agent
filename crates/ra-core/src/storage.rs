@@ -34,6 +34,16 @@ fn row_task(db: &Connection, authority: Authority<'_>, id: &str) -> Result<(Valu
     if !valid_scope(&row, authority) {
         return Err(Error::invalid("task_not_found"));
     }
+    // A shared local Relay device is not the owner of every Hub principal's
+    // task. New rows bind the Hub subject; pre-v3 rows must prove the original
+    // controller through their authoritative operation.
+    if let Some(owner) = authority.hub_event_owner {
+        let owned = match string(&row,"hub_event_owner") {
+            Some(saved) => saved == owner,
+            None => string(&row,"operation_id").is_some_and(|op| row_operation(db,authority,op).is_ok_and(|operation| string(&operation,"controller_client")==Some(authority.principal_id))),
+        };
+        if !owned { return Err(Error::invalid("task_not_found")); }
+    }
     Ok((row, archived))
 }
 
@@ -183,6 +193,7 @@ impl Ledger {
             )?;
             task_index::initialize(&tx)?;
             document_store::initialize(&tx)?;
+            delivery::initialize(&tx)?;
             tx.commit()?;
         }
         Ok(Self { db, sqlite_settings })
@@ -432,7 +443,7 @@ impl Ledger {
         }
         let mut stmt = self.db.prepare_cached(
             "SELECT o.rowid, o.id, o.payload, t.payload FROM outbox o JOIN tasks t ON t.id = o.task_id \
-             WHERE t.device = ?1 AND o.rowid > ?2 AND o.rowid <= ?3 AND (?4 IS NULL OR t.app = ?4) \
+             WHERE t.device = ?1 AND o.hub_only = 0 AND o.rowid > ?2 AND o.rowid <= ?3 AND (?4 IS NULL OR t.app = ?4) \
              AND (?5 IS NULL OR t.id = ?5) ORDER BY o.rowid"
         )?;
         let mut rows = stmt.query(params![auth.device_id, start, until, app, task])?;
@@ -544,6 +555,13 @@ impl Ledger {
         if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
         tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![bind_id,request_binding(&op,&digest,args).to_string()])?;
         tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp','FAILED',?3)", params![op,auth.device_id,operation.to_string()])?;
+        if task["project"].is_string() {
+            let event = json!({"owner":auth.device_id,"source":"mcp","app":task["app"],"taskId":id,
+                "project":task["project"],"hub_event_owner":task["hub_event_owner"],
+                "name":"task.retry_rejected","state":"unknown","occurrence":op,"at":now,"deliveries":{}});
+            tx.execute("INSERT INTO outbox(id,task_id,payload,hub_only) VALUES(?1,?2,?3,1)",
+                params![format!("evt_{}",hash(&json!([auth.device_id,"mcp",id,null,null,"task.retry_rejected",op]))),id,event.to_string()])?;
+        }
         tx.commit()?;
         Ok(json!({"operation":operation_view(&operation,auth,Some(key))?}))
     }
@@ -551,6 +569,7 @@ impl Ledger {
 
 #[path = "submission.rs"]
 mod submission;
+pub(crate) use submission::resolve_task_project;
 pub use submission::Submit;
 
 #[path = "control.rs"]

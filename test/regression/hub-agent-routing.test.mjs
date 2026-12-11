@@ -1,0 +1,552 @@
+import { enrollFixture, enrollmentApplicant } from './fixtures/hub-enrollment.mjs';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import net from 'node:net';
+import { listenHubAdmin, hubAdminRequest } from '../../server/hub/admin-ipc.mjs';
+import { hubDigest, hubKeyPair, hubPacket, validPeerInvocation } from '../../server/hub/protocol.mjs';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { openHubStore } from '../../server/hub/storage.mjs';
+import { createHubRouter } from '../../server/hub/router.mjs';
+import { evaluateAccess } from '../../server/hub/access.mjs';
+
+const target = 'bbbbbbbbbbbbbbbb';
+const source = 'aaaaaaaaaaaaaaaa';
+
+test('Hub instance ownership precedes startup and survives a process crash', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-owner-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const initialized = openHubStore(dir, { initialize: true });
+  assert.throws(() => openHubStore(dir), /hub_admin_already_running/);
+  await initialized.close();
+  const port = async () => {
+    const reservation = net.createServer();
+    reservation.listen(0, '127.0.0.1');
+    await once(reservation, 'listening');
+    const result = reservation.address().port;
+    await new Promise(resolve => reservation.close(resolve));
+    return result;
+  };
+  const start = async () => {
+    const listen = await port();
+    const child = spawn(process.execPath, ['server/hub/main.mjs', 'serve'], {
+      env: { ...process.env, RA_HUB_DATA_DIR: dir, RA_HUB_ISSUER: 'https://127.0.0.1:' + listen, RA_HUB_PORT: String(listen) },
+      stdio: ['ignore','pipe','pipe'],
+    });
+    const exited = once(child,'exit');
+    let error = '';
+    child.stderr.on('data', chunk => error += String(chunk));
+    const ready = once(child.stdout,'data', { signal: AbortSignal.timeout(5000) }).then(([value]) => String(value));
+    void ready.catch(() => {});
+    t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await exited; });
+    return { child, exited, ready, error: () => error };
+  };
+  const first = await start(), second = await start();
+  const active = await Promise.race([first.ready.then(() => first), second.ready.then(() => second)]);
+  const rejected = active === first ? second : first;
+  assert.deepEqual(await rejected.exited,[1,null]);
+  assert.match(rejected.error(), /hub_admin_already_running/);
+  assert.equal((await hubAdminRequest(dir,{ command:'status' })).nodes,0);
+  active.child.kill('SIGKILL');
+  assert.deepEqual(await active.exited,[null,'SIGKILL']);
+  const recovered = await start();
+  assert.match(await recovered.ready,/listening/);
+  assert.equal((await hubAdminRequest(dir,{ command:'status' })).nodes,0);
+  recovered.child.kill();
+  await recovered.exited;
+});
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.homedir(), 'hub-v2-'));
+  const store = openHubStore(dir, { initialize: true });
+  t.after(async () => { await store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const enroll = (id,preset) => enrollFixture(store,'node',id,preset,{key:hubKeyPair().publicKey,label:id});
+  return { dir, store, enroll };
+}
+
+test('unified access reports exact reasons in order and applies hot updates', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(source, { alias: 'origin', peer_targets: ['tag:gpu'] });
+  await enroll(target, { alias: 'worker', tags: ['gpu'] });
+  const principal = { role: 'node_agent', scope: 'read' };
+  const check = (online = true) => evaluateAccess(principal, { ...store.computer(target), online }, 'control', store.computer(source));
+  assert.equal(evaluateAccess(principal, undefined, 'control'), 'unknown_target');
+  assert.equal(check(false), 'target_offline');
+  assert.equal(check(), 'node_peer_control_disabled');
+  await store.setNode(source, { can_control_peers: true });
+  await store.setNode(target, { tags: [] });
+  assert.equal(check(), 'principal_target_not_allowed');
+  await store.setNode(target, { tags: ['gpu'] });
+  assert.equal(check(), 'node_inbound_disabled');
+  await store.setNode(target, { inbound: 'read' });
+  assert.equal(check(), 'node_inbound_read_only');
+  await store.setNode(target, { inbound: 'control' });
+  assert.equal(check(), 'principal_scope_read_only');
+  principal.scope = 'control';
+  assert.equal(check(), undefined);
+});
+
+test('enrollment requires a window, owner approval, key binding and PKCE redemption', async t => {
+  const {store}=fixture(t);
+  const applicant=enrollmentApplicant({key:hubKeyPair().publicKey,label:'isolated worker'});
+  const {code_verifier,...identity}=applicant;
+  assert.equal((await store.enrollment.request('node',target,identity)).state,'denied');
+  assert.deepEqual(await store.pending(),[]);
+  const principal=await enrollFixture(store,'agent','agent-client',{scope:'control'},{label:'Agent',scope:'ra:read ra:control'});
+  await assert.rejects(()=>store.enrollment.open(store.principal(principal.id),'node'),/pairing_not_allowed/);
+  await store.setPrincipal(principal.id,{can_initiate_pairing:true});
+  await store.enrollment.open(store.principal(principal.id),'node',{alias:'worker',inbound:'read'},target);
+  const req=await store.enrollment.request('node',target,identity);
+  assert.equal(req.state,'pending');
+  assert.equal(store.computer(target),undefined);
+  assert.equal((await store.enrollment.request('node',source,identity)).state,'denied');
+  assert.equal((await store.enrollment.request('node',target,identity)).id,req.id);
+  await store.decide(req.id,true);
+  assert.equal(store.computer(target),undefined,'approval alone does not enroll a key');
+  const approved=await store.enrollment.status(req.id,'node',target,identity);
+  const input={...identity,request_id:req.id,code:approved.code,code_verifier};
+  await assert.rejects(()=>store.enrollment.redeem('node',target,{...input,code_verifier:'x'.repeat(43)}),/invalid_grant/);
+  await assert.rejects(()=>store.enrollment.redeem('node',target,{...input,key:hubKeyPair().publicKey}),/invalid_grant/);
+  assert.equal((await store.enrollment.redeem('node',target,input)).device,target);
+  assert.equal((await store.enrollment.redeem('node',target,input)).device,target,'response loss recovers original grant');
+  assert.equal(store.resolve('worker').id,target);
+});
+
+test('durable receipt fences survive retention and restart while snapshot routes remain bounded', async t => {
+  const { dir, store } = fixture(t);
+  const original = (await store.reserve(target, 'client', 'create_file', undefined, 'first', { path: 'a' }, true)).row;
+  const operation = randomUUID();
+  assert(await store.bindOperation(original, operation, 'task-original'));
+  const db = new DatabaseSync(path.join(dir, 'hub.sqlite'));
+  t.after(() => db.close());
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(row => row.name);
+  assert.deepEqual(tables, ['authorization_requests','enrollment_windows','hub_control_requests','hub_event_offsets','hub_event_retention','hub_events','hub_meta','hub_subscriptions','hub_ticket_routes','nodes','principals','receipts','sqlite_sequence','task_index']);
+  const insert = db.prepare(`INSERT INTO receipts(computer_id,principal_id,action,request_digest,intent_digest,created_at,expires_at)
+    VALUES(?,?,?,?,?,?,?)`);
+  const now = Date.now();
+  db.prepare('UPDATE receipts SET created_at=?,last_access_at=?,expires_at=? WHERE id=?').run(now-2000,now-2000,now-1,original.id);
+  db.exec('BEGIN');
+  for (let index = 0; index < 50001; index++) insert.run(target, 'fixture', 'run_command', 'old-' + index, 'fixture', now - 1000, now + 10000);
+  insert.run(target, 'fixture', 'run_command', 'expired', 'fixture', now - 8000, now - 1000);
+  db.exec('COMMIT');
+  assert.equal((await store.findOperation(target,'client','create_file',operation)).op,operation);
+  assert((await store.reserve(target, 'client', 'create_file', undefined, 'later', { path: 'b' }, true)).fresh);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get().n, 50004);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM receipts WHERE request_digest='expired'").get().n, 1);
+  assert.equal((await store.reserve(target, 'client', 'create_file', undefined, 'first', { path: 'a' }, true)).row.op, operation);
+  await assert.rejects(() => store.reserve(target, 'client', 'create_file', undefined, 'first', { path: 'different' }, true), /operation_id_conflict/);
+  await assert.rejects(() => store.reserve(source, 'client', 'create_file', undefined, 'first', { path: 'a' }, true), /operation_id_conflict/);
+  assert.deepEqual(await store.routeReceipt('client','create_file',undefined,'first'),[{computer_id:target}]);
+  assert.equal(db.prepare('SELECT last_access_at FROM receipts WHERE id=?').get(original.id).last_access_at,now-2000,'receipt lookup does not write SQLite');
+  assert.deepEqual((await store.taskTargets('task-original')).map(row => row.computer_id), [target]);
+  assert(await store.indexSnapshotTasks(['snapshot-task'], source));
+  assert.deepEqual((await store.taskTargets('snapshot-task')).map(row => row.computer_id), [source]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get().n, 50004);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM receipts WHERE action='__task_snapshot__'").get().n, 0);
+  assert.equal((await store.findOperation(target,'client','create_file',operation)).op,operation);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM task_index').get().n, 1);
+  const insertTask = db.prepare('INSERT INTO task_index VALUES(?,?,?,?)');
+  db.exec('BEGIN');
+  for (let i = 0; i < 50001; i++) insertTask.run('old-task-' + i, source, now - 1000, now + 10000);
+  insertTask.run('expired-task', source, now - 1000, now - 1);
+  db.exec('COMMIT');
+  await store.pruneTaskIndex();
+  assert.equal(db.prepare('SELECT count(*) AS n FROM task_index').get().n, 50000);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get().n, 50004);
+  assert.deepEqual(await store.taskTargets('expired-task'), []);
+  assert.deepEqual((await store.taskTargets('snapshot-task')).map(row => row.computer_id), [source]);
+  const principal=await enrollFixture(store,'agent','principal-client',{scope:'control',targets:['worker']},{label:'scoped agent',scope:'ra:read ra:control'});
+  assert.equal(principal.state, 'approved');
+  assert.equal(store.principal(principal.id).scope, 'control');
+  assert.deepEqual((await store.setPrincipal(principal.id, { scope: 'read', targets: ['tag:lab'], can_initiate_pairing: true })).targets,
+    ['tag:lab']);
+});
+
+test('Fusion submit receipts route their suggested observation to the original node', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const principal = await enrollFixture(store, 'agent', 'fusion-route-client', { scope: 'control' },
+    { label: 'Fusion observer', scope: 'ra:read ra:control' });
+  const access = { device: { id: principal.id }, scope: 'ra:read ra:control', client: 'fusion-route-client' };
+  const work_id = randomUUID(), operation_id = randomUUID();
+  const ready = { name: 'ra_read', arguments: { action: 'fusion_status', params: { work_id, wait_ms: 35000 } } };
+  let observedWait;
+  const peer = {
+    busy: () => false,
+    capabilities: { ra_read: ['fusion_status'], ra_control: ['fusion_submit'], canonical_write: true },
+    async request(frame) {
+      if (frame.type === 'canonical_write') return { canonical_input: 'a'.repeat(64) };
+      if (frame.arguments.action === 'fusion_status') {
+        observedWait = frame.arguments.params.wait_ms;
+        return { result: hubPacket({ works: [{ id: work_id, status: 'completed' }] }) };
+      }
+      return { result: hubPacket({ operation: 'fusion_submit', operation_id, state: 'SUCCEEDED', result: { work_id, next_call: ready } }) };
+    },
+  };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const call = (name, args) => router.dispatch(access, name, args, { authorized: () => true }).then(toolPayload);
+  const sent = await call('ra_control', { action: 'fusion_submit', target: 'worker',
+    params: { project_path: '/workspace', prompt: 'Produce a report', client_request_id: 'fusion-route-receipt' } });
+  assert.equal(sent.operation_id, operation_id);
+  const next = sent.result.next_call;
+  assert.deepEqual(next.arguments, { ...ready.arguments, target, params: { work_id, wait_ms: 25000 } });
+  assert.deepEqual(await call(next.name, next.arguments), { works: [{ id: work_id, status: 'completed' }] });
+  assert.equal(observedWait, 25000);
+  await call('ra_read', { action: 'fusion_status', target, params: { work_id, wait_ms: 35000 } });
+  assert.equal(observedWait, 25000);
+});
+
+test('long poll wakes for authorized events and hides events after a policy change', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const enrolled=await enrollFixture(store,'agent','client',{scope:'control'},{label:'agent',scope:'ra:read ra:control'});
+  const { id } = enrolled;
+  assert.equal(store.principal(id).scope, 'control');
+  const router = createHubRouter(store, computer => computer === target ? {} : undefined);
+  const access = { device: { id }, scope: 'ra:read ra:control', client: 'client' };
+  const call = (name, action, params, target) => router.dispatch(access, name, { action, params, target }, { authorized: () => true }).then(toolPayload);
+  const subscribe = { op: 'subscribe', client_request_id: 'sub-longpoll' };
+  const misplaced = await call('ra_control', 'update_event_subscription', { ...subscribe, target: 'worker' });
+  assert.equal(misplaced.error, 'invalid_args');
+  assert.deepEqual(misplaced.next_call, { name: 'ra_control', arguments: {
+    action: 'update_event_subscription', target: 'worker', params: subscribe,
+  } });
+  assert.deepEqual((await call('ra_read', 'list_event_subscriptions', {})).subscriptions, []);
+  const sub = await call('ra_control', 'update_event_subscription', subscribe, 'worker');
+  const job = (await store.reserve(target, id, 'submit_task', undefined, 'job-request', {}, true)).row;
+  await store.bindOperation(job, randomUUID(), 'job');
+  const pull = call('ra_read', 'pull_events', { id: sub.id, wait_ms: 1000 });
+  const sequence = await router.events.push(target, 'task_event', { task_id: 'job', state: 'COMPLETED' });
+  assert.equal((await pull).events[0].event_seq, sequence);
+  await router.events.push(target, 'task_event', { task_id: 'secret', state: 'COMPLETED' });
+  assert.deepEqual((await call('ra_read', 'pull_events', { id: sub.id, cursor: sequence })).events, []);
+  await store.setNode(target, { inbound: 'off' });
+  await router.events.push(target, 'task_event', { task_id: 'job', state: 'FAILED' });
+  assert.deepEqual((await call('ra_read', 'pull_events', { id: sub.id, cursor: sequence })).events, []);
+  const mismatch = await router.dispatch(access, 'ra_read', { action: 'create_file', params: {} }, { authorized: () => true });
+  assert.equal(toolPayload(mismatch).next_call.name, 'ra_control');
+});
+
+test('peer_invoke intersects original principal, source-node policy, task scope and target inbound policy', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(source, { alias: 'origin', inbound: 'control', can_control_peers: true, peer_targets: ['worker'] });
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const agent = async (label, scope, targets) => {
+    return (await enrollFixture(store,'agent',label,{scope,targets},{label,scope:scope==='control'?'ra:read ra:control':'ra:read'})).id;
+  };
+  const readonly = await agent('readonly-agent', 'read', ['*']);
+  const scopedOut = await agent('scoped-agent', 'control', ['origin']);
+  const controller = await agent('controller-agent', 'control', ['*']);
+  let release;
+  let delayed = false;
+  const peer = {
+    busy: () => false,
+    peerInvocation: true,
+    capabilities: { ra_read: ['list_files'], ra_control: ['run_command'], canonical_write: true },
+    async request(frame) {
+      if (frame.type === 'canonical_write') return { canonical_input: 'a'.repeat(64) };
+      if (delayed) return new Promise(resolve => { release = resolve; });
+      return { result: hubPacket({ operation: 'run_command', operation_id: randomUUID(), state: 'SUCCEEDED', result: { exit_code: 0 } }) };
+    },
+  };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const sourcePeer = { id: source, key: store.computer(source).public };
+  const grant = id => router.authority.issue({kind:'principal',id,client:store.grant(id).client,scope:'ra:read ra:control'},source,'ra:read ra:control');
+  const call = (principal_id, task_scope = 'ra:read ra:control') => router.dispatchPeer(sourcePeer, {
+    computer_id: target, tool: 'ra_control', action: 'run_command',
+    params: { cwd: '.', command: 'true', client_request_id: 'fusion-worker-write' },
+    delegation:grant(principal_id), task_scope,
+  }, () => true).then(toolPayload);
+
+  assert.equal((await call(readonly)).error, 'authentication_required');
+  assert.equal((await call(scopedOut)).error, 'principal_target_not_allowed');
+  assert.equal((await call(controller, 'ra:read')).error, 'scope_required');
+  const missing = await router.dispatchPeer(sourcePeer, { computer_id: target, tool: 'ra_control', action: 'run_command',
+    delegation: grant(controller), params: { cwd: '.', command: 'true', client_request_id: 'missing-scope' } }, () => true);
+  assert.equal(toolPayload(missing).error, 'scope_required');
+  const noPrincipal = await router.dispatchPeer(sourcePeer, { computer_id: target, tool: 'ra_control', action: 'run_command',
+    params: { cwd: '.', command: 'true', client_request_id: 'missing-both' } }, () => true);
+  assert.equal(toolPayload(noPrincipal).error, 'scope_required');
+
+  await store.setNode(source, { can_control_peers: false });
+  assert.equal((await call(controller)).error, 'node_peer_control_disabled');
+  await store.setNode(source, { can_control_peers: true, peer_targets: [] });
+  assert.equal((await call(controller)).error, 'principal_target_not_allowed');
+  await store.setNode(source, { peer_targets: ['worker'] });
+  await store.setNode(target, { inbound: 'read' });
+  assert.equal((await call(controller)).error, 'node_inbound_read_only');
+  await store.setNode(target, { inbound: 'control' });
+
+  const accepted = await call(controller);
+  assert.equal(accepted.state, 'SUCCEEDED', JSON.stringify(accepted));
+  assert.equal(peer.peerInvocation, true);
+
+  delayed = true;
+  const pending = call(controller);
+  while (!release) await new Promise(resolve => setTimeout(resolve, 1));
+  await store.setPrincipal(controller, { scope: 'read' });
+  release({ result: hubPacket({ operation: 'run_command', operation_id: randomUUID(), state: 'SUCCEEDED' }) });
+  const revoked = await pending;
+  assert.equal(revoked.error, 'principal_scope_read_only');
+  assert.equal(revoked.operation_id, undefined);
+  assert.equal(revoked.next_call, undefined);
+});
+
+test('forwarding errors include actionable hints and stable recovery or node discovery calls', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const principal=await enrollFixture(store,'agent','error-contract-client',{scope:'control',targets:['*']},{label:'error contract',scope:'ra:read ra:control'});
+  const access = { device: { id: principal.id }, scope: 'ra:read ra:control', client: 'error-contract-client' };
+  const setParams = { app: 'codex', thread_id: 'thread', project_path: '/workspace', kind: 'fast',
+    value: 'Standard', client_request_id: 'same-write-id' };
+  const dispatch = connection => createHubRouter(store, connection).dispatch;
+  const call = (router, action, params, tool = 'ra_control') =>
+    router(access, tool, { action, params, target: 'worker' }, { authorized: () => true }).then(toolPayload);
+  const peer = { busy: () => true, capabilities: { ra_read: ['list_files'], ra_control: ['set_session_setting', 'run_command'], canonical_write: false },
+    request: async () => null };
+
+  const busy = await call(dispatch(id => id === target ? peer : undefined), 'set_session_setting', setParams);
+  assert.equal(busy.error, 'device_busy');
+  assert(busy.hint);
+  assert.deepEqual([busy.next_call.name, busy.next_call.arguments.action, busy.next_call.arguments.target],
+    ['ra_read', 'list_nodes', target]);
+
+  let connections = 0;
+  const offline = await call(dispatch(id => id === target && ++connections === 1 ? { ...peer, busy: () => false } : undefined),
+    'set_session_setting', setParams);
+  assert.equal(offline.error, 'device_offline');
+  assert(offline.hint && offline.next_call.arguments.target === target);
+
+  const refresh = await call(dispatch(id => id === target ? { ...peer, busy: () => false } : undefined),
+    'set_session_setting', setParams);
+  assert.equal(refresh.error, 'target_contract_refresh_required');
+  assert(refresh.hint && refresh.next_call.arguments.target === target);
+
+  const disconnected = await call(dispatch(id => id === target ? { ...peer, busy: () => false,
+    capabilities: { ra_read: ['list_files'], ra_control: ['run_command'] } } : undefined),
+    'list_files', { path: '.' }, 'ra_read');
+  assert.equal(disconnected.error, 'device_disconnected');
+  assert(disconnected.hint && disconnected.next_call.arguments.target === target);
+
+  const originalReserve = store.reserve;
+  const journalPeer = { ...peer, busy: () => false,
+    capabilities: { ra_read: ['list_files'], ra_control: ['run_command'], canonical_write: true },
+    async request(frame) { return frame.type === 'canonical_write' ? { canonical_input: 'a'.repeat(64) }
+      : { result: hubPacket({ operation: 'run_command', operation_id: randomUUID(), state: 'SUCCEEDED' }) }; } };
+  store.reserve = () => { throw Error('simulated journal outage'); };
+  try {
+    const journal = await call(dispatch(id => id === target ? journalPeer : undefined),
+      'run_command', { cwd: '.', command: 'true', client_request_id: 'journal-write-id' });
+    assert.equal(journal.error, 'hub_journal_unavailable');
+    assert(journal.hint);
+    assert.deepEqual(journal.next_call.arguments.params,
+      { action: 'run_command', client_request_id: 'journal-write-id' });
+    assert.equal(journal.next_call.arguments.target, target);
+  } finally { store.reserve = originalReserve; }
+  const originalIndex = store.indexSnapshotTasks;
+  let indexed = 0;
+  store.indexSnapshotTasks = () => { indexed++; throw Error('hub_storage_busy'); };
+  const indexPeer = { ...journalPeer, async request(frame) {
+    if (frame.type === 'canonical_write') return { canonical_input: 'a'.repeat(64) };
+    return { result: hubPacket({ operation: 'run_command', operation_id: randomUUID(), state: 'SUCCEEDED', task_id: 'confirmed-task' }) };
+  } };
+  const routed = dispatch(id => id === target ? indexPeer : undefined);
+  try {
+    const result = await call(routed, 'run_command', { cwd: '.', command: 'true', client_request_id: 'index-outage' });
+    assert.equal(result.state, 'SUCCEEDED');
+    assert.equal(indexed, 1);
+    assert.equal((await store.findOperation(target, principal.id, 'run_command', undefined, 'index-outage')).op,
+      result.operation_id);
+  } finally { store.indexSnapshotTasks = originalIndex; }
+});
+
+test('targeted node views expose the measured RTT as integer milliseconds', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const peer = { latency: 27, busy: () => false, capabilities: { ra_read: [], ra_control: [] } };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const row = router.nodeViews(store.cli, true).find(node => node.computer_id === target);
+  assert.equal(row.latency_ms, 27);
+  assert(Number.isInteger(row.latency_ms));
+  assert(validPeerInvocation({ computer_id: target, tool: 'ra_read', action: 'list_files',
+    params: { path: '.' }, delegation: 'a'.repeat(64), task_scope: 'ra:read' }));
+  assert.equal(validPeerInvocation({ computer_id: target, tool: 'ra_read', action: 'list_files',
+    principal_id: 'a'.repeat(32), task_scope: 'admin' }), false);
+});
+
+test('stale IPC socket recovers after a crash and active/non-socket paths are not removed', async t => {
+  const dir = fs.mkdtempSync(path.join(os.homedir(), 'hub-ipc-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true, maxRetries:6, retryDelay:50 }));
+  const file = path.join(dir, 'hub-admin.sock');
+  const child = spawn(process.execPath, ['-e', 'require("node:net").createServer().listen(process.argv[1],()=>console.log("ready"))', file],
+    { stdio:['ignore','pipe','inherit'] });
+  const exited = once(child, 'exit');
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await exited; });
+  await once(child.stdout, 'data', { signal:AbortSignal.timeout(3000) });
+  child.kill('SIGKILL');
+  await exited;
+  assert(fs.lstatSync(file).isSocket());
+  const stop = await listenHubAdmin(dir, request => ({ ok: request.command }));
+  try {
+    assert.equal((await hubAdminRequest(dir, { command:'status' })).ok, 'status');
+    const before = fs.statSync(file).ino;
+    await assert.rejects(listenHubAdmin(dir, () => {}), /hub_admin_already_running/);
+    assert.equal(fs.statSync(file).ino, before);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal((await hubAdminRequest(dir, { command:'status' })).ok, 'status');
+  } finally { await stop(); }
+  fs.writeFileSync(file, 'keep');
+  await assert.rejects(listenHubAdmin(dir, () => {}), /hub_admin_path_not_socket/);
+  assert.equal(fs.readFileSync(file,'utf8'), 'keep');
+});
+
+test('expired authorization IDs cannot alias later OAuth clients', async t =>{
+  const {dir,store}=fixture(t);
+  const a=enrollmentApplicant({label:'A',scope:'ra:read'});
+  const b=enrollmentApplicant({label:'B',scope:'ra:read ra:control'});
+  await store.enrollment.open(store.cli,'agent',{scope:'read'},'client-a');
+  const old=await store.enrollment.request('agent','client-a',a);
+  const db=new DatabaseSync(path.join(dir,'hub.sqlite'));
+  try { db.prepare('UPDATE authorization_requests SET expires_at=0 WHERE id=?').run(old.id); } finally {db.close();}
+  await store.enrollment.open(store.cli,'agent',{scope:'control'},'client-b');
+  const next=await store.enrollment.request('agent','client-b',b);
+  assert.notEqual(old.id,next.id);
+  await store.decide(next.id,true);
+  await assert.rejects(()=>store.enrollment.status(old.id,'agent','client-a',a),/hub_request_expired/);
+  await assert.rejects(()=>store.enrollment.status(next.id,'agent','client-a',a),/hub_request_expired/);
+  const grant=await store.enrollment.status(next.id,'agent','client-b',b);
+  assert.equal(store.grant(grant.device).client,'client-b');
+});
+ 
+test('Hub native descriptions and subscription mutations have coherent replay and idempotency contracts', async t => {
+  const {store,enroll}=fixture(t);
+  await enroll(target,{alias:'worker',inbound:'control'});
+  const {id}=await enrollFixture(store,'agent','events-client',{scope:'control'},{label:'Events',scope:'ra:read ra:control'});
+  const router=createHubRouter(store,computer=>computer===target?{}:undefined);
+  const access={device:{id},scope:'ra:read ra:control',client:'events-client'};
+  const invoke=(tool,action,params={},target)=>router.dispatch(access,tool,{action,params,...(target&&{target})},{authorized:()=>true}).then(toolPayload);
+  for (const action of ['list_nodes','hub_manage','transfer_file','list_event_subscriptions','pull_events','update_event_subscription']) {
+    const summary=await invoke('ra_read','describe',{action});
+    const detail=await invoke('ra_read','describe',{action,detail:true});
+    assert(Array.isArray(summary.required)&&Array.isArray(summary.optional)&&summary.examples.length);
+    assert.deepEqual(detail.inputSchema.required,summary.required);
+    assert.equal(detail.inputSchema.additionalProperties,false);
+    if(action==='transfer_file') {
+      assert(!('create_parents' in detail.inputSchema.properties));
+      assert('expected_sha256' in detail.inputSchema.properties);
+      assert('source_computer_id' in detail.inputSchema.properties);
+      assert(!('from_target' in detail.inputSchema.properties));
+      assert.equal((await invoke('ra_control','transfer_file',{from_target:'worker',to_target:'worker',create_parents:true})).error,'invalid_args');
+    }
+  }
+  const old=await router.events.push(target,'node_snapshot',{online:true});
+  const update=(params,target)=>invoke('ra_control','update_event_subscription',params,target);
+  const sub=await update({op:'subscribe',client_request_id:'sub'},'worker');
+  assert.equal(sub.cursor,old);
+  assert.deepEqual(await update({op:'subscribe',replay:'from_now',client_request_id:'sub'},target),sub);
+  assert.equal((await update({op:'subscribe',replay:'retained',client_request_id:'sub'},'worker')).error,'operation_id_conflict');
+  assert.deepEqual((await invoke('ra_read','pull_events',{id:sub.id})).events,[]);
+  const retained=await update({op:'subscribe',replay:'retained',client_request_id:'retained'},'worker');
+  assert.equal((await invoke('ra_read','pull_events',{id:retained.id})).events[0].event_seq,old);
+  const next=await router.events.push(target,'node_snapshot',{online:true});
+  const pulled=await invoke('ra_read','pull_events',{id:sub.id});
+  const event=pulled.events[0];
+  assert.equal(event.event_seq,next);
+  const ack=await update({op:'ack',id:sub.id,event_id:event.event_id,client_request_id:'ack'});
+  assert.equal(ack.cursor,next);
+  assert.deepEqual(await update({op:'ack',id:sub.id,cursor:String(next),client_request_id:'ack'}),ack);
+  assert.deepEqual((await invoke('ra_read','pull_events',{id:sub.id})).events,[]);
+  const remove={op:'unsubscribe',id:sub.id,client_request_id:'remove'};
+  const removed=await update(remove);
+  assert.deepEqual(await update(remove),removed);
+  assert.equal((await invoke('ra_read','pull_events',{id:sub.id})).error,'subscription_not_found');
+});
+
+test('existing v2 databases migrate snapshot routes without invalidating principal IDs or write receipts', async t => {
+  const dir = fs.mkdtempSync(path.join(os.homedir(), 'hub-migration-'));
+  let store = openHubStore(dir, { initialize: true });
+  t.after(async () => { await store?.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const principal=await enrollFixture(store,'agent','existing-client',{scope:'control'},{label:'existing',scope:'ra:read ra:control'});
+  const operation = randomUUID();
+  const original = (await store.reserve(target, principal.id, 'create_file', undefined, 'original', { path: 'x' }, true)).row;
+  assert(await store.bindOperation(original, operation, 'real-task'));
+  await store.close(); store = null;
+  const db = new DatabaseSync(path.join(dir, 'hub.sqlite'));
+  try {
+    const now = Date.now();
+    const legacy = db.prepare("INSERT INTO receipts(computer_id,principal_id,action,request_digest,intent_digest,created_at,expires_at,task_id) VALUES(?,?,'__task_snapshot__',?,?,?,?,?)");
+    legacy.run(source, 'snapshot', 'old-snapshot', 'intent', now-1000, now+10000, 'snapshot-task');
+    legacy.run(source, 'snapshot', 'expired-snapshot', 'intent', now-2000, now-1000, 'expired-task');
+    db.exec("DROP TABLE task_index; CREATE TABLE pairing_sessions(pin_digest TEXT PRIMARY KEY, state TEXT); INSERT INTO pairing_sessions VALUES('legacy','pending');");
+  } finally { db.close(); }
+  store = openHubStore(dir);
+  const migrated = store.principals()[0];
+  assert.equal(migrated.id,principal.id);
+  assert.equal(store.grant(migrated.id).client, 'existing-client');
+  assert.equal((await store.findOperation(target, migrated.id, 'create_file', operation)).op, operation);
+  assert.deepEqual((await store.taskTargets('real-task')).map(row => row.computer_id), [target]);
+  assert.deepEqual((await store.taskTargets('snapshot-task')).map(row => row.computer_id), [source]);
+  assert.deepEqual(await store.taskTargets('expired-task'), []);
+  const after = new DatabaseSync(path.join(dir, 'hub.sqlite'));
+  try {
+    assert.equal(after.prepare('SELECT count(*) AS n FROM receipts').get().n, 1);
+    assert.equal(after.prepare('SELECT count(*) AS n FROM task_index').get().n, 1);
+    assert.equal(after.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='pairing_sessions'").get().n,0);
+  } finally { after.close(); }
+});
+
+test('Hub v3 persists subscriptions, original-owner events and control request identities across restart', async t => {
+  const dir=fs.mkdtempSync(path.join(os.homedir(),'hub-v3-events-'));
+  let store=openHubStore(dir,{initialize:true});
+  t.after(async () => { await store?.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const keys=hubKeyPair();
+  await enrollFixture(store,'node',target,{alias:'worker',inbound:'control'},{key:keys.publicKey,label:'worker'});
+  const owner=await enrollFixture(store,'agent','event-client',{scope:'control',can_initiate_pairing:true},{label:'events',scope:'ra:read ra:control'});
+  const actor={device:{id:owner.id},client:'event-client',scope:'ra:read ra:control'};
+  let router=createHubRouter(store,()=>({}));
+  const invoke=(tool,action,params,target)=>router.dispatch(actor,tool,{action,params,target},{authorized:()=>true}).then(toolPayload);
+  const update=(params,target)=>invoke('ra_control','update_event_subscription',params,target);
+  const sub=await update({op:'subscribe',client_request_id:'persistent-sub'},'worker');
+  const epoch=router.events.epoch;
+  const enrollment={op:'open_enrollment',kind:'node',subject:'new-node',preset:{alias:'future'},client_request_id:'persistent-enrollment'};
+  const opened=await invoke('ra_control','hub_manage',enrollment);
+  assert.ok(opened.id);
+  const rows=[{source_id:'evt_one',type:'task_event',data:{task_id:'not-yet-indexed',hub_event_owner:owner.id,state:'completed'}},
+    {source_id:'evt_two',type:'task_event',data:{task_id:'another-task',hub_event_owner:'other-owner',state:'completed'}}];
+  const nodeKey=hubDigest(store.computer(target).public);
+  assert.equal(await router.events.ingest(target,nodeKey,0,2,rows),2);
+  const cursor= await router.events.cursor;
+  await store.close();store=openHubStore(dir);
+  router=createHubRouter(store,()=>({}));
+  assert.equal(router.events.epoch,epoch);
+  assert.equal(await router.events.offset(target,nodeKey),2);
+  assert.equal(await router.events.ingest(target,nodeKey,0,2,rows),2);
+  assert.equal(await router.events.cursor,cursor);
+  assert.deepEqual(await update({op:'subscribe',client_request_id:'persistent-sub'},'worker'),sub);
+  assert.deepEqual(await invoke('ra_control','hub_manage',enrollment),opened);
+  assert.equal((await invoke('ra_control','hub_manage',{...enrollment,subject:'other-node'})).error,'operation_id_conflict');
+  const pulled=await invoke('ra_read','pull_events',{id:sub.id});
+  assert.equal(pulled.events.length,1);
+  assert.equal(pulled.events[0].data.task_id,'not-yet-indexed');
+  const ack=await update({op:'ack',id:sub.id,cursor:pulled.cursor,client_request_id:'persistent-ack'});
+  await store.close();store=openHubStore(dir);
+  router=createHubRouter(store,()=>({}));
+  assert.deepEqual(await update({op:'ack',id:sub.id,cursor:pulled.cursor,client_request_id:'persistent-ack'}),ack);
+  assert.deepEqual((await invoke('ra_read','pull_events',{id:sub.id})).events,[]);
+  assert.equal(await store.revoke('node',target),true);
+  assert.deepEqual((await invoke('ra_read','pull_events',{id:sub.id,cursor:0})).events,[]);
+  const replacement = hubKeyPair().publicKey;
+  await enrollFixture(store,'node',target,{alias:'worker',inbound:'control'},{key:replacement,label:'replacement'});
+  assert.deepEqual((await invoke('ra_read','pull_events',{id:sub.id,cursor:0})).events,[]);
+  assert.equal(await store.revoke('node',target),true);
+  await enrollFixture(store,'node',target,{alias:'worker',inbound:'control'},{key:keys.publicKey,label:'worker restored'});
+  assert.deepEqual((await invoke('ra_read','pull_events',{id:sub.id,cursor:0})).events,pulled.events);
+  assert.equal(await store.revoke('agent',owner.id),true);
+  assert.equal(await store.controlState.subscription(sub.id),undefined);
+});

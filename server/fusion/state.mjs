@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { computerId } from '../../lib/auth.mjs';
 import { normPath, pathKey, localFilePath } from '../../lib/platform.mjs';
+import { windowsProjectPath } from '../../lib/platform/windows.mjs';
 import { FusionStore } from '../core/clients.mjs';
 
 export const FUSION_ACTIVE = ['running', 'waiting', 'recovering', 'stopping'];
@@ -360,7 +361,18 @@ export function fusionSessionReserved(value) {
       && [creation.nativeThreadId, creation.requestedThreadId]
         .some(threadId => nativeConversationKey({ app, threadId, windowId: creation.windowId }) === key))));
 }
-export function fusionProject(root, host = '') {
+export function fusionProject(root, host = '', platform) {
+  if (/^ra-hub:[a-f0-9]{16}$/.test(host)) {
+    const windows = platform === 'win32' || platform === 'windows' ||
+      platform === undefined && /^[a-z]:[\\/]/i.test(root);
+    if (windows) {
+      root = windowsProjectPath(root);
+      if (!root) return null;
+      return { id: JSON.stringify([host, normPath(root)]), root, host, platform: 'win32', name: path.win32.basename(root) || root };
+    }
+    if (!path.posix.isAbsolute(root ?? '') || root.startsWith('//')) return null;
+    return { id: JSON.stringify([host, root]), root, host, ...(platform && { platform }), name: path.posix.basename(root) || root };
+  }
   root = host ? root : localFilePath(root);
   if (!root || !(host ? path.posix : path).isAbsolute(root)) return null;
   root = host ? path.posix.normalize(root) : fs.existsSync(root) ? fs.realpathSync(root) : path.normalize(root);

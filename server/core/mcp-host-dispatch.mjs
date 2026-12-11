@@ -7,7 +7,7 @@ import { computerId } from '../../lib/auth.mjs';
 import { terminalService } from '../terminal-service.mjs';
 import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
 import { acceptsClientRequestId, actionPolicy, checkArgs, definitionForAction, eventActions, mcpOperationUuid, phoneNames, usesSessionAddress } from '../integrations/ra-mcp/schemas.mjs';
-import { getHostResources } from '../integrations/ra-mcp/host-resources.mjs';
+import { getHostResources, nativeModelCatalog } from '../integrations/ra-mcp/host-resources.mjs';
 import { exactSessionArgs, listClusterOverview, listSessions, readSession, readSessionSummary } from './mcp-session-reads.mjs';
 import { phoneCapabilities } from '../phone/control.mjs';
 import { phoneBlockReasons } from '../phone/safety.mjs';
@@ -132,7 +132,7 @@ async function exec(device,name,args,options) {
   }
   if (['fusion_status', 'fusion_submit', 'fusion_update'].includes(name)) {
     const { readFusion, submitFusion, updateFusion } = await import('../fusion/mcp-host.mjs');
-    if (name === 'fusion_status') return readFusion(device, args, options?.signal);
+    if (name === 'fusion_status') return readFusion(device,args,options?.signal,options?.pairedAuthority?options.controllerClient:undefined);
     return mutate(() => (name === 'fusion_submit' ? submitFusion : updateFusion)(device, args, options));
   }
   if (name === 'list_agents') {
@@ -166,7 +166,8 @@ async function exec(device,name,args,options) {
     });
   }
   if (name === 'list_app_capabilities') {
-    const { detail, app, include_sessions = false } = args;
+    const { detail, app, include_sessions = false, include_models = false } = args;
+    if (include_models && !app) throw Error('invalid_args');
     const catalog = await discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,
       { view: detail ? 'detail' : 'summary', includeSessions: include_sessions, signal: options?.signal });
     const capacity = options?.dispatchSlots ? await options.dispatchSlots(app)
@@ -181,7 +182,8 @@ async function exec(device,name,args,options) {
       const { app: _app, ...counts } = slots;
       entry.dispatch = { ...counts, dispatchable };
     }
-    return catalog;
+    const models = include_models ? await nativeModelCatalog(app) : undefined;
+    return { ...catalog, ...(options?.selectedProject && { workspace: options.selectedProject }), ...(models && { models }) };
   }
   const controlAuth={scope:'ra:control',allowSession:workspaceAllowsSession,clientRequestId:options?.clientRequestId,
     assertDevice:()=>getValidDevice(device.id)};

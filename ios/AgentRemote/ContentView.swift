@@ -170,14 +170,14 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         openFromNotification(target)
     }
 
-    // agentremote://pair?app=<https app address>&d=<url key>.<one-time code>, from the web app in a browser or a QR code.
+    // agentremote://pair?app=<https app address>&d=<enrollment locator>, from the web app in a browser or a QR code.
     func openPairLink(_ url: URL) {
         guard url.scheme == "agentremote", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return }
         let app = items.first { $0.name == "app" }?.value
         let d = items.first { $0.name == "d" }?.value
-        guard let app, let d, app.hasPrefix("https://"), d.range(of: #"^[\w-]+\.[\w-]+$"#, options: .regularExpression) != nil else { return }
+        guard let app, let d, app.hasPrefix("https://"), d.range(of: #"^[\w-]{1,2048}$"#, options: .regularExpression) != nil else { return }
         UserDefaults.standard.set(app, forKey: "url")
-        load(app + "#pair=" + d)
+        load(app + "#enroll=" + d)
     }
 
     func finishScan() {

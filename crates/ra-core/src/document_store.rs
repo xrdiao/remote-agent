@@ -117,6 +117,7 @@ impl Ledger {
                     params![required(binding,"id")?,binding["record"].to_string()])?;
             }
         }
+        if name == LEGACY_WORKBENCH { super::delivery::write_fusion_outbox(&tx,key,document)?; }
         tx.commit()?;
         Ok(json!({"recorded":true}))
     }

@@ -29,3 +29,6 @@ docs/development-requirements.md
 docs/*-plan.md
 docs/*-proposal.md
 docs/*-design.md
+
+/bin/ra-hub.node
+/crates/ra-hub/target/

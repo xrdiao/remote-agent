@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { agentDefinitions, hasTaskAddress, isWindowlessTask, taskTransport } from '../agents/definitions.mjs';
+import { pwaNativeOperationId as key } from './request-identity.mjs';
 
 let taskPipeline, rust;
 
@@ -10,12 +11,6 @@ export function installPwaTaskPipeline(pipeline, runtime) {
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = value => createHash('sha256').update(value).digest('hex');
-function key(device, id) {
-  const value = digest(JSON.stringify(['pwa.send.v1', device, id]));
-  return [value.slice(0, 8), value.slice(8, 12), '4' + value.slice(13, 16),
-    '8' + value.slice(17, 20), value.slice(20, 32)].join('-');
-}
-
 export function rustPwaSendJournal(runtime) {
   const request = (action, input) => runtime.request('external_send_' + action, { ...input, source: 'pwa' });
   return {

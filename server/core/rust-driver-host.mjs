@@ -4,8 +4,8 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { agentDefinitions, hasTaskAddress, taskTransport, waitsForIdleQueue } from '../agents/definitions.mjs';
 import { getValidDevice } from './operation-receipt.mjs';
-import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
-import { localFilePath, samePath } from '../../lib/platform.mjs';
+import { configuredWorkspace, workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
+import { insidePath, localFilePath, samePath } from '../../lib/platform.mjs';
 import { connectRustCore } from './rust-client.mjs';
 import { withSessionMutation } from './session-mutation.mjs';
 import { fusionProject } from '../fusion/state.mjs';
@@ -82,6 +82,8 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
   }
   const workspace = await fs.realpath(localFilePath(task.project));
   if (!samePath(workspace, task.project) || !workspaceAllowsSession({ workspace })) throw Error('task_project_outside_paired_root');
+  if (task.native_scope && (!insidePath(configuredWorkspace(), workspace) || method !== 'driver_observe' && !authority.hub_grant))
+    throw Error('task_project_outside_paired_root');
   if (authority.workspace_scope && samePath(workspace, authority.workspace_scope) === false) {
     const relative = path.relative(authority.workspace_scope, workspace);
     if (relative.startsWith('..') || path.isAbsolute(relative)) throw Error('task_project_outside_paired_root');
@@ -128,6 +130,8 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
       native_submission: progress.nativeSubmission };
   }
   if (method !== 'driver_execute') throw Error('native_route_not_supported');
+  if(authorizeDispatch && await authorizeDispatch(authority,params.action,true)!==true)
+    throw Error('durable_dispatch_not_authorized');
   const assertDispatch = () => {
     assertDevice();
     if (authorizeDispatch && authorizeDispatch(authority, params.action) !== true) throw Error('durable_dispatch_not_authorized');
@@ -209,6 +213,7 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
     app: row.app, project_path: workspace, project_scope: row.project_scope, window_id: row.window_id,
     thread_id: row.thread_id, message: row.prompt, operation_id: taskId, when: waitsForIdleQueue(row) ? 'idle' : row.when,
     task_dispatch: true, model: row.model, effort: row.effort, fast: row.fast,
+    ...(row.native_scope && { native_scope: row.native_scope }),
     ...(route?.settings && { routing_settings: route.settings }),
     ...(creation && { created_session: { ...creation, task_id: taskId, app: row.app, project: workspace },
       new_task_approval_mode: input.approval_mode ?? agentDefinitions[row.app]?.task?.defaultNewApproval }),

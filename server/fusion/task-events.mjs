@@ -21,6 +21,7 @@ export function fusionTaskEvent(run, attempt, type, state, occurrence) {
   const saved = attempt.outboundEvent;
   const original = saved?.type === type && JSON.stringify(saved.occurrence) === JSON.stringify(occurrence) ? saved : null;
   return { owner: run.deviceId, source: 'fusion', app: attempt.app, project: work.project.root,
+    ...(run.externalAuthority?.hub_event_owner&&{hub_event_owner:run.externalAuthority.hub_event_owner}),
     taskId: attempt.taskId, threadId: binding?.threadId, runId: run.id, attemptId: attempt.id,
     nativeMessageId: attempt.native?.messageId, nativeTurnId: attempt.native?.turnId,
     name: 'task.' + type, state, occurrence, at: original?.at, continuation: original?.continuation,

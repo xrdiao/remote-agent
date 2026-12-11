@@ -5,6 +5,10 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { createHostedClaudeSdk } from '../../server/drivers/claude/sdk-host-client.mjs';
 import { sdkToolServer } from '../../server/drivers/claude/sdk-tool-server.mjs';
+import { nativeClaudeQuery } from '../../server/drivers/claude/sdk-query.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const fixture = new URL('./fixtures/claude-sdk-host-fixture.mjs', import.meta.url);
 
@@ -21,6 +25,24 @@ function hosted(t) {
 
 async function* prompt(uuid) { yield { uuid }; }
 
+test('a hosted scoped query enforces native bounds before routing an explicit approval', async t => {
+  const root = fs.mkdtempSync(path.join(os.homedir(), 'claude-scope-'));
+  fs.writeFileSync(path.join(root, 'allowed.txt'), 'fixture');
+  fs.symlinkSync(path.join(root, 'allowed.txt'), path.join(root, 'shortcut'));
+  const { load } = hosted(t);
+  const { sdk } = await load();
+  const requests = [], frames = [];
+  const query = nativeClaudeQuery(sdk, { prompt: prompt('scoped-turn'), scopedTask: { access: 'write', paths: ['allowed.txt'] },
+    options: { cwd: root, canUseTool(name, input, options) {
+      requests.push({ name, input, id: options.requestId });
+      return { behavior: 'deny', message: 'Test user denied' };
+    } } });
+  for await (const frame of query) frames.push(frame);
+  assert.deepEqual(frames[1], { type: 'scoped', decisions: { read: 'continue', edit: 'ask',
+    shell: 'deny', outside: 'deny', link: 'deny' }, tools: ['Read','AskUserQuestion','Edit','Write'], mcp: [] });
+  assert.deepEqual(requests, [{ name: 'Write', input: { file_path: path.join(root, 'allowed.txt') }, id: 'scope-request' }]);
+  assert.equal(frames[2].result.behavior, 'deny');
+});
 test('an isolated SDK preserves streamed input, approvals and Fusion tool identity', async t => {
   const { load, children } = hosted(t);
   const { sdk, version } = await load();

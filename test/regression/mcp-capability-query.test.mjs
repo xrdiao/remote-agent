@@ -139,7 +139,7 @@ test('failed and slow probes are isolated and caller cancellation stops waiting'
     assert.equal(result.partial, true);
     assert.equal(result.apps.codex.service_available, true);
     for (const [app, suffix] of [['cursor', 'failed'], ['devin', 'timeout']]) {
-      assert.deepEqual(result.apps[app].runtime_availability, { state: 'unknown', reason: 'native_capability_probe_' + suffix, next_action: 'inspect_app_capabilities' });
+      assert.deepEqual(result.apps[app].runtime_availability, { state: 'unknown', reason: 'native_capability_probe_' + suffix });
       assert.equal(result.apps[app].session_count, null);
       assert.equal(result.apps[app].effective_actions.send.status, 'unobserved');
     }
@@ -196,7 +196,7 @@ test('MCP HTTP returns command presentation data and original output as JSON and
     for (const [input, code] of [[{ detail: 'wide' }, 'invalid_detail'], [{ app: 'bogus' }, 'invalid_app'],
       [{ include_sessions: 'true' }, 'invalid_include_sessions']]) {
       const invalid = await call('ra_read', 'list_app_capabilities', input);
-      assert.equal(invalid.isError, true);
+      assert.equal(invalid.isError, false);
       assert.equal(toolPayload(invalid).error, code);
     }
     const description = await call('ra_read', 'describe', { action: 'list_app_capabilities', detail: true }, 'read');
@@ -239,7 +239,7 @@ test('MCP HTTP returns command presentation data and original output as JSON and
     const readBack = await call('ra_read', 'operation_status', { operation_id: receipt.operation_id }, 'read');
     assert.deepEqual(toolPayload(readBack).result, receipt.result);
     const conflict = await call('ra_control', 'run_command', { ...args, command: 'exit 0' });
-    assert.equal(conflict.isError, true);
+    assert.equal(conflict.isError, false);
     assert.equal(toolPayload(conflict).error, 'operation_id_conflict');
     assert.equal(toolPayload(conflict).operation_id, receipt.operation_id);
 

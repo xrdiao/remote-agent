@@ -41,7 +41,7 @@ export function createHostedClaudeSdk(start = () => fork(new URL('./sdk-host-pro
       },
     });
 
-    function query({ prompt, options }) {
+    function query({ prompt, options, scopedTask }) {
       const input = prompt[Symbol.asyncIterator](), id = randomUUID(), tools = Object.create(null);
       const config = Object.create(null), { canUseTool: permission, mcpServers, ...nativeOptions } = options;
       for (const [key, server] of Object.entries(mcpServers || {})) {
@@ -52,7 +52,7 @@ export function createHostedClaudeSdk(start = () => fork(new URL('./sdk-host-pro
         } else config[key] = server;
       }
       queries.set(id, { input, permission, tools });
-      const opened = channel.request('open', { id, options: {
+      const opened = channel.request('open', { id, scopedTask, options: {
         ...nativeOptions, ...(Object.keys(config).length && { mcpServers: config }),
       }, hasPermission: typeof permission === 'function', tools: Object.fromEntries(Object.entries(tools)
         .map(([key, { name, tools, instructions }]) => [key, { name, tools, instructions }])) });
@@ -90,7 +90,7 @@ export function createHostedClaudeSdk(start = () => fork(new URL('./sdk-host-pro
     const report = channel.request('hello').then(({ versioned, methods, ...value }) => {
       if (versioned !== 1) throw driverHostError('native_driver_version_unsupported');
       if (value.reason) return value;
-      const sdk = {};
+      const sdk = { scopedTaskWire: true };
       for (const method of methods) sdk[method] = method === 'query' ? query
         : (...args) => channel.request('call', { method, args });
       return { ...value, sdk };

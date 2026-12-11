@@ -145,6 +145,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
             ...taskContext(device, undefined, deps), allowSession, legacyCatalog, signal: probeSignal,
           }));
           const row = capabilityRow(entry, report, projection, ref => creationResult({ binding: ref }), compatibilityReport);
+          if (task.scopedExecution === true) row.scoped_execution = true;
           return { app, report, row };
         } catch {
           const reason = deadline.aborted ? 'native_capability_probe_timeout' : 'native_capability_probe_failed';
@@ -174,6 +175,8 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
       return route.adapter.readSession(route.binding, args, { ...route.context, ...context, deps });
     },
     validateNativeTask(input) {
+      if (input.native_scope && resolveRegistry()[input.app]?.task?.scopedExecution !== true)
+        throw new TaskAdapterError('definitely_not_applied', 'native_task_scope_unsupported');
       const { task } = adapterFor(input.app, 'validateTask');
       return task.validateTask(input);
     },

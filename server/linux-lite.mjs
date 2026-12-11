@@ -1,3 +1,4 @@
+import { commandPath, commandHttp } from './command.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import { openRustExecutionCore } from './core/lifecycle.mjs';
@@ -11,7 +12,6 @@ import { corsHeaders, json, originAllowed, SECURITY_HEADERS, verifyBufferedBody 
 import { createPairedHubAdapter } from './hub/adapter.mjs';
 import { createMcpHttpServer } from './integrations/ra-mcp/http-server.mjs';
 import { createLinuxLiteDispatch, linuxLiteHubCapabilities, linuxLiteToolSurface } from './integrations/ra-mcp/linux-lite.mjs';
-import { agentPeerTransport, receivePeerAgent } from './peer/agent.mjs';
 
 if (process.platform !== 'linux') throw Error('RA Linux Lite requires Linux');
 const publicUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
@@ -26,7 +26,6 @@ const dispatch = createLinuxLiteDispatch(shutdown.signal);
 const mcp = createMcpHttpServer(publicUrl, {
   definitions: linuxLiteToolSurface,
   dispatch: dispatch.mcp,
-  getPairedHub: () => agentPeerTransport(pairedHub),
 });
 const getReceiptTickets = () => mcp.auth.receiptTickets;
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
@@ -43,10 +42,10 @@ const server = http.createServer(relayHttp(async (req, res, url) => {
   if (route === '/mcp' || route.startsWith('/oauth/') || route.startsWith('/.well-known/oauth-')
       || route === '/.well-known/openid-configuration') return mcp.handle(req, res, url);
   if (req.method === 'POST' && !originAllowed(req)) return json(req, res, 403, { error: 'bad origin' });
+  if (route === commandPath) return commandHttp(req, res, { auth: mcp.auth, dispatch: mcp.command, signedDevice: false });
   if (route === '/url.json') return json(req, res, 200, { self: true });
   if (route.startsWith('/api/approval/')) return approvalApi(req, res, route);
-  if (route === '/api/peer-agent') return receivePeerAgent(req, res, { dispatch: dispatch.peer, getReceiptTickets });
-  if (route === '/api/hub' || route === '/api/hub/invoke') {
+  if (route === '/api/hub') {
     const device = authenticateRequest(req);
     if (!device || needsTotp(device)) return json(req, res, 401, { error: 'device_not_authorized' });
     if (req.method === 'POST') {

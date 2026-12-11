@@ -16,6 +16,10 @@ function signedCommands(socket, scope, connection, onError) {
 
 const desktopAction = message => RemoteAgentRules.desktopAction(message, currentApp, mode);
 function send(obj, target) {
+  if (currentComputer()?.hubReadOnly && !hubDisplayAllowed(currentComputer(), obj)) {
+    status('该 Hub 节点仅允许查看', false);
+    return false;
+  }
   if (!['terminals', 'openTerminal', 'closeTerminal', 'newTerminal', 'termWrite', 'termResize', 'termSend', 'termComplete', 'termHistory'].includes(obj.t)) obj.sel ??= viewSel;
   if (['attach', 'openAgent', 'openProject', 'newProject'].includes(obj.t)) beginNavigation(obj, target);
   if (obj.t === 'attach') {
@@ -48,4 +52,31 @@ function send(obj, target) {
   }
   status('未连接', false);
   return false;
+}
+
+const commandReplies = new Map();
+function receiveCommandResult(link, message) {
+  const pending = commandReplies.get(message.requestId);
+  if (pending?.socket !== link.socket || pending.device !== link.auth?.device) return;
+  commandReplies.delete(message.requestId);
+  clearTimeout(pending.timer);
+  pending.resolve(message.result);
+}
+
+async function requestRelayCommand(computer, action, params, { httpOnly = false } = {}) {
+  const command = { v: 1, action, params };
+  const link = linkForComputerKey(computer.key);
+  if (!httpOnly && !computer.hub && link?.authed && link.socket?.commandApi === 1) {
+    const requestId = crypto.randomUUID(), socket = link.socket;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        commandReplies.delete(requestId);
+        reject(Error('operation_receipt_unconfirmed'));
+      }, 35000);
+      commandReplies.set(requestId, { socket, device: link.auth.device, resolve, timer });
+      socket.sendCommand({ t: 'command', requestId, command });
+    });
+  }
+  const response = await post('/api/command', command, { computer, timeout: 65000, redirect: 'error' });
+  return response.json();
 }

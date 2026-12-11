@@ -1,14 +1,15 @@
 import fs from 'node:fs';
 import { openHubStore } from './storage.mjs';
-import { hubDigest } from './protocol.mjs';
+import { hubAdminRequest, listenHubAdmin } from './admin-ipc.mjs';
 
-const command = process.argv[2] || 'serve';
-const [, , , kind, value, scope] = process.argv;
-let store;
+const [, , command = 'serve', ...args] = process.argv;
+const dataDir = process.env.RA_HUB_DATA_DIR;
 try {
-  const dataDir = process.env.RA_HUB_DATA_DIR;
-  store = openHubStore(dataDir, { initialize: command === 'init' });
-  if (command === 'serve') {
+  if (command === 'init') {
+    const store = openHubStore(dataDir, { initialize: true });
+    console.log(JSON.stringify({ recovery: store.initialRecovery }));
+    await store.close();
+  } else if (command === 'serve') {
     const issuer = process.env.RA_HUB_ISSUER;
     const host = process.env.RA_HUB_HOST || '127.0.0.1';
     const port = Number(process.env.RA_HUB_PORT || 8787);
@@ -17,44 +18,39 @@ try {
       throw Error('invalid_hub_listener');
     if (new URL(issuer).protocol !== 'https:') throw Error('hub_https_issuer_required');
     const tls = cert && { cert: fs.readFileSync(cert), key: fs.readFileSync(key) };
+    if (!tls && !['127.0.0.1', '::1'].includes(host)) throw Error('hub_tls_required');
     const { createSelfHostedHub } = await import('./hub-server.mjs');
+    const store = openHubStore(dataDir);
     const hub = createSelfHostedHub({ issuer, dataDir, store, tls });
-    await new Promise((resolve, reject) => {
-      hub.server.once('error', reject);
-      hub.server.listen(port, host, resolve);
-    });
-    console.log('RA Hub listening');
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => {
+    let stopAdmin;
+    try {
+      stopAdmin = await listenHubAdmin(dataDir, hub.admin);
+      await new Promise((resolve, reject) => {
+        hub.server.once('error', reject);
+        hub.server.listen(port, host, resolve);
+      });
+    } catch (error) {
+      await stopAdmin?.();
       await hub.close();
-      store.close();
+      await store.close();
+      throw error;
+    }
+    console.log('RA Hub listening');
+    let stopping = false;
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => {
+      if (stopping) return;
+      stopping = true;
+      await stopAdmin();
+      await hub.close();
+      await store.close();
     });
   } else {
-    let result;
-    switch (command) {
-      case 'init': result = { recovery: store.initialRecovery }; break;
-      case 'code': result = { code: store.createInvite(kind), expires_in_seconds: 180 }; break;
-      case 'pending':
-        result = store.pending().map(({ public: key, ...row }) => ({
-          ...row, confirmation: key ? hubDigest(key).slice(0, 16) : row.id.slice(0, 8),
-        }));
-        break;
-      case 'devices': result = store.computers(); break;
-      case 'clients': result = store.grants(); break;
-      case 'admins': result = store.admins(); break;
-      case 'peer-grant': result = store.grantPeer(kind, value, scope); break;
-      case 'peer-revoke': result = { revoked: store.revokePeer(kind, value) }; break;
-      case 'peer-grants': result = store.listPeerGrants(kind); break;
-      case 'approve':
-      case 'deny': store.decide(kind, command === 'approve'); result = { ok: true }; break;
-      case 'revoke': result = { revoked: store.revoke(kind, value) }; break;
-      case 'recover': result = { recovery: store.recover(fs.readFileSync(0, 'utf8').trim()) }; break;
-      default: throw Error('unknown_hub_command');
-    }
+    const result = await hubAdminRequest(dataDir, { command,
+      args: command === 'recover' ? [fs.readFileSync(0, 'utf8').trim()] : args });
+    if (result.error) throw Error(result.error);
     console.log(JSON.stringify(result, null, 2));
-    store.close();
   }
 } catch (error) {
-  store?.close();
   console.error('[ra-hub]', /^[a-z_]+$/.test(error.message) ? error.message : error.code || 'hub_startup_failed');
   process.exitCode = 1;
 }

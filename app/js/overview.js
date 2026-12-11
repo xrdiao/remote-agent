@@ -62,8 +62,8 @@ const ovPreviews = new Map();
 let ovPreviewOwner = null;
 const ovMain = $('overview').querySelector('.ov-main');
 const OV_RECENT_DONE_MS = 60 * 60 * 1000;
-const ovDone = (() => { try { return JSON.parse(store.get('ov-done') || '{}'); } catch { return {}; } })();
-const ovStoppedSeen = JSON.parse(store.get('ov-stopped-seen') || '{}');
+const ovDone = readUiPreference('ov-done');
+const ovStoppedSeen = readUiPreference('ov-stopped-seen');
 function ovFailureMarker(run) {
   if (run?.status !== 'stopped' && run?.status !== 'error') return '';
   const at = run.failedAt || run.completedAt || run.finishedAt || run.startedAt;
@@ -111,7 +111,7 @@ const ovAggregate = (recs, loading = false) => {
 };
 const ovCompName = id => ovList.find(e => e.id === id)?.name || '';
 const ovSessionIdentity = r => r.key;
-const ovCanManage = r => !!r && !r.fusion && !r.off && !!r.threadId;
+const ovCanManage = r => !!r && !r.fusion && !r.off && !!r.threadId && !ovList.find(e => e.id === r.comp)?.c?.hubReadOnly;
 const ovTransportStatus = id => /:(?:acp|app-server|agent-sdk|server|http)$/.test(id || '') ? ovT('后台')
   : /:desktop$/.test(id || '') ? ovT('桌面同步') : '';
 const ovContext = r => [r.projName, ovAgName(r), ovTransportStatus(r.transport) || r.transportLabel].filter(Boolean).join(' · ');
@@ -435,7 +435,7 @@ function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = f
   const projects = projs.filter(p => p.comp === e.id), recs = all.filter(r => r.comp === e.id);
   const collapsed = ovCollapsed.has(e.id), shortcutsOpen = compact ? ovExpanded.has('tools:' + e.id) : !collapsed;
   const loading = status === 'loading';
-  let badge = ovT('在线'), action = null, detail = '';
+  let badge = e.c?.hubReadOnly ? '在线 · 只读' : ovT('在线'), action = null, detail = '';
   if (e.foreign) {
     badge = '在其入口中打开';
     action = e.c ? { 'data-ov': 'use', 'data-v': e.index } : { 'data-ov': 'ext', 'data-id': e.id };
@@ -458,7 +458,7 @@ function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = f
     ? ovProjectTiles(projects, all, false) : ovSessions(recs, e.id) : [];
   const empty = !toolsOnly && status === 'online' && st?.data?.ready && !st.data.sessions.length && ovEmpty(I18N.tr('这里还没有会话'));
   const id = e.id, online = status === 'online' && !e.foreign;
-  const tools = link?.authed && !e.foreign ? [
+  const tools = link?.authed && !e.foreign && !e.c?.hubReadOnly ? [
     ['computer-editor', '文件', OV_ICON.folder, online], ['computer-diff', 'Diff', OV_ICON.diff, online],
     ['computer-terminal', 'RA 终端', OV_ICON.terminal, true], ['computer-transfer', '传输', OV_ICON.sync, true],
   ].filter(([, , , available]) => available) : [];
@@ -481,7 +481,7 @@ function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = f
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 10v7m0-11v1"/></svg>
         </button>`}
       </div>
-      ${online && shortcutsOpen && html`<div class="ov-computer-agents">
+      ${online && shortcutsOpen && !e.c?.hubReadOnly && html`<div class="ov-computer-agents">
         ${apps.map(app => html`<button key=${app} type="button" data-ov="computer-projects" data-id=${id} data-v=${app}><${Markup} class="ov-inline-icon" content=${ovAg(app)}/>${OV_AGENT[app]}</button>`)}
         <button type="button" class="ov-computer-new" data-ov="computer-projects" data-id=${id} aria-label=${I18N.tr('打开项目／新建会话')}>＋ ${ovT('新建')}</button>
       </div>`}
@@ -618,6 +618,8 @@ function ovCard(r) {
   const model = [preview?.model, modelEffortLabel(preview?.model || '', preview?.effort)].filter(Boolean).join(' · ');
   const status = `<div class="ov-status"><div class="ov-state"><span class="ov-badge">${esc(ovBadge(r))}</span><span class="ov-time">${esc(ovTime(r))}</span></div>${model ? `<span class="ov-run-model ovRaw" title="${esc(model)}">${esc(model)}</span>`
     : `<span class="ovRaw" title="${esc(ovContext(r))}">${esc(ovContext(r))}</span>`}</div>`;
+  if (ovList.find(e => e.id === r.comp)?.c?.hubReadOnly)
+    return status + ovPreviewHtml(r) + '<div class="ov-hint">只读节点 · 仅查看会话摘要</div><div class="ov-card-actions"><button type="button" data-ov="close">' + ovT('收起') + '</button></div>';
   const canReply = !r.fusion && !r.dormant && !r.workspaceMissing && online;
   const replyOpen = ovS.reply === r.key;
   const ready = ovComposerReady(r.key), replyDis = !ready || $('send').disabled ? ' disabled' : '';
@@ -646,9 +648,7 @@ function ovCard(r) {
   const message = opening ? opening.message : ready && $('msg').className !== 'quiet' ? $('msg').textContent : '';
   const messageClass = opening ? opening.phase === 'error' ? 'err' : '' : $('msg').className;
   const toolStatus = message ? `<div class="ov-tool-status ${messageClass}" role="status">${esc(message)}</div>` : '';
-  const access = canReply && !r.host && r.threadId
-    ? `<button class="ra-control ra-card-access" data-ov="ra-access" data-id="${key}"${ready ? '' : ' disabled'}>${I18N.tr('跨设备操作')}</button>` : '';
-  return status + body + off + err + `<div class="ov-card-actions">${ovOpenLink(r)}${canReply ? `<button type="button" data-ov="quick-reply" data-id="${key}">${ovT('快速回复')}</button>` : ''}<button type="button" data-ov="close">${ovT('收起')}</button></div><div class="ov-reply-body" ${replyOpen ? '' : 'hidden'}>${composer}${tools}${access}</div>` + toolStatus;
+  return status + body + off + err + `<div class="ov-card-actions">${ovOpenLink(r)}${canReply ? `<button type="button" data-ov="quick-reply" data-id="${key}">${ovT('快速回复')}</button>` : ''}<button type="button" data-ov="close">${ovT('收起')}</button></div><div class="ov-reply-body" ${replyOpen ? '' : 'hidden'}>${composer}${tools}</div>` + toolStatus;
 }
 function ovSessionGroup(label, recs, id) {
   if (!recs.length) return null;
@@ -767,9 +767,12 @@ function ovPlan() {
   ovPruneBatch(scoped);
   const inScope = ovS.status === 'total' ? scoped : ovScopedRecs(overview ? all : [], 'total');
   const k = { ...ovCount(inScope), total: inScope.length };
+  const scopeEntry = ovList.find(e => e.id === ovS.comp);
+  const scopeName = scopeEntry?.name || ovT('全部电脑') + ' (' + ovList.length + ')';
+  const scopeOnline = scopeEntry ? ovOn(scopeEntry) : ovList.some(ovOn);
   const crumbs = html`<button type="button" class="ov-scope ovRaw" data-ov="scope" data-ov-computer=""
-    aria-haspopup="dialog" aria-label=${ovT('电脑范围')}>
-    <span>${ovCompName(ovS.comp) || ovT(overview ? '态势' : '全部电脑')}</span><${Markup} class="ov-inline-icon" content=${OV_ICON.down}/>
+    data-scope-online=${scopeOnline ? 'true' : 'false'} aria-haspopup="dialog" aria-label=${ovT('电脑范围')}>
+    <span class="ov-scope-dot" aria-hidden="true"></span><span class="ov-scope-label">${scopeName}</span><${Markup} class="ov-inline-icon" content=${OV_ICON.down}/>
   </button>${overview && drilldown && html`<i>›</i><strong>${ovT('全部会话')}</strong>`}${ovS.proj && html`<i>›</i><button data-ov="crumb" data-v="proj"><span class="ovRaw">${projs.find(p => p.key === ovS.proj)?.name || ''}</span></button>`}`;
   const fusionWait = fusionAttentionCount();
   const attention = all.filter(r => !r.fusion && ovNeedsYou(r.state)).length;
@@ -896,6 +899,13 @@ function ovEntryConversation() {
 function ovRestoreEntry() {
   if (pendingNotice) ovConversationOpened();
   else if (ovEntryConversation()) {
+    if (mode === 'terminal') {
+      // Terminal entry uses the selected computer and does not wait for an Agent chat.
+      document.addEventListener('DOMContentLoaded', () => {
+        if (mode === 'terminal' && ovEntryConversation() && !pendingNotice) ovShowConversation();
+      }, { once: true });
+      return;
+    }
     const c = currentComputer();
     if (c?.win) openWin(JSON.stringify({ computer: c.id, win: c.win, windowId: c.windowId || '', threadId: c.threadId || '' }));
     else ovConversationOpened();
@@ -1035,6 +1045,20 @@ async function ovSend(key, act, extra, ok) {
 }
 async function ovSessionRequest(r, action, extra = {}) {
   const entry = ovList.find(e => e.id === r.comp), route = '/api/overview/session';
+  if (r.workspace && r.threadId && !r.host && !r.dormant && ['rename', 'archive', 'delete', 'close'].includes(action)) {
+    const params = { app: r.app, project_path: r.workspace, ...(r.windowId && { window_id: r.windowId }), thread_id: r.threadId,
+      action, ...(extra.name && { name: extra.name }) };
+    const key = 'overview-command:' + JSON.stringify([r.comp, entry.c.device, params]);
+    const original = sessionStorage.getItem(key);
+    const client_request_id = original || crypto.randomUUID();
+    sessionStorage.setItem(key, client_request_id);
+    const lookup = () => requestRelayCommand(entry.c, 'operation_status', { action: 'manage_session', client_request_id }, { httpOnly: true });
+    const result = original ? await lookup()
+      : await requestRelayCommand(entry.c, 'manage_session', { ...params, client_request_id }).catch(lookup);
+    if (['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(result.state)) sessionStorage.removeItem(key);
+    if (result.state !== 'SUCCEEDED') throw new Error(result.error || 'operation_receipt_unconfirmed');
+    return result.result || {};
+  }
   if (['rename', 'archive', 'delete', 'remove', 'close'].includes(action)) {
     const link = linkForComputerKey(entry.c.key), device = link?.auth?.device;
     const target = { ...ovTarget(r), action, ...extra }, identity = JSON.stringify([device, target]);
@@ -1269,15 +1293,18 @@ async function ovUseTool(key, tool) {
 function ovLocateCard(reply = null) {
   const card = $('ovBoard').querySelector('.ov-open');
   if (!card) return;
-  const origin = ovMain.getBoundingClientRect().top - ovMain.scrollTop;
-  ovMain.scrollTop = Math.max(card.getBoundingClientRect().top - origin,
-    reply ? reply.getBoundingClientRect().bottom - origin - ovMain.clientHeight : 0);
+  const viewport = ovMain.getBoundingClientRect();
+  const visibleTop = Math.max(viewport.top, $('overview').querySelector('.ov-top').getBoundingClientRect().bottom);
+  const origin = viewport.top - ovMain.scrollTop;
+  ovMain.scrollTop = Math.max(0, card.getBoundingClientRect().top - origin - (visibleTop - viewport.top),
+    reply ? reply.getBoundingClientRect().bottom - viewport.bottom + ovMain.scrollTop : 0);
 }
 function ovLocateReply() {
   const input = document.activeElement;
   if (input?.dataset?.ovInput) ovLocateCard(input.closest('.ov-composer'));
 }
 async function ovOpen(target, diff = false) {
+  if (ovList.find(e => e.id === target.computer)?.c?.hubReadOnly) return status('该 Hub 节点为只读，请查看会话摘要。', false);
   const request = ++ovOpenRequest;
   if (target.project && !target.project.root) return status(ovT('尚未读取到项目路径，请在电脑上打开项目后重试'), false);
   releaseFusionView();
@@ -1444,15 +1471,9 @@ $('overview').addEventListener('click', e => {
       if (ovS.level !== 'devices') return;
       return ovMove({ level: 'sessions', view: 'graph', comp: id, proj: null, open: null, status: 'total', query: '' });
     case 'menu': return showMainMenu();
-    case 'peer-tasks': return showDeviceControl();
-    case 'ra-peer': case 'ra-phone':
+    case 'ra-phone':
       if (ovS.level !== 'devices' || id !== (ovS.comp || currentComputer()?.id)) return;
-      return a === 'ra-peer' ? showPeerTasks(id) : showPhoneControl(id);
-    case 'ra-access': {
-      const row = ovRecs().find(r => r.key === id);
-      if (row && ovComposerReady(id)) return RaCoreUI.open(row, ovToolState.target);
-      return;
-    }
+      return showPhoneControl(id);
     case 'ra-refresh': return RaCoreUI.refresh();
     case 'ra-device-detail': return RaCoreUI.deviceDetail(id);
     case 'ra-device-scope': return RaCoreUI.deviceScope(id);

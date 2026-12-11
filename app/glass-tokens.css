@@ -49,3 +49,15 @@
     }
   }
 }
+
+/* Optical and CSS paths share the same readable two-theme materials. */
+:root {
+  --glass-clear-border: var(--line-3);
+  --glass-clear-fill: var(--glass-surface);
+  --glass-tinted-fill: var(--accent);
+  --glass-tinted-fg: var(--accent-fg);
+  --glass-rim: inset 0 1px 0 var(--glass-border);
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass-clear-fill: var(--s2); }
+}

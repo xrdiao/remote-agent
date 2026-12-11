@@ -786,7 +786,7 @@ export class ClaudeState {
     return turn && sameBinding(binding, turn.binding) && turn.taskId === taskId ? turn : null;
   }
 
-  async start(binding, { requestId, messageId, taskId, prompt, content, model, mode, effort, fast, sessionDefaultModel, created, authorizeProjectEdit, beforeSubmit, worker, controller }) {
+  async start(binding, { requestId, messageId, taskId, prompt, content, model, mode, effort, fast, sessionDefaultModel, created, authorizeProjectEdit, beforeSubmit, worker, controller, scopedTask }) {
     const report = await this.runtime();
     // Let this project's metadata process close before checking its native writer.
     await this.#metadataIdle(binding.projectPath);
@@ -818,7 +818,7 @@ export class ClaudeState {
       throw error;
     }
     try {
-      turn.query = nativeClaudeQuery(report.sdk, { prompt: input, options: {
+      turn.query = nativeClaudeQuery(report.sdk, { prompt: input, scopedTask, options: {
         cwd: binding.projectPath, pathToClaudeCodeExecutable: report.executable.pathToClaudeCodeExecutable,
         includePartialMessages: true,
         settingSources: ['user', 'project', 'local'],

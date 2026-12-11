@@ -1,6 +1,8 @@
 // Each grant belongs to one entry key; grouping never shares credentials.
 import crypto from 'node:crypto';
-import { addDevice, listDevices, needsTotp, removeDevice, entryPublicKey, pairingSessionActive } from '../../lib/auth.mjs';
+import { addDevice, listDevices, needsTotp, entryPublicKey, pairingSessionActive, computerId } from '../../lib/auth.mjs';
+
+import { hubPkceChallenge, validPkceVerifier } from '../hub/enrollment.mjs';
 
 const requests = new Map();
 const TTL = 10 * 60 * 1000;
@@ -14,8 +16,10 @@ function ownerValid(request) {
   const owner = listDevices().find(d => d.id === request.owner);
   return owner && !needsTotp(owner);
 }
-function pendingRequest(request, name, publicKey, origin) {
-  request.publicKey = entryPublicKey(publicKey);
+function pendingRequest(request, name, publicKey, origin, challenge) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(challenge ?? '')) throw Error('invalid_enrollment_request');
+  request.challenge = challenge;
+  if (!request.oauthClient) request.publicKey = entryPublicKey(publicKey);
   request.origin = String(origin || '').slice(0, 300);
   request.state = 'pending';
   request.name = String(name || '浏览器').slice(0, 60);
@@ -23,12 +27,14 @@ function pendingRequest(request, name, publicKey, origin) {
   request.code = String(crypto.randomInt(100000, 1000000));
   return { id: request.id, secret: request.secret, code: request.code, expires: request.expires };
 }
-export function requestPairing(batch, name, publicKey, origin) {
+export function requestPairing(batch, name, publicKey, origin, challenge, oauthClient) {
+  if (!batch || batch.publicKey && (oauthClient || entryPublicKey(publicKey) !== batch.publicKey))
+    throw Error('enrollment_not_open');
   prune();
   if (requests.size >= 20) throw new Error('待授权入口过多，请稍后再试');
   const request = { id: crypto.randomBytes(8).toString('hex'), batch: batch.id, expires: batch.expires,
-    groupId: batch.groupId, groupName: batch.groupName };
-  const result = pendingRequest(request, name, publicKey, origin);
+    groupId: batch.groupId, groupName: batch.groupName, oauthClient };
+  const result = pendingRequest(request, name, publicKey, origin, challenge);
   requests.set(request.id, request);
   return result;
 }
@@ -43,28 +49,27 @@ export function inviteEntry(owner, groupId) {
   requests.set(request.id, request);
   return { invitation: request.invitation, expires: request.expires };
 }
-export function joinEntry(invitation, name, publicKey, origin) {
+export function joinEntry(invitation, name, publicKey, origin, challenge) {
   prune();
   const request = [...requests.values()].find(r => r.state === 'invited' && r.invitation === invitation);
   if (!request || !ownerValid(request)) throw new Error('授权链接已失效，请由已配对入口重新生成');
-  const result = pendingRequest(request, name, publicKey, origin);
+  const result = pendingRequest(request, name, publicKey, origin, challenge);
   request.invitation = '';
   return result;
 }
-export function entryRequests(batch = '') {
+export function entryRequests(batch, owner) {
   prune();
-  return [...requests.values()].filter(r => r.state === 'pending' && (batch ? r.batch === batch : !r.batch) && ownerValid(r))
+  return [...requests.values()].filter(r => r.state === 'pending' && (batch ? r.batch === batch : r.owner === owner) && ownerValid(r))
     .map(({ id, code, name, origin, groupName, expires }) => ({ id, code, name, origin, groupName, expires }));
 }
 function grant(request, groupId, groupName) {
-  const added = addDevice(request.name, { groupId, groupName, entryName: request.name, publicKey: request.publicKey, origin: request.origin });
-  request.token = added.token;
-  request.device = added.device.id;
+  request.authorizationCode = secret();
+  request.groupId = groupId;
+  request.groupName = groupName;
   request.state = 'approved';
-  // Approval survives the pairing window ending, including the phone's next poll.
   request.expires = Date.now() + TTL;
 }
-export function decideEntries(batch, selections, approve, consume) {
+export function decideEntries(batch, selections, approve, once) {
   prune();
   if (!Array.isArray(selections) || !selections.length || selections.length > 20 || new Set(selections.map(s => s.id)).size !== selections.length) throw new Error('请选择要核对的入口');
   const selected = selections.map(s => {
@@ -72,38 +77,74 @@ export function decideEntries(batch, selections, approve, consume) {
     if (!r || r.batch !== batch || r.state !== 'pending' || r.code !== s.code || !ownerValid(r)) throw new Error('请求已失效，请刷新列表');
     return r;
   });
-  if (approve && consume && (selected.length !== 1 || !consume())) throw new Error('一次性配对只能批准一个入口');
+  if (approve && once && selected.length !== 1) throw new Error('一次性配对只能批准一个入口');
   for (const r of selected) {
     if (approve) grant(r, r.groupId, r.groupName);
     else r.state = 'denied';
   }
-  if (approve && consume) closePairingRequests(batch);
+  if (approve && once) closePairingRequests(batch);
+  return approve;
 }
 export function closePairingRequests(batch) {
   for (const [id, request] of requests) if (request.batch === batch && request.state === 'pending') requests.delete(id);
 }
-export function decideEntry(id, code, approve) {
+export function decideEntry(id, code, approve, actor) {
   prune();
   const request = requests.get(id);
-  if (!request || request.batch || request.state !== 'pending' || request.code !== code || !ownerValid(request)) throw new Error('请求已失效，请刷新列表');
+  if (!request || request.batch || request.owner !== actor || request.state !== 'pending' || request.code !== code || !ownerValid(request)) throw new Error('请求已失效，请刷新列表');
   if (approve) {
     const group = listDevices().find(d => (d.groupId || d.id) === request.groupId);
     if (!group) throw new Error('设备分组已移除，请重新申请');
     grant(request, request.groupId, group.groupName || group.name);
   } else request.state = 'denied';
 }
-export function entryStatus(id, proof) {
+function enrollmentRequest(id, proof) {
   prune();
   const request = requests.get(id);
-  if (!request || !proof || request.secret !== proof) throw new Error('请求已失效，请重新打开授权链接');
-  if (request.state === 'pending' && !ownerValid(request)) throw new Error('授权入口已失效，请重新申请');
-  if (request.state === 'approved' && !listDevices().some(d => d.id === request.device)) throw new Error('此入口已被撤销');
-  return { state: request.state, ...(request.state === 'approved' ? { token: request.token, device: request.device } : {}) };
+  if (!request || !proof || request.secret !== proof) throw Error('invalid_grant');
+  if (request.owner && !ownerValid(request) || request.state === 'pending' && !ownerValid(request))
+    throw Error('invalid_grant');
+  return request;
 }
-export function cancelEntry(id, proof) {
-  entryStatus(id, proof);
+
+export function entryStatus(id, proof, origin) {
+  const request = enrollmentRequest(id, proof);
+  if (origin !== undefined && (request.oauthClient || request.origin !== origin)) throw Error('invalid_grant');
+  return { state: request.state, ...(request.state === 'approved' && { code: request.authorizationCode }) };
+}
+
+export function redeemOAuthEntry(id, client, code, verifier) {
   const request = requests.get(id);
-  if (request.state === 'approved') removeDevice(request.device);
-  request.state = 'denied';
-  delete request.token;
+  if (!request || request.expires <= Date.now() || request.state !== 'approved' || request.oauthClient !== client
+      || request.authorizationCode !== code || hubPkceChallenge(verifier) !== request.challenge)
+    throw Error('invalid_grant');
+  const { device } = addDevice(request.name, { groupId: request.groupId, groupName: request.groupName,
+    origin: request.origin, oauthClient: client });
+  request.state = 'redeemed';
+  delete request.authorizationCode;
+  return device;
+}
+
+export function redeemEntry({ id, secret, code, code_verifier, signature, totp }, origin) {
+  const request = enrollmentRequest(id, secret);
+  if (request.oauthClient || request.origin !== origin || request.state !== 'approved'
+      || typeof code !== 'string' || request.authorizationCode !== code || !validPkceVerifier(code_verifier)
+      || hubPkceChallenge(code_verifier) !== request.challenge || !/^[A-Za-z0-9_-]{86}$/.test(signature ?? ''))
+    throw Error('invalid_grant');
+  const key = crypto.createPublicKey({ key: Buffer.from(request.publicKey, 'base64url'), format: 'der', type: 'spki' });
+  const message = JSON.stringify(['ra-entry-enrollment-v3', computerId(), origin, id, code, request.challenge]);
+  if (!crypto.verify('sha256', Buffer.from(message), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')))
+    throw Error('invalid_grant');
+  const added = addDevice(request.name, { groupId: request.groupId, groupName: request.groupName,
+    publicKey: request.publicKey, origin, enrollmentOwner: request.owner, totp, enrollment: true });
+  if (added.needTotp) return added;
+  request.state = 'redeemed';
+  delete request.authorizationCode;
+  return { token: added.token, device: added.device.id };
+}
+
+export function cancelEntry(id, proof, origin) {
+  const request = enrollmentRequest(id, proof);
+  if (request.oauthClient || request.origin !== origin || request.state === 'redeemed') throw Error('invalid_grant');
+  requests.delete(id);
 }

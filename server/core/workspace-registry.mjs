@@ -3,11 +3,8 @@ import os from 'node:os';
 import { findBin, IS_WIN } from '../../lib/platform.mjs';
 import { AGENT_REGISTRY } from '../agents/registry.mjs';
 import { filePlatform } from '../http/transfer.mjs';
-import { peerId } from '../peer/access.mjs';
-import { boundPeerWorkspace, peerWorkspaceBindings, peerWorkspaceGrants } from '../peer/workspace.mjs';
 import { phoneTargets } from '../phone/control.mjs';
 import { terminalService } from '../terminal-service.mjs';
-import { fileActions, terminalActions } from './workspace-contract.mjs';
 
 function access(file, mode) {
   try { fs.accessSync(file, mode); return true; }
@@ -31,22 +28,5 @@ function localCapabilities(deviceId) {
 }
 
 export function createNodeRegistry(computerId) {
-  return {
-    workspace: boundPeerWorkspace,
-    list(deviceId) {
-      const nodes = new Map();
-      const remote = id => {
-        if (!nodes.has(id)) nodes.set(id, { id, kind: 'peer', knownIncomingGrants: 0, workspaces: [] });
-        return nodes.get(id);
-      };
-      for (const { target, workspace } of peerWorkspaceBindings()) if (target !== computerId) {
-        remote(target).workspaces.push({ id: workspace, state: 'registered', capabilities: [
-          { id: 'files', availability: 'unverified', actions: fileActions },
-          { id: 'terminal', availability: 'unverified', actions: terminalActions },
-        ] });
-      }
-      for (const { source } of peerWorkspaceGrants()) if (peerId(source) && source !== computerId) remote(source).knownIncomingGrants++;
-      return [{ id: computerId, kind: 'local', capabilities: localCapabilities(deviceId) }, ...nodes.values()];
-    },
-  };
+  return { list: deviceId => [{ id: computerId, kind: 'local', capabilities: localCapabilities(deviceId) }] };
 }

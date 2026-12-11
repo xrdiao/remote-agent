@@ -236,6 +236,7 @@ async function connect(resumeLink = null) {
     if (gen !== connGen || computer.key !== currentComputer()?.key || ws !== socket) return;
     receiveForegroundEvent(link, message, resumed);
   };
+  if (resumeLink && computer.hubReadOnly) return receiveForegroundAuthorization(link, link.auth);
   if (resumeLink) {
     authed = link.authed;
     ungate();
@@ -285,6 +286,15 @@ function receiveForegroundAuthorization(link, m) {
     if (requestedComputerAuth !== link.computer.key) return;
     if (m.needTotp) return showTotp(verifyTotp);
     return gate({msg: '设备授权已失效或被移除，请重新授权这台设备。', err: true, repair: true, computers: loadComputers().length > 1});
+  }
+  if (link.computer.hubReadOnly) {
+    authed = link.authed;
+    ungate();
+    connHostOk();
+    link.finishFirstScreen();
+    status('该 Hub 节点仅允许查看', true);
+    startComputerUpdates();
+    return;
   }
   conn.lastSelection = m.resumed ? m.selection : m.lastSelection;
   draftEpoch = m.draftEpoch || '';

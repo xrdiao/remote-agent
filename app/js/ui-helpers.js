@@ -1,3 +1,12 @@
+// Only for disposable UI preferences, never credentials, drafts or operation receipts.
+function readUiPreference(key, fallback = {}) {
+  try {
+    const value = JSON.parse(store.get(key) ?? 'null');
+    if (Array.isArray(fallback)) return Array.isArray(value) ? value : fallback;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : fallback;
+  } catch { return fallback; }
+}
+
 function drawQrModules(canvas, modules) {
   const scale = 4;
   canvas.width = canvas.height = (modules.length + 8) * scale;

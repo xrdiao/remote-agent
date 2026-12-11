@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createFixture } from './rust-fixture.mjs';
 
-test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA operations', { timeout: 15000 }, async () => {
+test('Rust journals Fusion and signed PWA operations and exposes legacy Peer history read-only', { timeout: 15000 }, async () => {
   const fixture = await createFixture({ driverRequest({ method, params }) {
     assert.equal(method, 'driver_observe');
     const { task_id, operation_id, attempt_id, task } = params;
@@ -15,39 +15,16 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
   } });
   const runtime = { request: fixture.call };
   const { rustPwaSendJournal } = await import('../../server/core/pwa-operations.mjs');
-  const [{ listDevices, computerId }, { RustWorkspaceJournal }, { createRaCoreService },
-    { FusionStore, installRustFusionJournal }, { FusionState, newFusionRun, fusionProject },
-    { installRustPeerJournal, persistPeerNativeJournal, readPeerNativeJournal }] = await Promise.all([
-    import('../../lib/auth.mjs'), import('../../server/core/rust-workspace.mjs'), import('../../server/core/workspace-service.mjs'),
-    import('../../server/core/fusion-store.mjs'), import('../../server/fusion/state.mjs'), import('../../server/core/peer-ledger.mjs'),
+  const [{ listDevices, computerId }, { FusionStore, installRustFusionJournal }, { FusionState, newFusionRun, fusionProject }] = await Promise.all([
+    import('../../lib/auth.mjs'), import('../../server/core/fusion-store.mjs'), import('../../server/fusion/state.mjs'),
   ]);
   const device = listDevices()[0].id, computer = computerId();
-  const originId = 'a'.repeat(64), nodeId = 'b'.repeat(16), workspaceId = randomUUID();
-  const binding = { id: originId, deviceId: device, computerId: computer, app: 'opencode', threadId: 'origin-thread' };
-  let reads = 0, stopFusion, stopPeer;
-  const journal = new RustWorkspaceJournal(runtime);
-  const workspace = createRaCoreService({
-    journal,
-    origins: { require() {}, list: () => [binding], verify: async () => binding },
-    nodes: { list: () => [], workspace: () => ({ key: 'c'.repeat(64), async request(action) {
-      if (action === 'inspect') return { status: 200, result: { root: fixture.project } };
-      assert.equal(action, 'read-file');
-      reads++;
-      return { status: 200, result: { text: 'rust workspace receipt', size: 22, truncated: false } };
-    } }) },
-  });
+  const paired = (method, params) => fixture.call(method, params, 'pwa:' + device, 'paired-pwa');
+  let stopFusion;
   try {
-    const scope = { originId, nodeId, workspaceId };
-    const activation = await workspace.activate(device, { ...scope, actions: ['read-file'], ttlSeconds: 60, maxUses: 2 }, () => true);
-    const operationId = Date.now() + '-' + randomUUID();
-    const intent = { ...scope, activationId: activation.id, operationId, action: 'read-file', args: { path: 'README.md' } };
-    const first = await workspace.invoke(device, intent, () => true);
-    assert.equal(first.body.operation.state, 'SUCCEEDED');
-    assert.equal(first.body.result.text, 'rust workspace receipt');
-    const replay = await workspace.invoke(device, intent, () => true);
-    assert.equal(replay.body.replayed, true);
-    assert.equal(reads, 1);
-    assert.equal((await workspace.snapshot(device, originId)).activations[0].uses, 1);
+    for (const method of ['grant_activate','grant_reserve','grant_finish','operation_cas_external']) {
+      await assert.rejects(fixture.call(method, { device, origin: 'a'.repeat(64), source: 'peer-native' }), /method_not_found/);
+    }
 
     stopFusion = await installRustFusionJournal(runtime);
     const state = new FusionState({ store: new FusionStore() });
@@ -58,10 +35,6 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
     await state.flush();
     const fusionId = run.id;
 
-    stopPeer = await installRustPeerJournal(runtime);
-    const jobId = randomUUID(), grant = randomUUID(), peerKey = grant + ':' + jobId;
-    await persistPeerNativeJournal({ [peerKey]: { id: jobId, grant, phase: 'open', threadId: 'peer-native-thread' } });
-    assert.equal(readPeerNativeJournal()[peerKey].threadId, 'peer-native-thread');
     state.commit(run, row => {
       row.agents.push({ id: 'worker', creations: [{ id: 'rust-fusion-native-creation',
         app: 'opencode', projectId: row.project.id, status: 'creating' }] });
@@ -70,13 +43,13 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
     // Fusion's worker holders contribute to their own pool and still lock the native session.
     const { capacity: [occupancy] } = await fixture.call('capacity_snapshot', { app: 'opencode', host_view: true });
     assert.equal(occupancy.inUse, 0);
-    assert.equal(occupancy.fusionWorkers.inUse, 2);
+    assert.equal(occupancy.fusionWorkers.inUse, 1);
     const claim = (request, thread) => fixture.call('dispatch_claim', { app: 'opencode', source: 'regular',
       action: 'reserve', waiter_id: request, client_request_id: request, native_ref: { thread_id: thread } });
-    assert.equal((await claim('cross-pool-blocked', 'peer-native-thread')).reason, 'session_busy_or_waiting');
     assert.equal((await claim('ordinary-allowed', 'independent-thread')).admitted, true);
 
     const revision = run.revision;
+    const taskEventHead = await fixture.call('delivery_head');
     const pwaId = randomUUID(), taskId = randomUUID();
     const send = { device, pwa_id: pwaId, request_id: taskId, hash: 'd'.repeat(64), app: 'opencode' };
     const reserved = await rustPwaSendJournal(runtime).reserve(send);
@@ -84,36 +57,26 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
       app: 'opencode', project: fixture.project, project_scope: fixture.project, thread_id: 'pwa-thread', window_id: '',
       transport: 'opencode:api', native_request_id: taskId, prompt: 'read only', when: 'idle' };
     const fence = { id: reserved.id, device, computer_id: computer, proof: { requestId: taskId }, task };
-    await assert.rejects(rustPwaSendJournal(runtime).fence({ ...fence,
-      task: { ...task, thread_id: 'peer-native-thread' } }), { code: 'native_session_claimed' });
     assert.deepEqual(await rustPwaSendJournal(runtime).fence(fence), { recorded: true });
     await assert.rejects(rustPwaSendJournal(runtime).fence(fence), { retry: 'query_original' });
     const frame = { t: 'operation', id: pwaId, done: true, events: [] };
     await rustPwaSendJournal(runtime).finish({ id: reserved.id, device, frame,
       message: { t: 'sent', requestId: taskId, messageId: 'pwa-native-message' } });
-    assert.equal((await fixture.call('get_task', { task_id: taskId })).task.native_ref.native_message_id, 'pwa-native-message');
+    assert.equal((await paired('get_task', { task_id: taskId })).task.native_ref.native_message_id, 'pwa-native-message');
+    const lifecycle = async () => (await fixture.call('delivery_list', { hub: true, after: taskEventHead })).events
+      .filter(event => event.taskId === taskId);
+    const beforeRestart = await lifecycle();
+    assert.deepEqual(beforeRestart.slice(0, 2).map(event => event.name), ['task.submitting','task.acknowledged']);
 
     stopFusion(); stopFusion = null;
-    stopPeer(); stopPeer = null;
     await fixture.restart();
-    const recovered = await workspace.invoke(device, intent, () => true);
-    assert.equal(recovered.body.operation.id, operationId);
-    assert.equal(recovered.body.replayed, true);
-    assert.equal(reads, 1);
+    assert.deepEqual((await lifecycle()).slice(0, beforeRestart.length), beforeRestart);
     assert.deepEqual(await rustPwaSendJournal(runtime).replay({ device, pwa_id: pwaId }), frame);
     assert.equal((await rustPwaSendJournal(runtime).reserve(send)).replay, true);
     const { loadRustFusionSnapshot } = await import('../../server/core/fusion-store.mjs');
     const fusion = (await loadRustFusionSnapshot(runtime)).owners[device].runs.find(candidate => candidate.id === fusionId);
     assert.equal(fusion.revision, revision);
     assert.equal(fusion.title, 'Rust journal revision');
-    const { loadRustPeerJobs } = await import('../../server/core/peer-ledger.mjs');
-    assert.equal((await loadRustPeerJobs(runtime))[peerKey].threadId, 'peer-native-thread');
-    assert.equal((await workspace.revoke(device, { originId, activationId: activation.id }, () => true)).activation.state, 'revoked');
-    await fixture.restart();
-    const restored = await workspace.snapshot(device, originId);
-    assert.equal(restored.activations.find(row => row.id === activation.id).state, 'revoked');
-    assert.equal((await loadRustFusionSnapshot(runtime)).owners[device].runs.find(candidate => candidate.id === fusionId).revision, revision);
-    assert.equal((await loadRustPeerJobs(runtime))[peerKey].threadId, 'peer-native-thread');
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(path.join(fixture.data, 'core.sqlite'), { readOnly: true });
     try {
@@ -121,14 +84,24 @@ test('Rust is the durable journal for workspace, Fusion, Peer and signed PWA ope
       assert.equal(db.prepare('SELECT payload FROM fusion_runs WHERE id=?').get(key), undefined);
       assert.equal(db.prepare("SELECT revision FROM documents WHERE collection='workbench-v2' AND key=?").get(key).revision, revision);
     } finally { db.close(); }
-    assert.equal((await fixture.call('get_task', { task_id: taskId })).task.native_ref.native_message_id, 'pwa-native-message');
+    assert.equal((await paired('get_task', { task_id: taskId })).task.native_ref.native_message_id, 'pwa-native-message');
+    const status = await paired('operation_status', { action: 'send_message', client_request_id: pwaId, mcp_v3: true });
+    assert.equal(status.operation.id, reserved.id);
+    await assert.rejects(fixture.call('operation_status', { action: 'send_message', client_request_id: pwaId }),
+      { code: 'operation_not_found' });
+    const canonicalKey = randomUUID(), canonicalId = randomUUID();
+    const digest = createHash('sha256').update(JSON.stringify([
+      'remote-agent-mcp-operation-v2', 'pwa:' + device, device, 'send_message', canonicalKey,
+    ])).digest('hex');
+    await fixture.call('host_journal_binding', { id: digest, record: { id: canonicalId, fingerprint: 'f'.repeat(64) } });
+    const collision = await rustPwaSendJournal(runtime).reserve({ ...send, pwa_id: canonicalKey });
+    assert.deepEqual(collision, { id: canonicalId, conflict: true });
     assert.equal(await fixture.legacyUnchanged(), true);
     await fixture.restart();
     assert.deepEqual(await rustPwaSendJournal(runtime).replay({ device, pwa_id: pwaId }), frame);
 
   } finally {
     stopFusion?.();
-    stopPeer?.();
     await fixture.close();
   }
 });
@@ -173,4 +146,48 @@ test('Fusion observes a native PWA turn while a new dispatch still cannot claim 
   } finally {
     await fixture.close();
   }
+});
+
+
+test('Fusion transitions share the Core Outbox transaction and survive restart and retry', async () => {
+  const fixture = await createFixture();
+  try {
+    const { taskEventId } = await import('../../server/core/task-events.mjs');
+    const owner = 'fusion-fixture-owner', key = 'fusion-fixture-key', id = 'fusion-fixture-run';
+    const project = { id: 'project', root: fixture.project };
+    const document = { id, deviceId: owner, externalAuthority: { hub_event_owner: 'original-principal' },
+      works: [{ id: 'work', project }], bindings: [{ id: 'binding', app: 'opencode', project, threadId: 'thread' }],
+      attempts: [{ id: 'attempt', kind: 'task', taskId: 'task', workId: 'work', bindingId: 'binding',
+        app: 'opencode', native: { threadId: 'thread', turnId: 'turn' } }] };
+    const commit = (revision, saved, bindings = document.bindings) => fixture.call('document_commit', { collection: 'workbench-v2', key, owner,
+      current: id, legacy_id: id, revision, identity: { id, deviceId: owner },
+      document: { ...document, revision, bindings, attempts: [{ ...document.attempts[0], outboundEvent: saved }] } });
+    const a = { type: 'approval_required', state: 'waiting_approval', occurrence: ['turn', 'approval'], at: 1000 };
+    const b = { type: 'completed', state: 'completed', occurrence: 'turn', at: 2000, deliveries: {} };
+    const head = await fixture.call('delivery_head');
+    await commit(1, a);
+    const first = await fixture.call('delivery_list', { hub: true, after: head });
+    assert.equal(first.events.length, 1);
+    assert.equal(first.events[0].hub_event_owner, 'original-principal');
+    assert.equal(taskEventId(first.events[0]), taskEventId({ owner, source: 'fusion', taskId: 'task',
+      runId: id, attemptId: 'attempt', name: 'task.approval_required', occurrence: a.occurrence }));
+    await assert.rejects(commit(3, b), /document_revision_conflict/);
+    assert.equal(await fixture.call('delivery_head'), first.cursor);
+    await commit(2, b);
+    await commit(2, b);
+    await fixture.restart();
+    const replay = await fixture.call('delivery_list', { hub: true, after: head });
+    assert.deepEqual(replay.events.map(e => [e.name, e.hub_event_owner]), [
+      ['task.approval_required', 'original-principal'], ['task.completed', 'original-principal'] ]);
+    const resumed = await fixture.call('delivery_list', { hub: true, after: first.cursor });
+    assert.equal(resumed.events.length, 1);
+    assert.equal(resumed.events[0].name, 'task.completed');
+    assert.equal((await fixture.call('delivery_list', { hub: true, after: replay.cursor })).events.length, 0);
+    assert.equal((await fixture.call('delivery_list', { after: head })).events.length, 0);
+    // A legacy remote binding is an object, not a boolean. The target's own
+    // execution is authoritative: do not emit a second locally attributed event.
+    await commit(3, { ...b, occurrence: 'remote', at: 3000 },
+      [{ ...document.bindings[0], remote: { target: 'remote-node', workspace: 'old-workspace' } }]);
+    assert.equal(await fixture.call('delivery_head'), replay.cursor);
+  } finally { await fixture.close(); }
 });

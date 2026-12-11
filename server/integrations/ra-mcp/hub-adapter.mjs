@@ -1,7 +1,7 @@
 import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
 import WebSocket from 'ws';
 import { computerId } from '../../../lib/auth.mjs';
-import { forwardedToolDefinitions, dispatchCompact, hasControl, isReceiptAction, forwardedParameterFailure,
+import { forwardedToolDefinitions, delegatedWrite, dispatchCompact, hasControl, isReceiptAction, forwardedParameterFailure,
   forwardedControlIdentity, forwardedSessionFailure, persistForwardedRejection, resolveForwardedSessionAddress } from './compact.mjs';
 import { validHubRequestId } from '../../hub/protocol.mjs';
 
@@ -85,12 +85,15 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     }
   } else if (frame.type === 'receipt') {
     tool = 'ra_read';
-    const { operation_id, client_request_id, action, detail } = frame;
+    const { operation_id, client_request_id, action, detail, if_version, wait_ms } = frame;
     if (client_request_id !== undefined && (operation_id !== undefined || !isReceiptAction(action))) return reject('invalid_receipt_reference');
-    args = { action: 'operation_status', params: { ...(client_request_id === undefined ? { operation_id } : { action, client_request_id }), ...(detail !== undefined && { detail }) } };
-  } else if (frame.type === 'call') {
+    args = { action: 'operation_status', params: { ...(client_request_id === undefined ? { operation_id } : { action, client_request_id }), ...(detail !== undefined && { detail }),
+      ...(if_version !== undefined && { if_version }), ...(wait_ms !== undefined && { wait_ms }) } };
+  } else if (frame.type === 'call' || frame.type === 'ticket_fence' || frame.type === 'ticket_receipt') {
     const allowed = tool === 'ra_read' ? readActions : tool === 'ra_control' ? controlActions : null;
     if (!isObject(args) || !allowed?.has(args.action)) return reject('unsupported_tool_action');
+    if (frame.type !== 'call' && (tool !== 'ra_control' || !delegatedWrite(args.action, args.params)))
+      return reject('invalid_receipt_reference');
     if (args.action === 'describe' && controlActions.has(args.params?.action) && !hasControl(access.scope))
       return reject('unsupported_tool_action');
 
@@ -103,6 +106,8 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
     canonicalInput: frame.canonical_input,
     onPreflightRejected: () => { preflight_rejected = true; },
     describedTools, loadTools, receiptTickets, taskPort, pairedAuthority,
+    ...(frame.type === 'ticket_fence' && { ticketRoute: 'fence' }),
+    ...(frame.type === 'ticket_receipt' && { ticketRoute: 'receipt' }),
     allowAction: args.action === 'describe' && !hasControl(access.scope) ? action => readActions.has(action) : allowAction });
   const code = frame.type === 'receipt' && result.isError ? toolPayload(result)?.error : undefined;
   if (frame.type === 'receipt' && frame.client_request_id !== undefined && code) {

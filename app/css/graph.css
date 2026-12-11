@@ -1,6 +1,14 @@
 #overview[data-view="graph"] .ov-main { padding: 0; overflow: hidden; }
 #overview[data-view="graph"] #ovBoard { height: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 #overview .ui-graph { position: relative; min-width: 0; min-height: 0; background: var(--bg); }
+/* Leave the controls and legend outside the local graph's fitting viewport. */
+#overview .ui-graph:has(.ov-graph-node):not(:has([data-kind="hub"])) {
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+}
+#overview .ui-graph:has(.ov-graph-node):not(:has([data-kind="hub"])) :is(.ov-graph-controls, .ov-graph-legend) {
+  position: static;
+}
+#overview .ui-graph:not(:has([data-kind="hub"])) .ov-graph-controls { padding: 4px var(--space-3) 0; }
 .ov-graph-controls, .ov-graph-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .ov-graph-controls {
   position: absolute; z-index: 1; inset: 8px 12px auto; justify-content: space-between; pointer-events: none;
@@ -58,6 +66,16 @@
 }
 .ov-graph-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .ov-graph-legend i { width: 7px; height: 7px; border-radius: 50%; background: var(--graph-tone); }
+#overview .ui-graph:not(:has([data-kind="hub"])) :is(.ov-graph-badge, .ov-graph-legend) {
+  color: var(--fg-muted); background: var(--bg); font-size: var(--text-sm);
+}
+.ui-graph:not(:has([data-kind="hub"])) .ov-graph-legend { gap: 4px 6px; padding-inline: var(--space-2); }
+#overview .ui-graph:not(:has([data-kind="hub"])) .ov-graph-controls button { font-size: var(--text-sm); }
+.ui-graph:not(:has([data-kind="hub"])) .ov-graph-node-title { font-size: 14px; }
+.ui-graph:not(:has([data-kind="hub"])) .ov-graph-node-caption { fill: var(--fg-muted); }
+.ov-graph-compact.ov-graph-small-labels .ov-graph-node[data-kind="session"]:not(:hover, :focus-visible) .ov-graph-node-caption {
+  visibility: hidden;
+}
 #sheet[data-kind="ov-graph-detail"] { overscroll-behavior: contain; }
 #sheet[data-kind="ov-graph-detail"] .mainMenuHeader { align-items: flex-start; }
 #sheet[data-kind="ov-graph-detail"] :is(h3, p) { min-width: 0; overflow-wrap: anywhere; }

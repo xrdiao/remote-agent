@@ -29,6 +29,12 @@ pub(super) fn list(db: &Connection, auth: Authority<'_>, args: &Value) -> Result
             values.push(value);
         }
     }
+    if let Some(owner)=auth.hub_event_owner {
+        sql.push_str(" AND id IN (SELECT t.id FROM tasks t LEFT JOIN operations o ON o.id=json_extract(t.payload,'$.operation_id') WHERE json_extract(t.payload,'$.hub_event_owner')=? OR (json_extract(t.payload,'$.hub_event_owner') IS NULL AND json_extract(o.payload,'$.controller_client')=? AND coalesce(json_extract(o.payload,'$.operation_owner'),'')=?))");
+        values.push(owner);
+        values.push(auth.principal_id);
+        values.push(auth.operation_owner().unwrap_or(""));
+    }
     let canonical = string(args, "state");
     let mut query = db.prepare_cached(&sql)?;
     let mut rows = query.query(rusqlite::params_from_iter(values))?;

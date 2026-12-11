@@ -64,7 +64,7 @@ async function openScanner() {
     if (session !== scannerSession) return;
     scannerStream?.getTracks().forEach(track => track.stop());
     scannerStream = null;
-    scannerStatus(error.name === 'NotAllowedError' ? '相机权限未开启，可允许相机访问或从相册识别' : '相机暂不可用，可从相册识别或手动输入配对码');
+    scannerStatus(error.name === 'NotAllowedError' ? '相机权限未开启，可允许相机访问或从相册识别' : '相机暂不可用，可从相册识别或粘贴登记链接');
   }
 }
 $('scannerBack').onclick = closeScanner;

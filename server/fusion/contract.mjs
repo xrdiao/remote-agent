@@ -11,7 +11,8 @@ export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_project
 const SNAPSHOT_ACTIONS = ['read_workspace', 'read_task', 'list_models'];
 export const FUSION_ACTIONS = ['dispatch', 'continue_task', 'deliver', 'ask_user', 'cancel_task', 'communicate', 'peer'];
 export const LEGACY_FUSION_ACTIONS = [...FUSION_READ_ACTIONS, 'create_work', 'plan', 'review', 'wait', 'finish', ...FUSION_ACTIONS];
-export const FUSION_STATUS_WAIT_MS = 35000;
+// Keep each observation within the Hub's 30-second authority lease.
+export const FUSION_STATUS_WAIT_MS = 25000;
 
 export function waitsInlineForFusionControl(run, action) {
   return run.projectScoped && action?.wake === 'inline' && ['dispatch', 'continue_task'].includes(action.action);
@@ -125,7 +126,10 @@ export function validateFusionAction(action) {
     return queryObject('read_task', action.query, { action: 'read_task', taskId: action.taskId });
 }
 const string = { type: 'string' }, strings = { type: 'array', items: string };
-const scope = { ...strings, minItems: 1, description: 'Non-empty project-relative filesystem paths; ["."] means the project root. Put explanations in summary, never inside a path.' };
+export const workerPlacement = { type: 'object', additionalProperties: false, required: ['target', 'workspace', 'app'],
+  properties: { target: { ...string, maxLength: 80 }, workspace: { ...string, maxLength: 2048 }, app: { ...string, maxLength: 50 },
+    model: { ...string, maxLength: 180 }, effort: { ...string, maxLength: 80 } } };
+const scope = { ...strings, minItems: 1, description: 'Paths in the Worker execution workspace, absolute within that workspace or relative to it. For a local Worker reading another computer use peerGrants instead of scope. "." means the execution workspace root.' };
 const criterion = { type: 'object', additionalProperties: false, required: ['id', 'text'], properties: { id: string, text: string } };
 const execution = { type: 'object', additionalProperties: false, properties: {
   app: { ...string, description: 'A registered native application ID from read_workspace.apps.' },
@@ -141,18 +145,23 @@ const cost = { type: 'object', additionalProperties: false, required: ['reason',
   sources: { ...strings, description: 'IDs of real capability snapshots, not event IDs.' },
   estimate: { type: 'object', additionalProperties: false, required: ['amount', 'unit'], properties: { amount: { type: 'number' }, unit: string } },
 } };
-const peerGrants = { type: 'object', additionalProperties: { type: 'string', enum: ['read', 'write'] },
-  description: 'Explicit map of computer IDs to access, within the user-authorized work grants. Empty map revokes all peer access.' };
+export const workerPeerGrants = { type: 'object', additionalProperties: { anyOf: [
+  { type: 'string', enum: ['read', 'write'] },
+  { type: 'object', additionalProperties: false, required: ['access'], properties: {
+    access: { type: 'string', enum: ['read', 'write'] },
+    paths: { ...strings, minItems: 1, maxItems: 24, description: 'Absolute paths on this computer. Scoped file reads only; set access to read.' },
+  } },
+] }, description: 'One entry per authorized peer computer ID. Use {access:"read",paths:["/absolute/path"]} for scoped file inputs. An explicit object without paths grants that peer mode independently of local access, within the work grant. {} removes peer access.' };
+const peerGrants = workerPeerGrants;
 const peerCall = { type: 'object', additionalProperties: false, required: ['tool', 'arguments'], properties: {
-  tool: { type: 'string', enum: ['list_peer_computers', 'ra_read', 'ra_control'] },
-  arguments: { type: 'object', description: 'Use the existing RA tool arguments, including receiving computer_id for transfer_file.' },
-}, description: 'Invoke the current work’s authorized RA peer tools from the main Agent. Discover computers with list_peer_computers and {}.' };
+  tool: { type: 'string', enum: ['ra_read', 'ra_control'] },
+  arguments: { type: 'object', description: 'Use the existing RA tool arguments, including receiving target for transfer_file.' },
+}, description: 'Invoke the current work’s authorized RA peer tools from the main Agent. Discover nodes with ra_read action=list_nodes.' };
 const continuationPermissions = { access: { type: 'string', enum: ['read', 'write'], description: 'Optional new task access; applies at next native attempt.' },
   scope, peerGrants };
 const task = { type: 'object', additionalProperties: false, required: ['goal', 'scope', 'acceptance'], properties: {
-  id: string, goal: string, scope, access: { type: 'string', enum: ['read', 'write'] },
+  id: string, goal: string, scope, access: { type: 'string', enum: ['read', 'write'], description: 'Permissions in the Worker execution workspace. Defaults to read; additional computers use peerGrants.' },
   peerGrants,
-  peerComputers: { ...strings, description: 'For a local Worker, select computer IDs from the current work’s caller-authorized peerComputers. Separate from target (remote Worker placement).' },
   dependsOn: { ...strings, description: 'Main-selected predecessor task IDs. All must be accepted before execution; independent tasks may run concurrently regardless of app, project or write access.' },
   acceptance: { ...strings, minItems: 1, description: 'An array of plain criterion text, not objects. RA returns the resulting criterion IDs.' },
   required: { type: 'boolean', description: 'Defaults to true. Optional terminal results do not gate project-scoped delivery.' },
@@ -200,8 +209,8 @@ const fastExecution = { type: 'object', additionalProperties: false, properties:
   effort: { ...string, description: 'Optional effort from the supplied executor. Include it if the user specifies it.' },
 } };
 const fastTask = {
-  ...task, required: ['goal', 'scope'],
-  properties: { ...task.properties, workerId: string, target: string, execution: fastExecution, prompt: string },
+  ...task, required: ['goal'],
+  properties: { ...task.properties, workerId: string, target: { anyOf: [string, workerPlacement] }, execution: fastExecution, prompt: string },
 };
 const conclusion = {
   type: 'object', additionalProperties: false, required: ['attemptId', 'summary'],

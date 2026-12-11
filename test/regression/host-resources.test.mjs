@@ -8,7 +8,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostResourceReader, listLocalSkills, readHardware } from '../../server/integrations/ra-mcp/host-resources.mjs';
 import { createHubRouter } from '../../server/hub/router.mjs';
-import { hubPacket } from '../../server/hub/protocol.mjs';
+import { hubPacket, hubKeyPair } from '../../server/hub/protocol.mjs';
 import { readPairedCluster } from '../../server/integrations/ra-mcp/cluster-overview.mjs';
 
 const home = os.homedir();
@@ -55,58 +55,48 @@ test('resource reads share short-lived probes and expose bounded model and skill
   assert.equal(applications.mock.callCount(), 2);
 });
 
-test('Hub cluster uses existing scope, skips offline nodes and releases the slow peer at the deadline', async t => {
+test('Hub v2 discovery is snapshot-only by default and probes selected authorized nodes', async t => {
   const nodes = ['a'.repeat(16), 'b'.repeat(16), 'c'.repeat(16), 'd'.repeat(16)];
-  const [fast, offline, slow, legacy] = nodes;
+  const [fast, offline, slow, blocked] = nodes;
+  const hubKeys = hubKeyPair();
+  const rows = nodes.map((id, i) => ({ id, public: hubKeyPair().publicKey, computer_id: id, alias: 'node-' + i, tags: [], inbound: id === blocked ? 'off' : 'control' }));
   let aborted = false;
   const getResources = t.mock.fn(async frame => {
     assert.equal(frame.arguments.action, 'get_host_resources');
-    return { result: hubPacket({ computer_id: fast, name: 'fixture-fast', hardware: { gpu: [], memory: { total_bytes: 12 }, disk: {} },
-      observed_at: 123, agents: [
-        { app: 'codex', ready: true, dispatchable: false, available: 0, in_use: 2, transport_status: [{ transport: 'codex:app-server' }] },
-        { app: 'cursor', ready: false, transport_status: [{ transport: 'cursor:cdp' }], reason: 'native_interface_not_observed' },
-      ], sessions: { active: 1, waiting: 1 }, skills: ['should not be forwarded'] }) };
+    return { result: hubPacket({ computer_id: fast, hardware: { gpu: [], memory: { total_bytes: 12 }, disk: {} },
+      observed_at: 123, agents: [{ app: 'codex', ready: true, dispatchable: false, available: 0 }] }) };
   });
   const peers = new Map([
-    [fast, { request: getResources, capabilities: { ra_read: ['get_host_resources'] }, busy: () => false }],
+    [fast, { request: getResources, capabilities: { ra_read: ['get_host_resources'], ra_control: [] }, busy: () => false }],
     [slow, { async request(_frame, _actor, _purpose, signal) {
       signal.addEventListener('abort', () => { aborted = true; }, { once: true });
       await delay(5000, null, { signal }).catch(error => { if (error.name !== 'AbortError') throw error; });
       return null;
-    }, capabilities: { ra_read: ['get_host_resources'] }, busy: () => false }],
-    [legacy, { capabilities: { ra_read: ['list_devices'] }, busy: () => false }],
+    }, capabilities: { ra_read: ['get_host_resources'], ra_control: [] }, busy: () => false }],
+    [blocked, { request: () => assert.fail('disabled target was probed'), capabilities: { ra_read: ['get_host_resources'] }, busy: () => false }],
   ]);
-  const store = { computers: () => nodes.map(id => ({ id, label: id })), computer: id => nodes.includes(id) };
+  const resolve = id => rows.find(row => row.id === id || row.alias === id);
+  const store = { key:()=>({public:hubKeys.publicKey,private:hubKeys.privateKey}), computers: () => rows, computer: resolve, resolve,
+    principal: id => ({ id, role: 'agent', scope: 'read', targets: ['*'] }) };
   const router = createHubRouter(store, id => peers.get(id));
   const auth = { device: { id: 'fixture' }, scope: 'ra:read' };
-  const params = { action: 'list_cluster_overview' };
-  const rejected = await router.dispatch(auth, 'ra_read', params, { authorized: () => false });
-  assert.equal(toolPayload(rejected).error, 'authentication_required');
+  const call = (params, target, authorized = () => true) => router.dispatch(auth, 'ra_read',
+    { action: 'list_nodes', params, ...(target && { target }) }, { authorized }).then(toolPayload);
+  assert.equal((await call({}, undefined, () => false)).error, 'authentication_required');
+  const listed = new Map((await call({})).nodes.map(row => [row.computer_id, row]));
+  assert.equal(listed.get(fast).effective_access, 'read');
+  assert.equal(listed.get(offline).blocked_reason, 'target_offline');
+  assert.equal(listed.get(blocked).blocked_reason, 'node_inbound_disabled');
   assert.equal(getResources.mock.callCount(), 0);
-  const packet = await router.dispatch(auth, 'ra_read', params, { authorized: () => true });
-  const rows = new Map(JSON.parse(packet.content[0].text).nodes.map(row => [row.computer_id, row]));
-  assert.equal(rows.get(fast).state, 'online');
-  assert.equal(rows.get(fast).name, 'fixture-fast');
-  assert.equal(rows.get(offline).name, offline);
-  assert.deepEqual(rows.get(fast).hardware, { gpu: [], memory: { total_bytes: 12 } });
-  assert.equal(rows.get(fast).sessions.waiting, 1);
-  assert.equal(rows.get(offline).state, 'offline');
-  assert.equal(rows.get(slow).state, 'timeout');
-  assert.equal(rows.get(legacy).state, 'unavailable');
+  assert.equal((await call({ fresh: true })).error, 'target_required');
+  const result = new Map((await call({ fresh: true, targets: nodes })).nodes.map(row => [row.computer_id, row]));
+  assert.equal(result.get(fast).probe.observed_at, 123);
+  assert.deepEqual(result.get(fast).probe.hardware, { gpu: [], memory: { total_bytes: 12 }, disk: {} });
+  assert.equal(result.get(offline).probe, undefined);
+  assert.equal(result.get(blocked).probe, undefined);
   assert.equal(getResources.mock.callCount(), 1);
-  assert.deepEqual(getResources.mock.calls[0].arguments[0].arguments.params, {});
+  assert.deepEqual(getResources.mock.calls[0].arguments[0].arguments.params, { detail: true });
   assert(aborted);
-  assert.deepEqual(rows.get(fast).agents, [{ app: 'codex', state: 'ready', dispatchable: false, in_use: 2, available: 0 }]);
-  assert.equal(rows.get(fast).unavailable_agent_count, 1);
-  assert.equal(rows.get(fast).observed_at, undefined);
-
-  const oneNode = createHubRouter({ ...store, computers: () => [{ id: fast, label: 'fast' }] }, id => peers.get(id));
-  const detailed = await oneNode.dispatch(auth, 'ra_read', { ...params, params: { detail: true } }, { authorized: () => true });
-  const [detailedNode] = toolPayload(detailed).nodes;
-  assert.deepEqual(getResources.mock.calls[1].arguments[0].arguments.params, { detail: true });
-  assert.equal(detailedNode.agents[1].transport_status[0].transport, 'cursor:cdp');
-  assert.equal(detailedNode.agents[1].reason, 'native_interface_not_observed');
-  assert.equal(detailedNode.observed_at, 123);
 });
 
 test('local cluster shows itself and only targets covered by its outgoing read grant', async t => {
@@ -137,4 +127,34 @@ test('the PWA and MCP overview collector skips disabled drivers', () => {
   const snapshot = JSON.parse(stdout);
   assert.equal(snapshot.ready, true);
   assert(snapshot.sessions.every(row => row.app === 'codex'));
+});
+
+test('the PWA connection probe and explicit launcher requests use enabled drivers', () => {
+  const routes = new URL('../../server/routes.mjs', import.meta.url);
+  for (const selection of ['', 'codex', 'claude']) {
+    const output = execFileSync(process.execPath, ['--unhandled-rejections=strict', '--input-type=module', '-e', `
+      import { ROUTES } from ${JSON.stringify(routes.href)};
+      const packets = [];
+      const catalog = Promise.withResolvers(), launched = Promise.withResolvers();
+      const session = { emit(packet) {
+        packets.push(packet);
+        if (packet.t === 'agentCatalog') catalog.resolve();
+        if (packet.t === 'launchResult') launched.resolve();
+      } };
+      await ROUTES.connAgents.pre(session);
+      await catalog.promise;
+      await ROUTES.launchAgents.fastRun(session, { apps: ['opencode', 'agy'] });
+      await launched.promise;
+      console.log(JSON.stringify(packets));
+    `], {
+      env: { ...process.env, RA_DRIVERS: selection, CODEX_BIN: path.join(home, 'missing-codex') },
+      encoding: 'utf8', timeout: 5000,
+    });
+    const packets = JSON.parse(output);
+    const expected = selection ? [selection] : [];
+    assert.deepEqual(packets.find(packet => packet.t === 'agentCatalog').agents.map(agent => agent.app), expected);
+    assert(packets.some(packet => packet.t === 'connAgents' && packet.complete));
+    assert(packets.filter(packet => packet.t === 'connAgents').every(packet => packet.agents.every(agent => expected.includes(agent.app))));
+    assert.deepEqual(packets.find(packet => packet.t === 'launchResult').results, []);
+  }
 });

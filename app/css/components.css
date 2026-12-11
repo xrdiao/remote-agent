@@ -255,10 +255,24 @@ body.wide #sheet[data-placement="popover"] .opt { min-height: var(--touch-target
 #sheet[data-kind="usage"] .usage-meta:empty { display: none; }
 #sheet[data-kind="usage"] :is(p, h4) { margin: 4px 0; overflow-wrap: anywhere; }
 #sheet[data-kind="usage"] #refreshUsage { min-height: var(--touch-target); color: var(--accent-text); }
-#sheet[data-kind="main"] .mainEntry { gap: 8px; }
-#sheet[data-kind="main"] .mainEntry .agentSessionFilter { width: min(176px, 60%); margin: 0; }
-#sheet[data-kind="main"] .mainEntry button { min-height: var(--touch-target); padding: 4px 3px; }
+#sheet[data-kind="main"] h3 { font-size: var(--text-lg); }
+#sheet[data-kind="main"] .mainMenuHeader { margin-bottom: var(--space-2); }
+#sheet[data-kind="main"] .mainEntry { gap: var(--space-2); flex-wrap: wrap; }
+#sheet[data-kind="main"] .mainEntry > .lbl { flex-basis: 112px; }
+#sheet[data-kind="main"] .mainEntry .agentSessionFilter { width: min(184px, 100%); margin: 0; }
+#sheet[data-kind="main"] .mainEntry button { min-height: var(--touch-target); padding: 4px 3px; color: var(--fg-muted); font-size: var(--text-sm); }
+#sheet[data-kind="main"] .mainEntry button[aria-pressed="true"] { color: var(--accent-text); }
 #sheet[data-kind="main"] .menuHeaderAction { width: var(--touch-target); height: var(--touch-target); border-radius: var(--r-md); }
+#sheet[data-kind="main"] .opt { margin: 0; padding: var(--space-2); min-height: var(--touch-target); border-radius: var(--r-sm); font-size: var(--text-md); box-shadow: none; }
+#sheet[data-kind="main"] .opt + .opt { border-top: 1px solid var(--line-2); }
+#sheet[data-kind="main"] :is(.opt .sub, .hint, .pSec) { color: var(--fg-muted); font-size: var(--text-sm); }
+#sheet[data-kind="main"] .pSec { text-transform: none; letter-spacing: normal; }
+#sheet[data-kind="main"] .mainGroup { margin-block: var(--space-2); }
+#sheet[data-kind="main"] .mainGroup > summary { font-size: var(--text-md); padding-inline: var(--space-2); }
+#sheet[data-kind="main"] .mainGroupBody { padding-inline-start: var(--space-2); }
+#sheet[data-kind="main"] .mainGroupBody > .mainGroup { margin: 0; }
+#sheet[data-kind="main"] .mainGroupBody > .mainGroup > summary { color: var(--fg-2); }
+#sheet[data-kind="main"] .mainGroup + .mainGroup { border-top: 1px solid var(--line-2); }
 
 
 /* ---------- shared connection controls ---------- */

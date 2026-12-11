@@ -1,0 +1,32 @@
+[package]
+name = "ra-hub"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+node = ["dep:napi", "dep:napi-derive"]
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled", "serde_json"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+hmac = "0.12"
+pkcs8 = { version = "0.10", features = ["pem"] }
+base64 = "0.22"
+getrandom = "0.4"
+ed25519-dalek = { version = "2.2", features = ["pkcs8", "pem"] }
+uuid = { version = "1", features = ["v4"] }
+napi = { version = "2.16", default-features = false, features = ["napi8"], optional = true }
+napi-derive = { version = "2.16", optional = true }
+
+[build-dependencies]
+napi-build = "2.2"
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

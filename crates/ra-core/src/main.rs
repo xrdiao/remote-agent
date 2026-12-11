@@ -101,7 +101,7 @@ impl Core {
         let read_only = matches!(method.as_str(), "get_task" | "list_tasks" | "capacity_snapshot"
             | "operation_status" | "receipt_binding" | "event_read" | "check_transition" | "list_task_occupancy"
             | "document_snapshot" | "operation_scan_external" | "external_send_replay"
-            | "grant_activations" | "grant_work" | "grant_can_activate" | "grant_verify");
+            | "grant_activations" | "grant_work" | "resolve_task_project");
         self.with_ledger(read_only, move |core, ledger| core.dispatch_local(ledger, &method, &params)).await
     }
 
@@ -111,10 +111,13 @@ impl Core {
         if let Some(action) = method.strip_prefix("grant_") { return ledger.grants(action,params); }
         if let Some(action) = method.strip_prefix("external_send_") { return ledger.external_send(action,params); }
         if method == "operation_scan_external" { return ledger.scan_external_operations(params); }
-        if method == "operation_cas_external" { return ledger.compare_and_set_external_operations(params); }
         if method == "document_snapshot" { return ledger.document_snapshot(params); }
         if method == "document_commit" { return ledger.document_commit(params,self.fusion_worker_limit); }
         let access = Authority::read(method, params)?;
+        if method == "resolve_task_project" {
+            return storage::resolve_task_project(wire::required(params,"project_path")?,
+                access.workspace_scope.ok_or(Error::invalid("invalid_authority"))?);
+        }
         if method == "check_transition" {
             contract::check_transition(wire::required(params,"entity")?, wire::required(params,"from")?, wire::required(params,"to")?)?;
             return Ok(json!({"allowed":true}));
@@ -629,7 +632,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     };
     let mut ledger = Ledger::open(&config.database)?;
-    ledger.recover_grant_uses(wire::timestamp() as i64)?;
     if config.stdio || config.driver_socket.is_some() {
         ledger.recover_pending_dispatches()?;
     }

@@ -20,7 +20,6 @@ struct Driver {
     enabled: bool,
     routes: Vec<Route>,
     allow_missing_window: bool,
-    peer_worker: bool,
 }
 
 #[derive(Default)]
@@ -54,12 +53,6 @@ pub fn catalog() -> &'static DriverCatalog {
 
 impl DriverCatalog {
     pub fn active(&self) -> &[String] { &self.active }
-
-    pub fn legacy_peer_worker(&self) -> Option<&str> {
-        let mut workers = self.drivers.iter().filter(|driver| driver.peer_worker);
-        let worker = workers.next()?;
-        workers.next().is_none().then_some(worker.id.as_str())
-    }
 
     pub fn supports(&self, app: &str) -> bool {
         self.active.iter().any(|name| name == app)

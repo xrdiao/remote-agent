@@ -114,21 +114,23 @@ async function applicationSnapshot(id) {
     waiting: rows.filter(row => row.waiting).length, source: 'native_overview', partial: catalog.partial || !overview } };
 }
 
+export async function nativeModelCatalog(app, provider = getFusionProvider, signal = AbortSignal.timeout(2000)) {
+  const rows = await within(() => provider(app)?.resourceModels?.(workspaceAllowsSession), signal);
+  const models = new Map();
+  for (const row of rows || []) {
+    const id = short(row?.id || row?.value);
+    if (id && !models.has(id)) models.set(id, { id, name: short(row.label || row.name) || id });
+  }
+  return { app, source: models.size ? 'native' : 'unobserved', count: models.size, items: [...models.values()].slice(0, 12) };
+}
+
 export function createHostResourceReader({ hardware = readHardware, applications = applicationSnapshot,
   skills = listLocalSkills, provider = getFusionProvider, identity = () => ({ computer_id: computerId(), name: computerName() }) } = {}) {
   const readHardwareCached = cached(hardware), readApps = cached(applications, 16);
   const readSkills = cached(async () => await within(skills, AbortSignal.timeout(1600)) || []);
   const readModels = cached(async () => {
     const deadline = AbortSignal.timeout(2000);
-    return Promise.all(taskAgentIds.map(async app => {
-      const rows = await within(() => provider(app)?.resourceModels?.(workspaceAllowsSession), deadline);
-      const models = new Map();
-      for (const row of rows || []) {
-        const id = short(row?.id || row?.value);
-        if (id && !models.has(id)) models.set(id, { id, name: short(row.label || row.name) || id });
-      }
-      return { app, source: models.size ? 'native' : 'unobserved', count: models.size, items: [...models.values()].slice(0, 12) };
-    }));
+    return Promise.all(taskAgentIds.map(app => nativeModelCatalog(app, provider, deadline)));
   });
   return async (device, { detail = false } = {}, { dispatchSlots } = {}) => {
     const summary = !detail;

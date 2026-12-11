@@ -25,14 +25,13 @@ import { fusionRuntime } from './fusion/runner.mjs';
 import { attachFusionPresenter } from './fusion/presenter.mjs';
 import { terminalService } from './terminal-service.mjs';
 import { initializeUploads } from '../lib/uploads.mjs';
-import { stopPeerJobs } from './peer/jobs.mjs';
-import { agentPeerTransport } from './peer/agent.mjs';
 import { watchDispatchOccupancy } from './core/driver.mjs';
 import { startTaskDiagnosticRetention } from './agent/task-diagnostics.mjs';
 import { createRustHubAuthority, createRustMcpTaskPort } from './core/mcp.mjs';
 import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
 import { openRustExecutionCore } from './core/lifecycle.mjs';
+import { commandPath, commandHttp, currentPairedCommand, createCommandDispatch } from './command.mjs';
 import { createMcpAuthorization } from './integrations/ra-mcp/authorization.mjs';
 
 const recovery = new SessionRecovery();
@@ -40,11 +39,12 @@ const stopDriverLifecycles = [];
 let core, hubAdapter, pairedHub, pairedHubInstance;
 const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 let taskPort;
-const hubAuthority = createRustHubAuthority();
+const hubAuthority = createRustHubAuthority({verify:(authority,fresh)=>
+  pairedHubInstance?.authorizeGrant(authority.hub_grant,{fresh})??false});
 const rustAuth = remoteMcpUrl ? createMcpAuthorization(remoteMcpUrl) : null;
-const authorizeDispatch = authority => authority.authorization_ref === 'mcp-oauth'
+const authorizeDispatch = (authority,_action,fresh=false) => authority.authorization_ref === 'mcp-oauth'
   ? rustAuth?.canDispatch({ device: authority.device_id, client: authority.principal_id }) === true
-  : hubAuthority.permits(authority);
+  : authority.authorization_ref === 'paired-pwa' ? currentPairedCommand(authority) : hubAuthority.permits(authority,fresh);
 const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
 const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   .then(({ createPairedHubAdapter }) => pairedHubInstance = createPairedHubAdapter({
@@ -58,11 +58,10 @@ const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   }));
 let remoteMcp, workWakeupSocket;
 const overviewEntries = [{ id: 'pwa', name: 'PWA' }];
-const getAgentPeer = () => agentPeerTransport(pairedHubInstance);
+const getAgentPeer = () => pairedHubInstance;
 const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mjs')
   .then(({ createRemoteMcpServer, configuredMcpPhones }) => {
     const mcp = createRemoteMcpServer(remoteMcpUrl, {
-      getPairedHub: getAgentPeer,
       phoneEnabled: configuredMcpPhones(CONFIG),
       ...(rustAuth && { auth: rustAuth, taskPort, taskEventPort: core.events }),
     });
@@ -77,6 +76,7 @@ const getRemoteMcp = () => remoteMcp ??= import('./integrations/ra-mcp/server.mj
 const getReceiptTickets = async () => remoteMcpUrl ? (await getRemoteMcp()).auth.receiptTickets : undefined;
 
 
+const command = createCommandDispatch({ options: () => ({ taskPort }) });
 let stopPwaTaskEvents;
 const stopDispatchOccupancy = watchDispatchOccupancy();
 const stopTaskDiagnostics = startTaskDiagnosticRetention();
@@ -89,7 +89,6 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
   workWakeupSocket?.close();
   hubAdapter?.close();
   pairedHubInstance?.close();
-  try { stopPeerJobs(); } catch (error) { console.error('[peer]', error.message); }
   terminalService.dispose();
   for (const stop of stopDriverLifecycles) stop?.();
   for (const lifecycle of AGENT_LIFECYCLES) lifecycle.close?.();
@@ -120,11 +119,16 @@ const server = http.createServer(relayHttp(async (req, res, url) => {
     return res.end(agentAppearanceCss(url.searchParams.get('v')));
   }
   if (url.pathname === '/url.json') return json(req, res, 200, { self: true });
+  if (url.pathname === commandPath) {
+    if (!originAllowed(req)) return json(req, res, 403, { error: 'bad origin' });
+    return commandHttp(req, res, { auth: rustAuth, dispatch: command,
+      oauthDispatch: async (...args) => (await getRemoteMcp()).command(...args) });
+  }
   if (url.pathname.startsWith('/api/')) return handleApi(req, res, url.pathname, core.workspace, getPairedHub, overviewConnection, getReceiptTickets, taskPort);
   if (req.method === 'GET' && serveApp(res, url.pathname === '/' ? 'index.html' : url.pathname)) return;
   res.writeHead(404, SECURITY_HEADERS).end('not found');
 }));
-const sockets = attachWss(server, recovery);
+const sockets = attachWss(server, recovery, command);
 const overviewConnection = deviceId => ({ entries: overviewEntries, latencyMs: deviceLatencyMs(sockets, deviceId) });
 
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });

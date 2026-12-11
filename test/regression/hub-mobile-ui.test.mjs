@@ -15,9 +15,10 @@ const noop = () => {};
 
 function browser(globals = {}) {
   const values = new Map(), nodes = new Map();
-  const element = () => ({ addEventListener: noop, setAttribute: noop, querySelectorAll: () => [], isConnected: true });
+  const element = () => ({ addEventListener: noop, setAttribute: noop, querySelectorAll: () => [], querySelector: () => ({ hidden: false }), contains: () => false, elements: { kind: { value: 'node' } }, isConnected: true });
   const context = vm.createContext({
     registerSheetLifecycle() {},
+    readUiPreference:key=>{try{return JSON.parse(values.get(key)??'{}');}catch{return {}; }},
     URL, URLSearchParams, AbortController, AbortSignal, TextEncoder, atob, performance, setTimeout, clearTimeout,
     addEventListener: noop,
     window: { addEventListener: noop }, navigator: { userAgent: '', onLine: true },
@@ -124,7 +125,7 @@ test('Hub diagnosis checks its public health response, and direct diagnosis stil
   assert.deepEqual(calls.map(call => call.slice(0, 2)), [['https://pwa.test', '/url.json'], ['https://relay.test', '/url.json']]);
 });
 
-test('Hub computers show Hub management in the main menu and are skipped by Select All', () => {
+test('Hub management stays separate from direct node enrollment, and Select All skips Hub computers', () => {
   let selected = hubComputer, html = '';
   const ui = browser({
     currentComputer: () => selected, loadComputers: () => [directComputer, hubComputer],
@@ -140,23 +141,26 @@ test('Hub computers show Hub management in the main menu and are skipped by Sele
   ui.load('sheet-devices', 'sheet-main-menu');
   ui.run('bindAutostartSwitch = () => {}; showMainMenu()');
   assert.match(html, /data-act="hubSettings"/);
-  assert.doesNotMatch(html, /data-act="(?:logout|devices)"/);
+  assert.doesNotMatch(html, /data-act="(?:logout|devices|computerHubSettings)"/);
   selected = directComputer;
   ui.run('showMainMenu()');
   assert.match(html, /data-act="logout"/);
   assert.match(html, /data-act="devices"/);
+  assert.match(html, /data-act="computerHubSettings"/);
+  assert.match(html, /data-act="hubSettings"/);
   ui.run("prepareListManagement('computers'); handleListAction('all')");
   assert.deepEqual(Array.from(ui.run('listManagement.selected')), [directComputer.key]);
 });
 
 test('Hub settings distinguish older relays from computers with control turned off', () => {
   const ui = browser({ currentComputer: () => hubComputer, esc: String, mobileHub: hub, mobileHubError: '',
-    mobileHubStatus: { devices: [{ computer_id: directComputer.id, name: 'Old relay', online: true, pwa: 'unsupported', file_transfer: true }] },
+    mobileHubEvents: [], mobileHubStatus: { devices: [{ computer_id: directComputer.id, name: 'Old relay', online: true, pwa: 'unsupported', file_transfer: true }] },
     refreshMobileHub: () => Promise.resolve(), openSheet: noop, sheetKind: 'hub-manager' });
   ui.load('sheet-devices');
   ui.nodes.set('hubAdminGrant', null);
   ui.run('showHubSettings()');
   assert.match(ui.nodes.get('hubAdminContent').innerHTML, /在线 · 需更新中继/);
+  assert.match(ui.nodes.get('hubAdminContent').innerHTML, new RegExp('data-hub-revoke="node" data-hub-id="' + directComputer.id + '"'));
   ui.run("mobileHubStatus.devices[0].pwa = 'disabled'; showHubSettings()");
   assert.match(ui.nodes.get('hubAdminContent').innerHTML, /在线 · 操控未开启/);
 });
@@ -191,7 +195,7 @@ test('Hub admin GET omits JSON content type and old browser pairing explains uns
       importKey: async () => { throw new DOMException('fixture', 'NotSupportedError'); },
     } },
     authB64: bytes => Buffer.from(bytes).toString('base64url'), entryBodyDigest: async () => 'digest',
-    signEntry: async () => 'signature', invite: pin + '.' + hub.id,
+    signEntry: async () => 'signature', invite: '123-456',
     fetch: async (url, init) => {
       calls.push([new URL(url).pathname, init]);
       return { ok: true, json: async () => ({ issuer: hub.url, hub_key: publicKey, proof: 's'.repeat(86) }) };
@@ -199,9 +203,143 @@ test('Hub admin GET omits JSON content type and old browser pairing explains uns
   });
   ui.load('hub-mobile', 'net');
   await ui.run("mobileHubRequest(hub, 'status')");
-  await ui.run("mobileHubRequest(hub, 'code', { kind: 'device' })");
+  await ui.run("mobileHubRequest(hub, 'open-enrollment', { kind: 'node' })");
   assert.equal(calls[0][1].headers['content-type'], undefined);
   assert.equal(calls[1][1].headers['content-type'], 'application/json');
-  await assert.rejects(ui.run('pairMobileHub(hub.url, invite)'), /Ed25519.*升级浏览器或系统 WebView/);
-  assert.deepEqual(calls.map(call => call[0]), ['/api/hub-admin/status', '/api/hub-admin/code', '/api/hub-admin/identity']);
+  await assert.rejects(ui.run("authorizeMobileHub(hub.url, 'Fixture')"), /Ed25519.*升级浏览器或系统 WebView/);
+  assert.deepEqual(calls.map(call => call[0]), ['/api/hub-window/status', '/api/hub-window/open-enrollment', '/api/hub-window/identity']);
+});
+
+test('Hub admin entry labels default to browser and platform while remaining editable', () => {
+  const android = browser({ navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/123.0.0.0 Mobile Safari/537.36',
+    platform: 'Linux armv8l', onLine: true } });
+  android.load('hub-mobile');
+  assert.equal(android.run('defaultMobileHubLabel()'), 'Chrome · Android');
+  const ios = browser({ navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile Safari/604.1',
+    platform: 'iPhone', onLine: true } });
+  ios.load('hub-mobile');
+  assert.equal(ios.run('defaultMobileHubLabel()'), 'Safari · iOS');
+  const sheet = read('app/js/sheet-devices.js');
+  assert.match(sheet, /name="label" maxlength="80"/);
+  assert.match(sheet, /form\.elements\.label\.value/);
+});
+
+test('transient Hub refresh failures preserve live proxy sockets; only auth failure or user disconnect closes them', async () => {
+  let status = 503;
+  const ui = browser();
+  ui.load('hub-mobile');
+  ui.run('var dropped = 0; var closed = 0; dropComputerSocket = () => { dropped++; }');
+  ui.context.crypto = { getRandomValues: bytes => bytes };
+  ui.context.authB64 = () => 'nonce';
+  ui.context.signEntry = async () => 'signature';
+  ui.context.entryBodyDigest = async () => 'body-digest';
+  ui.context.location = { origin: 'https://pwa.test' };
+  ui.context.fetch = async () => ({ ok: false, status, json: async () => ({ error: status === 401 ? 'expired admin' : 'temporary upstream failure' }) });
+  ui.run(`
+    mobileHub = { id: hub.id, url: hub.url, hubKey: 'fixture' };
+    mobileHubStatus = { devices: [{ computer_id: hubComputer.id, online: true }] };
+    mobileHubRows = [{ key: hubComputer.key, hubOnline: true }];
+    mobileHubSocket = { close() { closed++; } };
+  `);
+  await ui.run('refreshMobileHub(true).catch(() => null)');
+  assert.equal(ui.run('dropped'), 0);
+  assert.equal(ui.run('closed'), 0);
+  assert.equal(ui.run('mobileHubRows[0].hubOnline'), true);
+  assert.equal(ui.run('mobileHubStatus.devices.length'), 1);
+
+  status = 401;
+  ui.run('mobileHubRead = null; mobileHubAt = 0');
+  await ui.run('refreshMobileHub(true).catch(() => null)');
+  assert.equal(ui.run('mobileHubError'), 'expired admin');
+  assert.equal(ui.run('dropped'), 1);
+  assert.equal(ui.run('closed'), 1);
+  assert.equal(ui.run('mobileHubRows[0].hubOnline'), false);
+  assert.equal(ui.run('mobileHubStatus'), null);
+
+  ui.context.currentComputer = () => null;
+  ui.context.ovPoll = () => {};
+  ui.run(`
+    mobileHub = { id: hub.id, url: hub.url, hubKey: 'fixture' };
+    mobileHubStatus = { devices: [{ computer_id: hubComputer.id, online: true }] };
+    mobileHubRows = [{ key: hubComputer.key, hubOnline: true }];
+    mobileHubSocket = { close() { closed++; } };
+    mobileHubRead = null; mobileHubAt = 0;
+  `);
+  status = 503;
+  await ui.run('disconnectMobileHub().catch(() => null)');
+  assert.equal(ui.run('mobileHub'), null);
+  assert.equal(ui.run('mobileHubRows.length'), 0);
+  assert.equal(ui.run('dropped'), 2);
+  assert.equal(ui.run('closed'), 2);
+});
+
+test('Hub authorization link opens the owner form without a credential or automatic submission', () => {
+  let requests = 0;
+  const historyCalls = [];
+  const ui = browser({
+    esc: String, currentComputer: () => null, openSheet: noop, sheetKind: 'hub-manager',
+    location: new URL('https://pwa.test/ra/#hub-authorize=https%3A%2F%2Fhub.test&kind=owner&other=keep'),
+    history: { replaceState: (...args) => historyCalls.push(args) },
+    fetch: async () => { requests++; throw Error('unexpected pairing request'); },
+  });
+  ui.load('hub-mobile', 'sheet-devices');
+  assert.equal(ui.run('parseMobileHubAuthorization("#hub-authorize=http%3A%2F%2Fhub.test")'), null);
+  ui.run('openHubAuthorizationLink()');
+  const html = ui.nodes.get('hubAdminContent').innerHTML;
+  assert.match(html, /name="url"[^>]*value="https:\/\/hub\.test"/);
+  assert.doesNotMatch(html, /name="code"/);
+  assert.match(html, /type="submit"\s*>申请 Hub 授权/);
+  assert.equal(requests, 0);
+  assert.equal(historyCalls[0][2], '/ra/#other=keep');
+});
+
+test('Hub node save retains edited values across focus changes and incoming snapshots', async () => {
+  const edits = { alias: { value: 'edited-worker' }, tags: { value: 'gpu, lab' },
+    inbound: { value: 'read' }, can_control_peers: { checked: true }, peer_targets: { value: 'worker2' } };
+  const handlers = new Map(), requests = [];
+  const section = { querySelector: selector => edits[selector.match(/"([^"]+)"/)[1]] };
+  const button = { tagName: 'BUTTON', dataset: { nodeSave: directComputer.id }, closest: () => section };
+  let renders = 0, html;
+  const content = {
+    isConnected: true, contains: node => node === button,
+    get innerHTML() { return html; }, set innerHTML(value) { html = value; renders++; },
+    addEventListener: (kind, fn) => handlers.set(kind, fn),
+    querySelectorAll: selector => selector === '[data-node-save]' ? [button] : [],
+  };
+  const ui = browser({
+    esc: String, currentComputer: () => hubComputer, openSheet: noop, sheetKind: 'hub-manager',
+    mobileHub: hub, mobileHubError: '', mobileHubEvents: [],
+    mobileHubStatus: { devices: [{ computer_id: directComputer.id, alias: 'old-worker', online: true, inbound: 'control', can_control_peers: true }], principals: [] },
+    refreshMobileHub: async () => {},
+    mobileHubRequest: async (_hub, action, body) => { requests.push({ action, body }); },
+  });
+  ui.nodes.set('hubAdminContent', content);
+  ui.load('sheet-devices');
+  ui.run('showHubSettings()');
+  assert.equal(renders, 1);
+  assert.equal(handlers.has('focusout'), false);
+  handlers.get('input')();
+  ui.context.document.activeElement = button;
+  ui.run('hubManagerRender()');
+  ui.context.document.activeElement = null;
+  ui.run('hubManagerRender()');
+  assert.equal(renders, 1);
+  button.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].action, 'set-node');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].body)), { target: directComputer.id, alias: 'edited-worker', tags: ['gpu', 'lab'], inbound: 'read', can_control_peers: true, peer_targets: ['worker2'] });
+  assert.equal(renders, 2);
+});
+
+test('read-only Hub nodes remain online and allow display commands only', () => {
+  const ui = browser({ dropComputerSocket: noop });
+  ui.load('hub-mobile');
+  ui.run("projectMobileHub(hub, { devices: [{ computer_id: hubComputer.id, online: true, pwa: 'enabled', inbound: 'read', effective_access: 'read' }] })");
+  assert.equal(ui.run('mobileHubRows[0].hubOnline'), true);
+  assert.equal(ui.run('mobileHubRows[0].hubReadOnly'), true);
+  assert.equal(ui.run("hubDisplayAllowed(mobileHubRows[0], { t: 'ping' })"), true);
+  assert.equal(ui.run("hubDisplayAllowed(mobileHubRows[0], { t: 'send' })"), false);
+  ui.run("projectMobileHub(hub, { devices: [{ computer_id: hubComputer.id, online: true, pwa: 'enabled', inbound: 'off', effective_access: 'none' }] })");
+  assert.equal(ui.run('mobileHubRows[0].hubOnline'), false);
 });

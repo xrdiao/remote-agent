@@ -1,3 +1,4 @@
+import { hubKeyPair } from '../../server/hub/protocol.mjs';
 import { toolPayload, toolResult } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
@@ -5,7 +6,8 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createHubRouter, hubToolDefinitions } from '../../server/hub/router.mjs';
-import { catalogActionDescriptions, catalogForTools, compactDefinitions, dispatchCompact, forwardedToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
+import { catalogActionDescriptions, catalogForTools, compactDefinitions, describeActions, dispatchCompact, forwardedToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
+import { hubNativeActions, hubNativeParameterFailure } from '../../server/hub/action-registry.mjs';
 import { dispatchHubFrame, hubAdapterCapabilities } from '../../server/integrations/ra-mcp/hub-adapter.mjs';
 import { actionCatalogMetadata, DISCOVERY_META } from '../../server/integrations/ra-mcp/protocol.mjs';
 import { createRemoteMcpServer } from '../../server/integrations/ra-mcp/server.mjs';
@@ -65,7 +67,7 @@ const initialize = (rpc, protocolVersion) => rpc('initialize', {
 });
 const describe = (rpc, params, computer_id) => rpc('tools/call', {
   name: 'ra_read',
-  arguments: { action: 'describe', params, ...(computer_id && { computer_id }) },
+  arguments: { action: 'describe', params, ...(computer_id && { target: computer_id }) },
 });
 
 test('Action fingerprint is stable across object key order and changes with schema or tool surface', () => {
@@ -87,7 +89,7 @@ test('catalog fingerprint covers the published describe schema and quick recipes
   schemaChange.find(row => row.action === 'describe').inputSchema.properties.detail.description += ' Changed contract.';
   assert.notEqual(actionCatalogMetadata(schemaChange, compactDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
   const recipeChange = structuredClone(descriptions);
-  recipeChange.find(row => row.action === 'describe').quick_start.find(row => row.action === 'grep_files').params.max_matches += 1;
+  recipeChange.find(row => row.action === 'describe').quick_start.find(row => row.action === 'read_file').params.end_line += 1;
   assert.notEqual(actionCatalogMetadata(recipeChange, compactDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
   const addressingChange = structuredClone(descriptions);
   addressingChange.find(row => row.action === 'describe').guidance += '\nAlternate addressing guidance.';
@@ -103,8 +105,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   const readonly = rpcClient(url, read);
   const init = await initialize(client, '2025-11-25');
   assert.equal(init.protocolVersion, '2025-11-25');
-  assert.match(init.instructions, /^Omit computer_id for this Relay\./);
-  assert.match(init.instructions, /existing paired Hub access/);
+  assert.match(init.instructions, /^This Relay addresses its local computer\./);
   const { tools, _meta } = await client('tools/list', {});
   const metadata = _meta[DISCOVERY_META];
   const catalog = { api_version: metadata.api_version, action_catalog_sha256: metadata.action_catalog_sha256 };
@@ -148,7 +149,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
     assert(aliases.includes(historical) && !controlActions.includes(historical), historical);
   for (const tool of tools) {
     assert(tool.description.startsWith(init.instructions.split('\n')[0]));
-    assert.equal(tool.inputSchema.properties.computer_id.pattern, '^[a-f0-9]{16}$');
+    assert.equal(tool.inputSchema.properties.computer_id, undefined);
   }
   assert.equal(toolPayload(await describe(readonly, { action: 'submit_task', detail: true })).error, 'unknown_action');
   const detail = await describe(client, { action: 'submit_task', detail: true });
@@ -197,11 +198,11 @@ test('tool errors name the misplaced fields or correct tool without echoing supp
   assert.equal((await call('ra_control', { action: 'read_file' })).correct_tool, 'ra_read');
   assert.equal((await call('ra_read', { action: 'no_such_action' })).correct_tool, undefined);
   const noHub = await call('ra_read', { action: 'list_devices', computer_id: '1234567890abcdef' });
-  assert.equal(noHub.error, 'hub_unavailable');
-  assert.match(noHub.hint, /existing paired Hub/);
+  assert.equal(noHub.error, 'invalid_args');
+  assert.deepEqual(noHub.fields, ['computer_id']);
 });
 
-test('the direct Relay requires an authorized paired Hub for explicit peer targeting', async t => {
+test('standalone Relay rejects explicit cross-node targeting', async t => {
   const client = rpcClient(await startFixture(t));
   const computer_id = 'a'.repeat(16), task_id = '00000000-0000-4000-8000-000000000001';
   const calls = [
@@ -211,11 +212,7 @@ test('the direct Relay requires an authorized paired Hub for explicit peer targe
   ];
   for (const [args, scope] of calls) {
     const result = await client('tools/call', { name: 'ra_read', arguments: args });
-    assert.equal(result.isError, true, args.action);
-    if (scope === 'arguments') {
-      assert.equal(toolPayload(result).error, 'hub_unavailable', args.action);
-      continue;
-    }
+    assert.equal(result.isError, false, args.action);
     assert.equal(toolPayload(result).error, 'invalid_args', args.action);
     assert.deepEqual(toolPayload(result).fields, ['computer_id']);
     assert.equal(toolPayload(result).field_scope, scope);
@@ -225,7 +222,11 @@ test('the direct Relay requires an authorized paired Hub for explicit peer targe
 test('Hub HTTP discovery describes the Hub envelope separately from the target Relay catalog', async t => {
   const computerId = 'a'.repeat(16);
   const capabilities = Object.fromEntries(compactDefinitions.map(tool => [tool.name, tool.inputSchema.properties.action.enum]));
-  const router = createHubRouter({ computer: id => id === computerId }, id => id === computerId && {
+  const hubKeys=hubKeyPair();
+  const node = { id: computerId, public: hubKeyPair().publicKey, alias: 'fixture', inbound: 'control', tags: [] };
+  const store = { key:()=>({public:hubKeys.publicKey,private:hubKeys.privateKey}), computer: id => id === computerId ? node : undefined, resolve: target => target === computerId || target === node.alias ? node : undefined,
+    computers: () => [node], principal: id => ({ id, role: 'agent', scope: 'control', targets: ['*'] }) };
+  const router = createHubRouter(store, id => id === computerId && {
     capabilities, busy: () => false,
     request: async (frame, access) => ({
       result: await dispatchCompact({ ...access, device: { id: 'synthetic-target' } }, frame.tool, frame.arguments),
@@ -249,8 +250,11 @@ test('Hub HTTP discovery describes the Hub envelope separately from the target R
 
 test('Hub-wide and targeted discovery use the actual callable surface and return structured success', async t => {
   const computerId = 'a'.repeat(16);
-  const router = createHubRouter({ computer: id => id === computerId,
-    computers: () => [{ id: computerId, label: 'test target' }] }, id => id === computerId && {
+  const hubKeys=hubKeyPair();
+  const node = { id: computerId, public: hubKeyPair().publicKey, alias: 'fixture', inbound: 'control', tags: [] };
+  const store = { key:()=>({public:hubKeys.publicKey,private:hubKeys.privateKey}), computer: id => id === computerId ? node : undefined, resolve: target => target === computerId || target === node.alias ? node : undefined,
+    computers: () => [node], principal: id => ({ id, role: 'agent', scope: 'control', targets: ['*'] }) };
+  const router = createHubRouter(store, id => id === computerId && {
     capabilities: hubAdapterCapabilities, busy: () => false,
     request: (frame, { scope }) => dispatchHubFrame(frame, {
       access: { device: { id: 'fixture-target' }, client: 'fixture-hub', scope }, authorized: () => true,
@@ -260,26 +264,30 @@ test('Hub-wide and targeted discovery use the actual callable surface and return
   const client = rpcClient(url);
   const init = await initialize(client, '2025-11-25');
   assert.match(init.instructions, /^This Hub can address multiple computers\./);
-  assert.match(init.instructions, /Place computer_id beside action and params\./);
-  assert.match(init.instructions, /Omit computer_id for Hub-wide list_devices, list_cluster_overview and describe\./);
+  assert.match(init.instructions, /target \(alias or computer_id\) beside action and params/);
+  assert.match(init.instructions, /Omit target for Hub-wide discovery/);
   for (const tool of (await client('tools/list', {})).tools) {
-    assert(tool.description.startsWith(init.instructions.split('\n')[0]));
-    assert(Object.hasOwn(tool.inputSchema.properties, 'computer_id'));
+    assert(Object.hasOwn(tool.inputSchema.properties, 'target'));
+    assert(!Object.hasOwn(tool.inputSchema.properties, 'computer_id'));
   }
   {
     const params = {};
     const wide = toolPayload(await describe(client, params));
     assert.equal(wide.guidance, init.instructions);
-    assert.match(wide.quick_start.find(row => row.action === 'list_devices').goal, /Hub computers/);
+    assert.match(wide.quick_start.find(row => row.action === 'list_nodes').goal, /Hub nodes/);
+    assert.equal(wide.quick_start.some(row => row.action === 'list_devices'), false);
+    const subscription = wide.quick_start.find(row => row.action === 'update_event_subscription');
+    assert.equal(subscription.target, '<target from list_nodes>');
+    assert.equal(Object.hasOwn(subscription.params, 'target'), false);
     const forwarded = toolPayload(await describe(client, params, computerId));
     assert.match(forwarded.guidance, /^This catalog describes the computer selected through the Hub\./);
-    assert.match(forwarded.guidance, /Place computer_id beside action and params\./);
+    assert.match(forwarded.guidance, /target \(alias or computer_id\) beside action and params/);
     assert.doesNotMatch(forwarded.guidance, /Omit computer_id|direct Relay/);
     assert.match(forwarded.quick_start.find(row => row.action === 'list_devices').goal, /selected computer/);
   }
-  const list = await client('tools/call', { name: 'ra_read', arguments: { action: 'list_devices' } });
+  const list = await client('tools/call', { name: 'ra_read', arguments: { action: 'list_nodes' } });
   assert.equal(Object.hasOwn(list, 'structuredContent'), false);
-  assert.equal(toolPayload(list).devices[0].computer_id, computerId);
+  assert.equal(toolPayload(list).nodes[0].computer_id, computerId);
   const wide = await describe(client, { action: 'read_file', detail: true });
   assert.match(toolPayload(wide).inputSchema.properties.path.description, /absolute path or path relative to the target paired root/);
   const targeted = await describe(client, {}, computerId);
@@ -290,8 +298,15 @@ test('Hub-wide and targeted discovery use the actual callable surface and return
   const readonly = await describe(rpcClient(url, read), {}, computerId);
   assert(toolPayload(readonly).quick_start.length > 0);
   assert(toolPayload(readonly).quick_start.every(row => row.tool === 'ra_read'));
-  assert.equal((await describe(client, { action: 'pull_events' }, computerId)).isError, true);
-  const mismatch = await client('tools/call', { name: 'ra_read', arguments: { computer_id: computerId, action: 'run_command' } });
+  const unavailable = await describe(client, { action: 'pull_events' }, computerId);
+  assert.equal(unavailable.isError, false);
+  assert.equal(toolPayload(unavailable).error, 'unknown_action');
+  const unknown = await client('tools/call', { name: 'ra_read', arguments: { action: 'list_nodes', target: 'no-such-node' } });
+  assert.equal(unknown.isError, false);
+  assert.equal(toolPayload(unknown).error, 'unknown_target');
+  assert.deepEqual(toolPayload(unknown).next_call, { name: 'ra_read', arguments: { action: 'list_nodes' } });
+  assert.deepEqual(toolPayload(unknown).candidates.map(row => row.computer_id), [computerId]);
+  const mismatch = await client('tools/call', { name: 'ra_read', arguments: { target: computerId, action: 'run_command' } });
   assert.equal(toolPayload(mismatch).correct_tool, 'ra_control');
   const wrongPlacement = await describe(client, { computer_id: computerId }, computerId);
   assert.equal(toolPayload(wrongPlacement).error, 'invalid_args');
@@ -333,7 +348,43 @@ test('MCP SDK receives a single JSON payload and separate image content', async 
     assert.deepEqual(toolPayload(result), { screen: { seq: 4 } });
     assert.deepEqual(result.content[1], image);
     const error = await client.callTool({ name: 'ra_read', arguments: { action: 'describe', params: { detail: 'bad' } } });
-    assert.equal(error.isError, true);
+    assert.equal(error.isError, false);
+    assert.equal(toolPayload(error).error, 'invalid_detail');
     assert.deepEqual(toolPayload(error).fields, ['detail']);
   } finally { await client.close(); }
+});
+
+
+test('Hub native Action Registry drives advertised actions, detailed descriptions and validation', () => {
+  const advertised = new Map(hubToolDefinitions.map(tool => [tool.name, tool.inputSchema.properties.action.enum]));
+  const catalog = catalogActionDescriptions(hubToolDefinitions);
+  for (const entry of hubNativeActions) {
+    const tool = entry.readOnlyHint ? 'ra_read' : 'ra_control';
+    assert.equal(advertised.get(tool).filter(action => action === entry.action).length, 1);
+    assert(!advertised.get(entry.readOnlyHint ? 'ra_control' : 'ra_read').includes(entry.action));
+    const rows = catalog.filter(row => row.action === entry.action);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].inputSchema, entry.inputSchema);
+    const description = toolPayload(describeActions({ action: entry.action, detail: true }, hubToolDefinitions, () => true));
+    assert.deepEqual(description.inputSchema, entry.inputSchema);
+    assert.equal(description.tool, tool);
+    for (const { params } of entry.examples) assert.equal(hubNativeParameterFailure(entry.action, params), undefined);
+    assert.equal(hubNativeParameterFailure(entry.action, { ...entry.examples[0].params, unrecognized_field: true }).error, 'invalid_args');
+  }
+  assert.equal(hubNativeParameterFailure('update_event_subscription', { op: 'ack', id: 'subscription', client_request_id: 'ack' }).error, 'invalid_args');
+  assert.equal(hubNativeParameterFailure('hub_manage', { op: 'open_enrollment', client_request_id: 'open' }).error, 'invalid_args');
+  assert.equal(hubNativeParameterFailure('list_nodes', { targets: Array(33).fill('node') }).error, 'invalid_args');
+});
+
+
+test('Hub transfer resolves the source alias before forwarding the canonical node contract', () => {
+  const hub = catalogActionDescriptions(hubToolDefinitions).find(row => row.action === 'transfer_file');
+  const node = catalogActionDescriptions(forwardedToolDefinitions).find(row => row.action === 'transfer_file');
+  const { source_computer_id: hubSource, ...hubFields } = hub.inputSchema.properties;
+  const { source_computer_id: nodeSource, ...nodeFields } = node.inputSchema.properties;
+  assert.deepEqual(hubFields, nodeFields);
+  assert.deepEqual(hub.inputSchema.required, node.inputSchema.required);
+  assert.equal(hubSource.maxLength, 80);
+  assert.equal(nodeSource.pattern, '^[a-f0-9]{16}$');
+  assert(!hub.inputSchema.properties.from_target);
 });

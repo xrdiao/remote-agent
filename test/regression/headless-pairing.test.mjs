@@ -33,22 +33,30 @@ async function fixture(t) {
   fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ appUrl: entry }), { mode: 0o600 });
   const env = { PATH: bin + path.delimiter + '/usr/bin:/bin', HOME: home, USERPROFILE: home, TMPDIR: home,
     CR_ALLOWED_ORIGINS: otherOrigin, RA_MCP_TEST_ROOT: home };
-  const relay = fork(new URL('./fixtures/pairing-relay.mjs', import.meta.url), {
-    env, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-  });
-  const relayed = once(relay, 'exit');
+  let relay, relayed, localUrl;
+  async function start() {
+    relay = fork(new URL('./fixtures/pairing-relay.mjs', import.meta.url), {
+      env, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    relayed = once(relay, 'exit');
+    const [started] = await Promise.race([
+      once(relay, 'message'),
+      relayed.then(([code]) => { throw Error('pairing fixture exited: ' + code); }),
+    ]);
+    localUrl = started.localUrl;
+  }
+  async function stop() {
+    if (relay.connected) relay.disconnect();
+    await relayed;
+  }
   const processes = [];
   t.after(async () => {
     for (const { child } of processes) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     await Promise.all(processes.map(row => row.closed));
-    if (relay.connected) relay.disconnect();
-    await relayed;
+    await stop();
     fs.rmSync(home, { recursive: true, force: true });
   });
-  const [{ localUrl }] = await Promise.race([
-    once(relay, 'message'),
-    relayed.then(([code]) => { throw Error('pairing fixture exited: ' + code); }),
-  ]);
+  await start();
   const request = (route, body, headers = {}) => new Promise((resolve, reject) => {
     const req = http.request(localUrl + route, { method: body === undefined ? 'GET' : 'POST',
       headers: { origin, 'content-type': 'application/json', ...headers } }, res => {
@@ -85,131 +93,153 @@ async function fixture(t) {
     };
     return { child, closed, outputMatch };
   }
-  const pairingCode = async cli => (await cli.outputMatch(/手动配对码：([a-f0-9]{16})\.([A-Za-z0-9_-]{22})/)).slice(1);
-  const apply = (code, key, name = 'Synthetic phone', totp) => request('/api/pair', { code, name, publicKey: key.publicKey, totp });
-  const status = row => request('/api/entries/status', { id: row.id, secret: row.secret });
-  const registered = () => JSON.parse(fs.readFileSync(path.join(data, 'devices.json'), 'utf8'));
-  return { request, command, cli, pairingCode, apply, status, data, registered, guiMarker };
+  const locator = async cli => JSON.parse(Buffer.from((await cli.outputMatch(/#enroll=([A-Za-z0-9_-]+)/))[1], 'base64url'));
+  const apply = async (key, name = 'Synthetic phone') => {
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    const row = await request('/api/enrollment/request', { name, public_key: key.publicKey, code_challenge: challenge });
+    return { ...row, verifier, challenge };
+  };
+  const status = (row, from = origin) => request('/api/enrollment/status', { id: row.body.id, secret: row.body.secret }, { origin: from });
+  const claim = (row, { id, code }, key, { from = origin, totp, verifier = row.verifier } = {}) => {
+    const signature = sign(key, JSON.stringify(['ra-entry-enrollment-v3', id, from, row.body.id, code, row.challenge]));
+    return request('/api/enrollment/token', {
+      id: row.body.id, secret: row.body.secret, code, code_verifier: verifier, signature, totp,
+    }, { origin: from });
+  };
+  const registered = () => fs.existsSync(path.join(data, 'devices.json'))
+    ? JSON.parse(fs.readFileSync(path.join(data, 'devices.json'), 'utf8')) : [];
+  return { request, command, cli, locator, apply, status, claim, data, registered, guiMarker,
+    async restart() { await stop(); await start(); } };
 }
 
-test('headless approval prints the applicant, rejects with n, approves with y and cancels pending requests on Ctrl+C', { timeout: 18000 }, async t => {
+function signedRequest(key, id, token, route, data) {
+  const ts = Date.now(), nonce = crypto.randomBytes(16).toString('base64url');
+  const body = data === undefined ? undefined : crypto.createHash('sha256').update(JSON.stringify(data)).digest('base64url');
+  const signature = sign(key, [body ? 'ra-entry-v2' : 'ra-entry-v1', id, token,
+    (body ? 'POST ' : 'GET ') + route, ts, nonce, ...(body ? [body] : [])].join('\n'));
+  return { authorization: 'Bearer ' + token, 'x-ra-proof': Buffer.from(JSON.stringify({ ts, nonce, body, signature })).toString('base64url') };
+}
+const signedGet = signedRequest;
+
+test('headless approval prints the applicant, requires a decision, and cancels pending requests on Ctrl+C', { timeout: 18000 }, async t => {
   const f = await fixture(t), key = await pairKeys(), cli = f.cli(['--headless']);
-  const [, code] = await f.pairingCode(cli);
-  const denied = await f.apply(code, key, 'Phone declined');
+  const locator = await f.locator(cli);
+  assert.deepEqual(Object.keys(locator).sort(), ['id', 'relay']);
+  assert.equal((await f.request('/api/pair', { code: 'old', publicKey: key.publicKey })).status, 410);
+  const denied = await f.apply(key, 'Phone declined');
   assert.equal(denied.status, 202);
   assert.equal(denied.body.headless, true);
-  await cli.outputMatch(/#pair=[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{22}/);
-  await cli.outputMatch(/(?:█|▀|▄)/);
-  await cli.outputMatch(new RegExp('设备：Phone declined\\n入口：' + origin + '\\n验证码：' + denied.body.code));
+  assert.equal(denied.body.key, undefined);
+  assert.equal((await f.status(denied)).body.code, undefined);
+  await cli.outputMatch(new RegExp('设备：Phone declined\n入口：' + origin + '\n验证码：' + denied.body.code));
   await cli.outputMatch(/\[y\/N\]/);
   cli.child.stdin.write('n\n');
   await cli.outputMatch(/已拒绝入口/);
-  assert.equal((await f.status(denied.body)).body.state, 'denied');
+  assert.equal((await f.status(denied)).body.state, 'denied');
 
-  const approved = await f.apply(code, key, 'Phone approved');
+  const approved = await f.apply(key, 'Phone approved');
   await cli.outputMatch(/\[y\/N\]/, 2);
   cli.child.stdin.write('y\n');
   await cli.outputMatch(/已批准入口/);
-  assert.equal((await f.status(approved.body)).body.state, 'approved');
+  const status = (await f.status(approved)).body;
+  assert.equal(status.state, 'approved');
+  assert.equal(status.token, undefined);
+  assert.equal((await f.claim(approved, { ...locator, code: status.code }, key)).status, 200);
 
-  const canceled = await f.apply(code, key, 'Phone pending');
+  const canceled = await f.apply(key, 'Phone pending');
   await cli.outputMatch(/\[y\/N\]/, 3);
   cli.child.kill('SIGINT');
   assert.equal((await cli.closed).code, 130);
-  assert.equal((await f.status(canceled.body)).status, 401);
-  assert.equal((await f.apply(code, key)).status, 401);
+  assert.equal((await f.status(canceled)).status, 401);
+  assert.equal((await f.apply(key)).status, 401);
   assert.equal(f.registered().length, 1);
   assert.equal(fs.existsSync(f.guiMarker), false);
 });
 
-test('once-auto approves at most one applicant, immediately revokes the code and works without a display', { timeout: 12000 }, async t => {
+test('one-request window requires explicit approval and closes to competing requests', { timeout: 12000 }, async t => {
   const f = await fixture(t), key = await pairKeys();
-  const cli = f.cli(['--once-auto'], { display: '' });
-  const [, code] = await f.pairingCode(cli);
-  const attempts = await Promise.all([f.apply(code, key, 'First'), f.apply(code, key, 'Second')]);
-  const done = await cli.closed;
-  assert.equal(done.code, 0, done.output);
-  assert.doesNotMatch(done.output, /\[y\/N\]/);
-  const statuses = await Promise.all(attempts.filter(row => row.status === 202).map(row => f.status(row.body)));
-  assert.equal(statuses.filter(row => row.body.state === 'approved').length, 1);
-  assert.equal(statuses.filter(row => row.body.state === 'pending').length, 0);
+  assert.equal((await f.cli(['--once-auto']).closed).code, 1);
+  const cli = f.cli(['--once'], { display: '' });
+  const locator = await f.locator(cli);
+  const attempts = await Promise.all([f.apply(key, 'First'), f.apply(key, 'Second')]);
+  await cli.outputMatch(/\[y\/N\]/);
+  assert.equal(f.registered().length, 0);
+  cli.child.stdin.write('y\n');
+  assert.equal((await cli.closed).code, 0);
+  const statuses = await Promise.all(attempts.map(row => f.status(row)));
+  const selected = statuses.findIndex(row => row.body.state === 'approved');
+  assert(selected >= 0);
+  assert.equal(statuses[1 - selected].status, 401);
+  assert.equal((await f.claim(attempts[selected], { ...locator, code: statuses[selected].body.code }, key)).status, 200);
   assert.equal(f.registered().length, 1);
   assert.equal(fs.existsSync(path.join(f.data, 'pairing.json')), false);
-  assert.equal((await f.apply(code, key)).status, 401);
-  assert.equal(fs.existsSync(f.guiMarker), false);
 });
 
-test('Linux with no display falls back to manual terminal approval without opting into automatic approval', {
+test('Linux without a display requires manual approval and closes the window on EOF', {
   timeout: 12000, skip: process.platform !== 'linux',
 }, async t => {
   const f = await fixture(t), key = await pairKeys(), cli = f.cli([], { display: '' });
-  const [, code] = await f.pairingCode(cli);
-  const submitted = await f.apply(code, key);
+  await f.locator(cli);
+  const submitted = await f.apply(key);
   await cli.outputMatch(/\[y\/N\]/);
-  assert.equal((await f.status(submitted.body)).body.state, 'pending');
+  assert.equal((await f.status(submitted)).body.state, 'pending');
   cli.child.stdin.end();
   assert.equal((await cli.closed).code, 0);
-  assert.equal((await f.status(submitted.body)).status, 401);
+  assert.equal((await f.status(submitted)).status, 401);
   assert.equal(fs.existsSync(f.guiMarker), false);
 });
 
-test('desktop batches still require approval and preserve approved results after closing the window', { timeout: 12000 }, async t => {
-  const f = await fixture(t), key = await pairKeys();
+async function approveDesktop(f, key, name) {
   const batch = await f.command({ action: 'desktop', appBase: entry });
+  const locator = JSON.parse(Buffer.from(new URLSearchParams(new URL(batch.link).hash.slice(1)).get('enroll'), 'base64url'));
   const headers = { authorization: 'Approval ' + batch.approval };
-  const request = await f.apply(batch.pairingCode.split('.')[1], key);
-  assert.equal(request.status, 202);
-  assert.equal(request.body.headless, undefined);
-  assert.equal((await f.status(request.body)).body.state, 'pending');
-  const selection = { id: request.body.id, code: request.body.code };
+  const row = await f.apply(key, name);
+  assert.equal(row.status, 202);
+  assert.equal(row.body.headless, undefined);
+  assert.equal((await f.status(row)).body.state, 'pending');
+  const selection = { id: row.body.id, code: row.body.code };
   assert.equal((await f.request('/api/approval/decide', { selections: [selection], approve: true }, headers)).status, 200);
   assert.equal((await f.request('/api/approval/close', {}, headers)).status, 200);
-  assert.equal((await f.status(request.body)).body.state, 'approved');
+  const status = await f.status(row);
+  assert.equal(status.body.state, 'approved');
+  return { row, payload: { ...locator, code: status.body.code } };
+}
+
+test('approved desktop requests survive window close until one key-bound exchange', async t => {
+  const f = await fixture(t), key = await pairKeys();
+  const { row, payload } = await approveDesktop(f, key);
+  assert.equal(f.registered().length, 0);
+  assert.equal((await f.claim(row, payload, key)).status, 200);
+  assert.equal((await f.claim(row, payload, key)).status, 401);
 });
 
-function importPayload(output) {
-  const code = /RA-IMPORT\.([A-Za-z0-9_-]+)/.exec(output)?.[1];
-  assert(code, output);
-  return JSON.parse(Buffer.from(code, 'base64url'));
-}
-
-function claim(f, payload, key, { from = origin, totp } = {}) {
-  const signature = sign(key, JSON.stringify(['ra-entry-import-v1', payload.id, from, payload.code]));
-  return f.request('/api/entries/import-key', { code: payload.code, signature, totp }, { origin: from });
-}
-
-function signedGet(key, id, token, route) {
-  const ts = Date.now(), nonce = crypto.randomBytes(16).toString('base64url');
-  const signature = sign(key, ['ra-entry-v1', id, token, 'GET ' + route, ts, nonce].join('\n'));
-  return { authorization: 'Bearer ' + token, 'x-ra-proof': Buffer.from(JSON.stringify({ ts, nonce, signature })).toString('base64url') };
-}
-
-test('trust-key rejects invalid keys, binds redemption to the key and origin, and authenticates signed device requests', { timeout: 12000 }, async t => {
+test('trust-key binds the request, and redemption requires the same key, origin and verifier', { timeout: 12000 }, async t => {
   const f = await fixture(t), key = await pairKeys(), wrong = await pairKeys(), otherCurve = await pairKeys('secp384r1');
-  for (const invalid of ['bad%key', otherCurve.publicKey]) {
-    const done = await f.cli(['--trust-key', invalid, '--name', 'Invalid']).closed;
-    assert.equal(done.code, 1, done.output);
-    assert.doesNotMatch(done.output, /RA-IMPORT\./);
-  }
-  assert.equal(fs.existsSync(path.join(f.data, 'devices.json')), false);
-  const issued = await f.cli(['--trust-key', key.publicKey, '--name', 'Fixture entry']).closed;
-  assert.equal(issued.code, 0, issued.output);
-  const payload = importPayload(issued.output);
+  for (const invalid of ['bad%key', otherCurve.publicKey])
+    assert.equal((await f.cli(['--trust-key', invalid]).closed).code, 1);
+  const cli = f.cli(['--headless', '--once', '--trust-key', key.publicKey]);
+  const locator = await f.locator(cli);
+  assert.equal((await f.apply(wrong)).status, 401);
+  const row = await f.apply(key, 'Fixture entry');
+  assert.equal(row.status, 202);
+  await cli.outputMatch(/\[y\/N\]/);
+  cli.child.stdin.write('y\n');
+  const done = await cli.closed;
+  const payload = { ...locator, code: (await f.status(row)).body.code };
+  assert.equal((await f.claim(row, payload, key, { from: otherOrigin })).status, 401);
+  assert.equal((await f.claim(row, payload, wrong)).status, 401);
+  assert.equal((await f.claim(row, payload, key, { verifier: 'v'.repeat(43) })).status, 401);
+  const redeemed = await f.claim(row, payload, key);
+  assert.equal(redeemed.status, 200, JSON.stringify(redeemed.body));
+  const { token, id, device } = redeemed.body;
   const [registered] = f.registered();
+  assert.equal(registered.id, device);
   assert.equal(registered.name, 'Fixture entry');
   assert.equal(registered.publicKey, key.publicKey);
   assert.equal(registered.origin, origin);
   assert(registered.verifiedAt > 0);
-  assert.equal(payload.token, undefined);
-  assert.equal((await claim(f, payload, key, { from: otherOrigin })).status, 401);
-  assert.equal((await claim(f, payload, wrong)).status, 401);
-  const redeemed = await claim(f, payload, key);
-  assert.equal(redeemed.status, 200, JSON.stringify(redeemed.body));
-  const { token, id, device } = redeemed.body;
-  assert.equal(device, registered.id);
-  assert.equal(issued.output.includes(token), false);
-  assert.equal(f.registered()[0].keyImport, undefined);
-  assert.equal((await claim(f, payload, key)).status, 401);
+  assert.equal(done.output.includes(token), false);
   const headers = signingKey => signedGet(signingKey, id, token, '/api/me');
   assert.equal((await f.request('/api/me', undefined, { authorization: 'Bearer ' + token })).body.paired, false);
   assert.equal((await f.request('/api/me', undefined, headers(wrong))).body.paired, false);
@@ -218,100 +248,132 @@ test('trust-key rejects invalid keys, binds redemption to the key and origin, an
   assert.equal((await f.request('/api/me', undefined, proof)).body.paired, false);
   assert.equal((await f.cli([device], { command: 'remove' }).closed).code, 0);
   assert.equal((await f.request('/api/me', undefined, headers(key))).body.paired, false);
-  assert.equal(fs.existsSync(f.guiMarker), false);
 });
 
-test('device lists hide an unredeemed entry, and other devices can be added and updated before it is redeemed', { timeout: 12000 }, async t => {
+test('an approved request stays out of device lists until redemption and preserves existing identities', async t => {
   const f = await fixture(t), key = await pairKeys(), owner = await pairKeys();
-  const issued = await f.cli(['--trust-key', key.publicKey, '--name', 'Pending import']).closed;
-  const payload = importPayload(issued.output);
-  const [pending] = f.registered();
+  const { row, payload } = await approveDesktop(f, key, 'New entry');
   assert.deepEqual(await f.command({ action: 'list-devices' }), []);
-  assert(pending.keyImport);
-
   const active = await f.command({ action: 'add-device', name: 'Active entry', publicKey: owner.publicKey });
   await f.command({ action: 'rename-device', id: active.device.id, name: 'Renamed entry' });
-  assert.deepEqual(f.registered().find(row => row.id === pending.id), pending);
+  const legacy = f.registered()[0];
   const cli = await f.cli([], { command: 'list' }).closed;
-  assert.equal(cli.code, 0);
   assert.match(cli.output, /Renamed entry/);
-  assert.doesNotMatch(cli.output, /Pending import/);
+  assert.doesNotMatch(cli.output, /New entry/);
   const api = await f.request('/api/devices', undefined, signedGet(owner, payload.id, active.token, '/api/devices'));
-  assert.equal(api.status, 200);
   assert.deepEqual(api.body.devices.map(row => row.id), [active.device.id]);
-
-  const redeemed = await claim(f, payload, key);
-  assert.equal(redeemed.status, 200);
-  assert.equal(redeemed.body.device, pending.id);
-  assert.deepEqual(await f.command({ action: 'list-devices' }), [
-    { id: pending.id, name: 'Pending import' }, { id: active.device.id, name: 'Renamed entry' },
-  ]);
+  assert.equal((await f.claim(row, payload, key)).status, 200);
+  assert.deepEqual(f.registered().find(saved => saved.id === legacy.id), legacy);
 });
 
-test('expired imports stay hidden until a later successful device write clears only the expired records', { timeout: 12000 }, async t => {
-  const f = await fixture(t), key = await pairKeys();
-  const owner = await f.command({ action: 'add-device', name: 'Active entry', publicKey: key.publicKey });
-  const expired = importPayload((await f.cli(['--trust-key', key.publicKey, '--name', 'Expired import']).closed).output);
-  await f.cli(['--trust-key', key.publicKey, '--name', 'Ready to import']).closed;
-  const records = f.registered();
-  records.find(row => row.name === 'Expired import').keyImport.expires = Date.now() - 1;
-  fs.writeFileSync(path.join(f.data, 'devices.json'), JSON.stringify(records), { mode: 0o600 });
-
-  assert.deepEqual(await f.command({ action: 'list-devices' }), [{ id: owner.device.id, name: 'Active entry' }]);
-  assert.equal((await claim(f, expired, key)).status, 401);
-  assert.equal(f.registered().length, 3);
-  await f.command({ action: 'rename-device', id: owner.device.id, name: 'Renamed entry' });
-  assert.deepEqual(f.registered().map(row => row.name), ['Renamed entry', 'Ready to import']);
-  assert(f.registered()[1].keyImport);
+test('old PIN state, expired windows and pending key import records confer no new authority', async t => {
+  const f = await fixture(t), key = await pairKeys(), active = await f.command({ action: 'add-device', name: 'Active', publicKey: key.publicKey });
+  const original = f.registered()[0];
+  fs.writeFileSync(path.join(f.data, 'pairing.json'), JSON.stringify({ hash: 'old', expires: Date.now() + 60000 }));
+  const old = { ...original, id: 'fedcba98', name: 'Unredeemed', keyImport: { expires: Date.now() + 60000 } };
+  const bearer = 'retired-synthetic-bearer', legacy = { id: 'a1b2c3d4',
+    tokenHash: crypto.createHash('sha256').update(bearer).digest('hex') };
+  fs.writeFileSync(path.join(f.data, 'devices.json'), JSON.stringify([original, old, legacy]));
+  assert.equal((await f.apply(key)).status, 401);
+  assert.equal((await f.request('/api/entries/import-key', { code: 'old' })).status, 410);
+  const batch = await f.command({ action: 'desktop', appBase: entry });
+  const row = await f.apply(key);
+  const file = path.join(f.data, 'pairing.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), expires: Date.now() - 1 }));
+  assert.equal((await f.status(row)).status, 401);
+  assert.equal((await f.request('/api/approval/requests', undefined, { authorization: 'Approval ' + batch.approval })).status, 401);
+  assert.deepEqual(await f.command({ action: 'list-devices' }), [{ id: active.device.id, name: 'Active' }]);
+  const enrolled = await approveDesktop(f, await pairKeys());
+  await f.command({ action: 'add-device', name: 'Other current entry', publicKey: key.publicKey });
+  assert.equal((await f.request('/api/me', undefined, signedGet(key, enrolled.payload.id, bearer, '/api/me'))).body.paired, false);
+  assert.deepEqual(f.registered().slice(0, 3), [original, old, legacy]);
 });
 
-test('pretrusted entry still needs current TOTP, and a later import can only be consumed once', { timeout: 12000 }, async t => {
+test('an online invitation needs its original approver and cannot redeem after revocation', async t => {
+  const f = await fixture(t), ownerKey = await pairKeys(), otherKey = await pairKeys(), applicant = await pairKeys();
+  const enrolled = await approveDesktop(f, ownerKey);
+  const { body: owner } = await f.claim(enrolled.row, enrolled.payload, ownerKey);
+  const other = await f.command({ action: 'add-device', name: 'Other approving key', publicKey: otherKey.publicKey });
+  const signed = (route, data, key = ownerKey, token = owner.token) =>
+    f.request(route, data, signedRequest(key, owner.id, token, route, data));
+  const groupId = f.registered().find(device => device.id === owner.device).groupId;
+  const invitation = await signed('/api/entries/invite', { groupId, base: entry });
+  assert.equal(invitation.status, 200, JSON.stringify(invitation.body));
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const request = { invitation: invitation.body.invitation, public_key: applicant.publicKey, code_challenge: challenge };
+  const row = { ...await f.request('/api/enrollment/request', request), verifier, challenge };
+  assert.equal(row.status, 202);
+  assert.equal((await f.request('/api/enrollment/request', request)).status, 401);
+  const decision = { id: row.body.id, code: row.body.code, approve: true };
+  assert.equal((await signed('/api/entries/decide', decision, otherKey, other.token)).status, 409);
+  assert.equal((await signed('/api/entries/decide', decision)).status, 200);
+  const { body: { code } } = await f.status(row);
+  assert(code);
+  assert.equal((await f.cli([owner.device], { command: 'remove' }).closed).code, 0);
+  assert.equal((await f.claim(row, { id: owner.id, code }, applicant)).status, 401);
+  assert.deepEqual(f.registered().map(device => device.id), [other.device.id]);
+});
+
+test('a restarted Relay retains registered keys and requires a new approval for unredeemed requests', async t => {
+  const f = await fixture(t), existingKey = await pairKeys(), pendingKey = await pairKeys();
+  const enrolled = await approveDesktop(f, existingKey);
+  const { body: active } = await f.claim(enrolled.row, enrolled.payload, existingKey);
+  const pending = await approveDesktop(f, pendingKey);
+  assert.equal(f.registered().length, 1);
+  await f.restart();
+  assert.equal((await f.claim(pending.row, pending.payload, pendingKey)).status, 401);
+  assert.equal((await f.request('/api/me', undefined, signedGet(existingKey, active.id, active.token, '/api/me'))).body.device, active.device);
+  assert.equal(f.registered().length, 1);
+});
+
+test('enrollment still requires TOTP at exchange and concurrent reuse only succeeds once', async t => {
   const f = await fixture(t), key = await pairKeys();
-  const issued = await f.cli(['--trust-key', key.publicKey]).closed;
-  // Standard Base32 encoding of the fixture secret below.
+  const { row, payload } = await approveDesktop(f, key);
   await f.command({ action: 'totp', secret: 'JBSWY3DPEHPK3PXP' });
-  const payload = importPayload(issued.output);
-  assert.equal((await claim(f, payload, key)).body.needTotp, true);
+  assert.equal((await f.claim(row, payload, key)).body.needTotp, true);
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
   const hmac = crypto.createHmac('sha1', Buffer.from('48656c6c6f21deadbeef', 'hex')).update(counter).digest();
   const offset = hmac[hmac.length - 1] & 15;
   const totp = String((hmac.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
-  const attempts = await Promise.all([claim(f, payload, key, { totp }), claim(f, payload, key, { totp })]);
-  assert.deepEqual(attempts.map(row => row.status).sort(), [200, 401]);
+  const attempts = await Promise.all([f.claim(row, payload, key, { totp }), f.claim(row, payload, key, { totp })]);
+  assert.deepEqual(attempts.map(item => item.status).sort(), [200, 401]);
   assert.equal(f.registered().length, 1);
 });
 
-test('PWA imports in place with the original entry signature and does not send the device token in a URL', async () => {
+test('PWA validates the public locator and exchanges the approved code with a signed request body', async () => {
   const key = crypto.randomBytes(32).toString('base64url');
   const id = crypto.createHash('sha256').update(Buffer.from(key, 'base64url')).digest('hex').slice(0, 16);
-  const payload = { id, code: 'c'.repeat(43), relay: 'https://relay.fixture.test', entry };
+  const locator = Buffer.from(JSON.stringify({ id, relay: 'https://relay.fixture.test' })).toString('base64url');
   const token = 't'.repeat(43), device = '1234abcd', calls = [], values = new Map();
   const context = vm.createContext({
-    URL, URLSearchParams, TextDecoder, atob, AbortSignal, crypto: crypto.webcrypto, payload,
+    URL, URLSearchParams, TextDecoder, atob, AbortController, AbortSignal, crypto: crypto.webcrypto, locator,
     window: { addEventListener() {} }, location: new URL(entry), mobileHubRows: [], mergeHubComputers: list => list,
-    sessionStorage: { getItem: () => null, removeItem() {} }, store: { get: key => values.get(key), set: (key, value) => values.set(key, value) },
-    gate(options) { calls.push(['gate', options.msg]); },
+    sessionStorage: { getItem: () => null, removeItem() {}, setItem() {} },
+    store: { get: key => values.get(key), set: (key, value) => values.set(key, value) },
+    gate() {}, navigator: { userAgent: '' }, inApp: false, entryHeaders: async () => ({}),
+    authB64: v => Buffer.from(v).toString('base64url'),
+    entryBodyDigest: async (_, text) => crypto.createHash('sha256').update(text).digest('base64url'),
+    entryKey: async () => ({ publicKey: 'fixture-key' }),
     signEntry: async message => { calls.push(['sign', JSON.parse(message)]); return 'signature'; },
     fetch: async (url, options) => {
       calls.push(['http', url, JSON.parse(options.body)]);
-      return { ok: true, json: async () => ({ token, key, id, device, name: 'Fixture' }) };
+      const body = url.endsWith('/request') ? { id: 'request', secret: 'proof', code: '123456' }
+        : url.endsWith('/status') ? { state: 'approved', code: 'approved' } : { token, key, id, device, name: 'Fixture' };
+      return { ok: true, json: async () => body };
     },
-    connect: () => calls.push(['connect']),
+    setTimeout, clearTimeout, connect() { calls.push(['connect']); },
   });
   vm.runInContext(fs.readFileSync(appFile('net'), 'utf8'), context);
-  const importCode = value => 'RA-IMPORT.' + Buffer.from(JSON.stringify(value)).toString('base64url');
-  context.input = importCode({ ...payload, entry: otherOrigin + '/' });
-  await vm.runInContext('pastePair(input)', context);
-  assert.match(calls.pop()[1], /同一 RA 入口/);
-  assert.equal(calls.length, 0);
-  context.input = importCode(payload);
-  await vm.runInContext('pastePair(input)', context);
-  assert.deepEqual(calls[1], ['sign', ['ra-entry-import-v1', id, origin, payload.code]]);
-  assert.deepEqual(calls[2], ['http', payload.relay + '/api/entries/import-key', { code: payload.code, signature: 'signature' }]);
-  assert.deepEqual(calls[3], ['connect']);
+  assert.equal(vm.runInContext("parsePair('#pair=legacy.value')", context), null);
+  await vm.runInContext("pending = parsePair('#enroll=' + locator); joinEntryRequest()", context);
+  assert.deepEqual(calls.map(value => value[0]), ['http', 'http', 'sign', 'http', 'connect']);
+  assert.deepEqual(calls[2][1].slice(0, 5), ['ra-entry-enrollment-v3', id, origin, 'request', 'approved']);
+  assert.equal(calls[3][1], 'https://relay.fixture.test/api/enrollment/token');
+  assert.equal(calls[3][2].signature, 'signature');
+  assert.equal(calls[3][2].code_verifier.length, 43);
   assert.equal(JSON.parse(values.get('computers'))[0].token, token);
-  assert.equal(JSON.parse(values.get('computers'))[0].discovery, entry + 'url.json');
 });
 
 test('copying an entry key reports failures on the open pairing gate, and feedback outside the gate stays in status', async () => {

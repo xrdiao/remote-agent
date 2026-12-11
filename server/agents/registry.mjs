@@ -37,10 +37,12 @@ export function createAgentRegistry(definitions, bindings = {}) {
     registry[id] = Object.freeze({ id, name, role, definition, ui: uiAdapter,
       task: taskAdapter, driver: binding?.driver ?? null, overview: binding?.overview,
       desktopTask: binding?.desktopTask,
-      chatImages: binding?.chatImages, phoneConversation: binding?.phoneConversation, peerNative: binding?.peerNative, fusionQuota: binding?.fusionQuota, fusion: providers || null, lifecycle: binding?.lifecycle });
+      chatImages: binding?.chatImages, phoneConversation: binding?.phoneConversation, fusionQuota: binding?.fusionQuota, fusion: providers || null, lifecycle: binding?.lifecycle });
   }
   return Object.freeze(registry);
 }
 
 installAgentRegistry(createAgentRegistry(activeDefinitions, bindings));
+export const CONNECTION_AGENTS = Object.freeze(Object.values(AGENT_REGISTRY)
+  .filter(agent => agent.definition.ui.connection && agent.ui));
 export const AGENT_LIFECYCLES = Object.freeze(Object.values(AGENT_REGISTRY).flatMap(agent => agent.lifecycle ? [agent.lifecycle] : []));

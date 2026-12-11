@@ -1,6 +1,7 @@
 import { readScope } from './read-scope.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from './agent/task-diagnostics.mjs';
-import { agentDefinitions, connectionAgentIds } from './agents/definitions.mjs';
+import { agentDefinitions } from './agents/definitions.mjs';
+import { CONNECTION_AGENTS } from './agents/registry.mjs';
 import { ConversationRef, isBackendBinding } from './session/binding.mjs';
 import { updateDevice } from '../lib/auth.mjs';
 import { listWindows, phoneWindows } from './windows.mjs';
@@ -13,6 +14,7 @@ import { importLibrary, favoriteSession, sessionLibrarySnapshot } from '../lib/s
 import { computerId } from '../lib/auth.mjs';
 import { projectWindowSettings } from './project-windows.mjs';
 import { manageOverviewSession } from './overview-actions.mjs';
+import { overviewSession } from './overview.mjs';
 import { withOperation, lookupOperations, captureSavePreflightFailure } from './core/pwa.mjs';
 import { controlLogEntry, controlLogOutcome } from './control-log.mjs';
 import { realpath } from 'node:fs/promises';
@@ -144,6 +146,10 @@ export const ROUTES = {
   },
   overviewManage: { fast: true, connection: true,
     fastRun: async (s, m) => {
+      if (['rename', 'archive', 'delete', 'close'].includes(m.action)) {
+        const { session } = overviewSession(s.deviceId, m);
+        if (session.workspace && session.threadId && !session.host && !session.dormant) throw Error('command_required');
+      }
       const value = await withOperation(null, () => manageOverviewSession(s.deviceId, m));
       s.emit({ t: 'overviewManaged', ok: true, value });
     },
@@ -185,21 +191,25 @@ export const ROUTES = {
   connAgents: { switchRead: true, connection: true,
     pre: async s => {
       const probe = s.agentProbe = (s.agentProbe || 0) + 1;
-      const catalog = detectAgents();
+      const catalog = detectAgents().catch(() => null);
       const agents = [], found = new Map();
       let finished = 0;
-      await Promise.all(connectionAgentIds.map(async app => {
+      if (!CONNECTION_AGENTS.length) {
+        s.emit({ t: 'windows', list: [], current: s.targetId, plans: appPlans });
+        s.emit({ t: 'connAgents', agents: [], complete: true });
+      }
+      await Promise.all(CONNECTION_AGENTS.map(async ({ id: app }) => {
         let wins = [];
         try { wins = await listWindows(agents, app); } catch {}
         for (const win of wins) found.set(win.id, win);
         finished++;
         if (s.agentProbe !== probe) return;
         s.emit({ t: 'windows', list: phoneWindows([...found.values()], s.targetId), current: s.targetId, plans: appPlans });
-        s.emit({ t: 'connAgents', agents: [...agents], complete: finished === connectionAgentIds.length });
+        s.emit({ t: 'connAgents', agents: [...agents], complete: finished === CONNECTION_AGENTS.length });
       }));
       if (s.agentProbe !== probe) return [...found.values()];
       const wins = [...found.values()];
-      catalog.then(list => { if (s.agentProbe === probe) s.emit({ t: 'agentCatalog', agents: list.map(a => agents.some(r => r.app === a.app && r.windows) ? { ...a, installed: true, running: true, reason: '' } : a) }); }).catch(() => {});
+      catalog.then(list => { if (list && s.agentProbe === probe) s.emit({ t: 'agentCatalog', agents: list.map(a => agents.some(r => r.app === a.app && r.windows) ? { ...a, installed: true, running: true, reason: '' } : a) }); }).catch(() => {});
       return wins;
     },
   },

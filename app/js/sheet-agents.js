@@ -9,10 +9,10 @@ registerSheetLifecycle('windows', { leave: () => { delete $('sheet')._winSig; } 
 /* Computer windows, Agent picker and session library */
 
 let pendingAgentOpen = '';
-const agentOpened = JSON.parse(store.get('agent-opened') || '{}');
-const agentUsage = JSON.parse(store.get('agent-usage') || '{}');
-const agentFavorites = JSON.parse(store.get('agent-favorites') || '{}');
-const agentFilters = JSON.parse(store.get('agent-filters') || '{}');
+const agentOpened = readUiPreference('agent-opened');
+const agentUsage = readUiPreference('agent-usage');
+const agentFavorites = readUiPreference('agent-favorites');
+const agentFilters = readUiPreference('agent-filters');
 let sharedAgentLibrary = { computer: '', records: {} };
 let pendingAgentFavorite = null;
 let agentActionRequest = 0;
@@ -565,10 +565,12 @@ $('sheet').addEventListener('click', async e => {
     }
     if (act === 'cancel') send({ t: 'sessionBatchCancel', requestId: agentBatch.requestId });
     if (act === 'remove') {
-      if (!await ask(`删除或归档所选 ${agentBatch.selected.size} 个会话？\n逐条执行桌面端支持的操作，成功后无法通过取消恢复。`, '继续')) return;
+      const batch = agentBatch, ids = [...batch.selected];
+      if (!await ask(`删除或归档所选 ${ids.length} 个会话？\n逐条执行桌面端支持的操作，成功后无法通过取消恢复。`, '继续', true)) return;
+      if (agentBatch !== batch || !batchActive() || batch.running) return;
       agentBatch.requestId = String(Date.now());
       agentBatch.running = true;
-      if (!send({ t: 'sessionBatch', ids: [...agentBatch.selected], requestId: agentBatch.requestId })) agentBatch.running = false;
+      if (!send({ t: 'sessionBatch', ids, requestId: agentBatch.requestId })) agentBatch.running = false;
     }
     return renderAgentList();
   }

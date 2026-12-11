@@ -2,6 +2,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { runClaudeSdkHost } from '../../../server/drivers/claude/sdk-host-process.mjs';
+import path from 'node:path';
 
 function query({ prompt, options }) {
   const aborter = new AbortController();
@@ -12,6 +13,24 @@ function query({ prompt, options }) {
     async *[Symbol.asyncIterator]() {
       const input = await prompt[Symbol.asyncIterator]().next();
       yield { type: 'received', uuid: input.value.uuid };
+      if (options.hooks?.PreToolUse) {
+        const check = options.hooks.PreToolUse[0].hooks[0];
+        const decisions = {};
+        for (const [name, tool, file] of [
+          ['read', 'Read', 'allowed.txt'], ['edit', 'Write', 'allowed.txt'],
+          ['shell', 'Bash', 'allowed.txt'], ['outside', 'Read', '../outside.txt'], ['link', 'Read', 'shortcut'],
+        ]) {
+          const result = await check({ tool_name: tool, tool_input: { file_path: path.resolve(options.cwd, file) } });
+          decisions[name] = result.hookSpecificOutput?.permissionDecision ?? 'continue';
+        }
+        yield { type: 'scoped', decisions, tools: options.tools, mcp: Object.keys(options.mcpServers) };
+        if (decisions.edit === 'ask') {
+          const result = await options.canUseTool('Write', { file_path: path.join(options.cwd, 'allowed.txt') },
+            { signal: aborter.signal, requestId: 'scope-request', toolUseID: 'scope-use' });
+          yield { type: 'approval', result };
+        }
+        return;
+      }
       const server = options.mcpServers?.fixture;
       if (server) {
         const [local, remote] = InMemoryTransport.createLinkedPair();

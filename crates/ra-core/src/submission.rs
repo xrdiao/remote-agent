@@ -60,6 +60,17 @@ fn project_in_scope(directory: &std::path::Path, scope: &str) -> bool {
     directory.starts_with(scope)
 }
 
+pub(crate) fn resolve_task_project(value: &str, scope: &str) -> Result<Value> {
+    let directory = canonical_project(value)?;
+    let root = canonical_project(scope)?;
+    let root = root.to_str().ok_or(Error::invalid("invalid_task_project"))?;
+    if !project_in_scope(&directory, root) {
+        return Err(Error::invalid("task_project_outside_paired_root"));
+    }
+    let project = directory.to_str().ok_or(Error::invalid("invalid_task_project"))?;
+    Ok(json!({"root":project, "platform":std::env::consts::OS}))
+}
+
 #[cfg(windows)]
 fn same_project(value: Option<&str>, directory: &std::path::Path, project: &str) -> bool {
     value == Some(project) || value.is_some_and(|path| canonical_project(path).is_ok_and(|resolved| resolved == directory))
@@ -94,6 +105,8 @@ impl Ledger {
             if let Some(value) = string(&row,name) { input[name] = json!(value); }
         }
         if let Some(mode) = string(&row,"requested_approval_mode") { input["approval_mode"] = json!(mode); }
+        if let Some(scope) = row.get("native_scope") { input["native_scope"] = scope.clone(); }
+        if row["exact_project"] == true { input["exact_project"] = json!(true); }
         if explicit { input["continue_task_id"] = json!(previous); }
         if let Some(intent) = args.get("routed_intent") { input["routed_intent"] = intent.clone(); }
         self.stage_submit(auth,&input,Some(previous))
@@ -111,6 +124,20 @@ impl Ledger {
             return Err(Error::invalid("invalid_session_policy"));
         }
         let inherited = previous.map(|id| row_task(&self.db, auth, id)).transpose()?.map(|(row, _)| row);
+        let exact_project = args["exact_project"] == true || inherited.as_ref().is_some_and(|row| row["exact_project"] == true);
+        let inherited_scope = inherited.as_ref().and_then(|task| task.get("native_scope"));
+        let native_scope = args.get("native_scope").or(inherited_scope);
+        if let Some(scope) = native_scope {
+            let valid_paths = scope["paths"].as_array().is_some_and(|paths| !paths.is_empty() && paths.len() <= 64 &&
+                paths.iter().all(|value| value.as_str().is_some_and(|path| !path.is_empty() && path.len() <= 320
+                    && !path.starts_with('/') && !path.contains(['\\','*','?','[',']','\0',':'])
+                    && !path.split('/').any(|part| part == ".."))));
+            if scope.as_object().is_none_or(|row| row.len() != 2) || !matches!(string(scope,"access"),Some("read"|"write"))
+                || !valid_paths || reference.is_some() || previous.is_none() && policy != "new"
+                || previous.is_some() && inherited_scope != Some(scope) {
+                return Err(Error::invalid("invalid_native_task_scope"));
+            }
+        }
         let app = string(args, "app").or_else(|| inherited.as_ref().and_then(|r| string(r,"app")))
             .or_else(|| reference.and_then(|r| string(r,"app"))).ok_or(Error::invalid("invalid_app"))?;
         if !crate::driver_catalog::catalog().supports(app) {
@@ -120,6 +147,9 @@ impl Ledger {
             .or_else(||reference.and_then(|r|string(r,"project_path"))).ok_or(Error::invalid("invalid_task_project"))?;
         let directory = canonical_project(raw_path)?;
         let project = directory.to_str().ok_or(Error::invalid("invalid_task_project"))?;
+        if exact_project && std::path::Path::new(raw_path) != directory {
+            return Err(Error::invalid("workspace_authorization_changed"));
+        }
         if auth.workspace_scope.is_some_and(|scope| !project_in_scope(&directory, scope))
             || inherited.as_ref().is_some_and(|r| !same_project(string(r,"project"), &directory, project) || string(r,"app") != Some(app))
             || reference.is_some_and(|r| !same_project(string(r,"project_path"), &directory, project) || string(r,"app") != Some(app))
@@ -132,6 +162,8 @@ impl Ledger {
         for key in ["model","effort","fast","when","approval_mode","exclusive_approval"] {
             if let Some(value) = args.get(key) { input[key] = value.clone(); }
         }
+        if let Some(scope) = native_scope { input["native_scope"] = scope.clone(); }
+        if exact_project { input["exact_project"] = json!(true); }
         if let Some(address) = reference {
             for key in ["window_id","thread_id","transport"] {
                 if let Some(value) = address.get(key) { input[key] = value.clone(); }
@@ -173,7 +205,10 @@ impl Ledger {
             "pending":null,"note":"waiting_for_dispatch_slot","error":"","output":""
         });
         let mut task = task;
+        if let Some(scope) = native_scope { task["native_scope"] = scope.clone(); }
+        if exact_project { task["exact_project"] = json!(true); }
         task["session_policy"] = json!(policy);
+        if let Some(owner) = auth.hub_event_owner { task["hub_event_owner"] = json!(owner); }
         if let Some(id) = retry_of { task["retry_of"] = json!(id); }
         if let Some(mode) = string(&input,"approval_mode") { task["requested_approval_mode"] = json!(mode); }
         input["session_policy"] = json!(policy);
@@ -550,7 +585,10 @@ impl Ledger {
             attention.push((format!("task.{terminal}"), terminal, terminal.to_string()));
         }
         if state == "WAITING" {
-            if let Some(request) = string(&task["pending"], "id").filter(|_| task["pending"]["native"] == true) {
+            if let Some(request) = string(&task["pending"], "id").filter(|_| {
+                let proof = &task["pending"]["native"];
+                proof == true || proof.is_object()
+            }) {
                 let (name,status) = match string(&task["pending"],"kind") {
                     Some("question") => ("task.question_required","waiting_question"),
                     _ => ("task.approval_required","waiting_approval"),
@@ -561,11 +599,12 @@ impl Ledger {
         for (name, state, occurrence) in attention {
             let source = "mcp";
             let event_id = format!("evt_{}", hash(&json!([auth.device_id,source,id,null,null,name,occurrence])));
-            let event = json!({"owner":auth.device_id,"source":source,"app":task["app"],"taskId":id,
+            let mut event = json!({"owner":auth.device_id,"source":source,"app":task["app"],"taskId":id,
                 "threadId":task["thread_id"],"project":task["project"],"projectScope":task["project_scope"],
                 "nativeMessageId":task["native_message_id"],"nativeTurnId":task["native_turn_id"],
                 "name":name,"state":state,"occurrence":occurrence,"at":at,"deliveries":{}});
-            if tx.execute("INSERT INTO outbox VALUES (?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![event_id,id,event.to_string()])? == 1 {
+            if let Some(owner)=string(&task,"hub_event_owner") { event["hub_event_owner"]=json!(owner); }
+            if tx.execute("INSERT INTO outbox(id,task_id,payload) VALUES (?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![event_id,id,event.to_string()])? == 1 {
                 if !task["outbound_events"].is_array() { task["outbound_events"] = json!([]); }
                 if let Some(events) = task["outbound_events"].as_array_mut() { events.push(event); }
             }

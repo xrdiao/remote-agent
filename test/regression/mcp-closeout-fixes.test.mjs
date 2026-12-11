@@ -1,3 +1,4 @@
+import { enrollFixture } from './fixtures/hub-enrollment.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -86,11 +87,12 @@ test('phone catalog follows boolean mcp.phones and stays out of an unconfigured 
   const events = enums(relayToolDefinitions(true, false));
   const phones = enums(relayToolDefinitions(false, true));
   const both = enums(relayToolDefinitions(true, true));
-  assert.deepEqual([plain.ra_read.length, plain.ra_control.length], [18, 20]);
-  assert.deepEqual([events.ra_read.length, events.ra_control.length], [20, 21]);
-  assert.deepEqual([phones.ra_read.length, phones.ra_control.length], [22, 24]);
-  assert.deepEqual([both.ra_read.length, both.ra_control.length], [24, 25]);
+  assert.deepEqual([plain.ra_read.length, plain.ra_control.length], [19, 20]);
+  assert.deepEqual([events.ra_read.length, events.ra_control.length], [21, 21]);
+  assert.deepEqual([phones.ra_read.length, phones.ra_control.length], [23, 24]);
+  assert.deepEqual([both.ra_read.length, both.ra_control.length], [25, 25]);
   for (const catalog of [plain, events, phones, both]) {
+    assert(catalog.ra_read.includes('list_nodes'));
     assert(catalog.ra_control.includes('patch_file'));
     assert(!catalog.ra_read.includes('patch_file'));
     assert(catalog.ra_read.includes('fusion_status'));
@@ -153,7 +155,8 @@ async function assertHiddenPhoneCatalog(t, options) {
     name: 'ra_read', arguments: { action: 'describe', params: {} },
   }));
   assert.equal(phoneCount(fromList), 0);
-  assert.deepEqual([fromList.ra_read.length, fromList.ra_control.length], [18, 20]);
+  assert.deepEqual([fromList.ra_read.length, fromList.ra_control.length], [19, 20]);
+  assert(fromList.ra_read.includes('list_nodes'));
   assert(fromList.ra_control.includes('patch_file'));
   assert.equal(guide.catalog.action_catalog_sha256, listed._meta[DISCOVERY_META].action_catalog_sha256);
   for (const row of guide.quick_start)
@@ -250,16 +253,18 @@ test('the Cursor backend resolves its canonical address and rejects a retired wi
   assert(retired.error, JSON.stringify(retired));
 });
 
-function settingsHub(t) {
+async function settingsHub(t) {
   const store = openHubStore(fs.mkdtempSync(path.join(project, 'hub-')), { initialize: true });
   t.after(() => store.close());
   const computer_id = 'b'.repeat(16);
   const source = { id: 'a'.repeat(16), key: hubKeyPair().publicKey };
   for (const [id, key] of [[computer_id, hubKeyPair().publicKey], [source.id, source.key]]) {
-    const pending = store.request('device', id, { code: store.createInvite('device'), key, label: 'fixture' });
-    store.decide(pending.id, true);
+    const result = await enrollFixture(store,'node',id,{alias:'node-'+id,inbound:'control',can_control_peers:true},{key,label:'fixture'});
+    assert.equal(result.state, 'approved');
   }
-  store.grantPeer(source.id, computer_id, 'ra:read ra:control');
+  await store.setNode(source.id, { peer_targets: [computer_id] });
+  const principal = await enrollFixture(store,'agent',access.client,{scope:'control',targets:[computer_id]},{label:'fixture',scope:access.scope});
+  const hubAccess = { ...access, device: { id: principal.id } };
   const authorized = () => true;
   const peer = { busy: () => false, capabilities: hubAdapterCapabilities, peerInvocation: true,
     request(frame, actor) {
@@ -268,15 +273,13 @@ function settingsHub(t) {
         authorized, operationOwner });
     } };
   const router = createHubRouter(store, () => peer);
-  const invoke = (tool, action, params) => router.dispatch(access, tool, { action, params, computer_id }, { authorized }).then(toolPayload);
-  const forward = (tool, action, params) => dispatchCompact(access, tool, { action, params, computer_id }, {
-    pairedHub: { invokePeer: (_device, invocation) => router.dispatchPeer(source, invocation, authorized) },
-  }).then(toolPayload);
-  return { store, computer_id, invoke, forward };
+  const invoke = (tool, action, params) => router.dispatch(hubAccess, tool, { action, params, target: computer_id }, { authorized }).then(toolPayload);
+  const forward = (tool, action, params) => router.dispatchPeer(source, { tool, action, params, computer_id, task_scope: 'ra:read ra:control' }, authorized).then(toolPayload);
+  return { store, computer_id, principalId: principal.id, invoke, forward };
 }
 
 test('Hub journal and target binding use the same canonical session address', async t => {
-  const { store, computer_id, invoke: hubCall } = settingsHub(t);
+  const { store, computer_id, principalId, invoke: hubCall } = await settingsHub(t);
   const invoke = (action, params, tool = 'ra_control') => hubCall(tool, action, params);
 
   for (const params of [address, { app: 'codex', thread_id: thread }, { app: 'cursor', thread_id: thread }]) {
@@ -296,7 +299,7 @@ test('Hub journal and target binding use the same canonical session address', as
     window_id: 'window-41', kind: 'fast', value: 'Standard', client_request_id: 'hub-retired-window' });
   assert(retired.error, JSON.stringify(retired));
   assert.equal(updates.length, count);
-  const rejected = store.findOperation(computer_id, device.id, 'set_session_setting', undefined, 'hub-retired-window');
+  const rejected = await store.findOperation(computer_id, principalId, 'set_session_setting', undefined, 'hub-retired-window');
   assert.equal(rejected.op, retired.operation_id);
   const receipt = await invoke('operation_status', { action: 'set_session_setting', client_request_id: 'hub-retired-window' }, 'ra_read');
   assert.deepEqual([receipt.operation_id, receipt.state, receipt.error], [retired.operation_id, 'FAILED', retired.error]);
@@ -336,12 +339,12 @@ test('direct omitted window replays use the bound address after changes to nativ
 });
 
 test('Hub replays keep the original receipt after native ownership changes', async t => {
-  const { invoke } = settingsHub(t);
+  const { invoke } = await settingsHub(t);
   await replayBoundSetting(invoke, { ...address, app: 'devin', kind: 'fast', value: 'Standard', client_request_id: 'r1-hub' });
 });
 
-test('paired Relay replays an explicitly bound window as an equivalent implicit address', async t => {
-  const { forward } = settingsHub(t);
+test('Hub node caller replays an explicitly bound window as an equivalent implicit address', async t => {
+  const { forward } = await settingsHub(t);
   await replayBoundSetting(forward, { app: 'cursor', thread_id: thread, window_id: 'backend', kind: 'fast', value: 'Standard',
     client_request_id: 'r1-peer' });
 });
@@ -366,7 +369,7 @@ test('an archived binding retains the address and the original FAILED setting re
 });
 
 test('explicit v2 window receipts keep their legacy Hub identity and remain recoverable', async t => {
-  const { store, computer_id, invoke } = settingsHub(t);
+  const { store, computer_id, principalId, invoke } = await settingsHub(t);
   const args = { ...address, app: 'devin', window_id: 'backend', kind: 'fast', value: 'Standard',
     client_request_id: 'r1-v2-address' };
   const original = await call('ra_control', 'set_session_setting', args);
@@ -376,8 +379,8 @@ test('explicit v2 window receipts keep their legacy Hub identity and remain reco
   const file = bindings.find(name => JSON.parse(fs.readFileSync(name, 'utf8')).id === original.operation_id);
   const { id, fingerprint } = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({ id, fingerprint }));
-  const legacy = store.reserve(computer_id, device.id, 'set_session_setting', undefined, args.client_request_id, args, true);
-  assert(store.bindOperation(legacy.row, id));
+  const legacy = await store.reserve(computer_id, principalId, 'set_session_setting', undefined, args.client_request_id, args, true);
+  assert(await store.bindOperation(legacy.row, id));
 
   const count = updates.length, lookups = windowLookups;
   windows = [];

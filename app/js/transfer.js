@@ -1,9 +1,17 @@
+function transferComputerOptions(rows, id, scope = rows) {
+  return rows.map(row => {
+    const name = row.name || row.id;
+    const label = scope.some(other => other.id !== row.id && other.name === name) ? `${row.id.slice(-6)} · ${name}` : name;
+    return `<option value="${esc(row.id)}"${row.id === id ? ' selected' : ''}>${esc(label)}</option>`;
+  }).join('');
+}
+
 /* File transfer belongs to its selected computer; it never changes the active Agent or its editor. */
 let transferComputer = null, transferTab = 'download', transferDirectory = null, transferPicker = null;
 let transferUploadPath = '', transferSelection = new Map(), transferRequest = 0;
 const transferUploadQueues = new Map(), transferUploadRuns = new Map();
 let transferUploads = [], transferUploading = false;
-const transferDirectories = JSON.parse(store.get('transfer-directories') || '{}');
+const transferDirectories = readUiPreference('transfer-directories');
 const transferPeerRuns = new Set();
 let transferClipboard = null, transferFileOperation = null;
 let transferDownloadRequest = null;
@@ -244,7 +252,7 @@ async function runTransferPeer(record, submit = false) {
   renderTransferPeer();
   try {
     const computers = transferPeerComputers();
-    const target = peerRelay(computers.find(row => row.id === record.target && row.device === record.targetDevice));
+    const target = pairedComputerRelay(computers.find(row => row.id === record.target && row.device === record.targetDevice));
     const status = async () => {
       const response = await api('/api/transfer/peer?' + new URLSearchParams({ id: record.id }), { computer: target });
       if (response.status === 404) return null;
@@ -255,7 +263,7 @@ async function runTransferPeer(record, submit = false) {
     let state = record.ticket ? await status() : null;
     if (record.offset > 0 && (!state || state.offset < record.offset)) throw Error('电脑未返回原传输进度');
     if (submit && (!state || state.status === 'paused')) {
-      const source = peerRelay(computers.find(row => row.id === record.source && row.device === record.sourceDevice));
+      const source = pairedComputerRelay(computers.find(row => row.id === record.source && row.device === record.sourceDevice));
       await checkTransferPeerHub(source, target);
       if (!record.ticket) {
         const response = await post('/api/transfer/peer-source', { target: target.id, paths: record.paths }, { computer: source });
@@ -297,7 +305,7 @@ $('transferPeer').onclick = () => {
   if (!selection.size || !computers.length) return;
   openSheet('transfer-peer', `<h3>传到电脑</h3><form id="transferPeerForm">
     <p class="hint">${esc(source.name || source.id)} · ${selection.size} 项</p>
-    <label class="opt"><span class="lbl">目标电脑</span><select name="target">${peerOptions(computers)}</select></label>
+    <label class="opt"><span class="lbl">目标电脑</span><select name="target">${transferComputerOptions(computers)}</select></label>
     <button type="button" id="transferPeerDirectory" class="opt">选择目标目录</button>
     <button type="submit" class="opt" disabled>开始传输</button></form>`);
   const form = $('transferPeerForm'), target = form.elements.target, browse = $('transferPeerDirectory');

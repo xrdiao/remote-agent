@@ -1,3 +1,5 @@
+import { toolPayload } from '../lib/mcp-tool-result.mjs';
+import { currentPairedCommand, pairedCommandAccess } from './command.mjs';
 import { authenticateDevice, commandVerifier } from '../lib/device-proof.mjs';
 import { WebSocketServer } from 'ws';
 import { needsTotp, findDevice, updateDevice, computerId, computerName, bindDeviceConnection, lastSelection, pruneRevokedSelections } from '../lib/auth.mjs';
@@ -31,7 +33,7 @@ export function deviceLatencyMs(wss, deviceId) {
   return latest?.ms ?? null;
 }
 
-export function attachWss(server, recovery = new SessionRecovery()) {
+export function attachWss(server, recovery = new SessionRecovery(), dispatchCommand) {
   pruneRevokedSelections();
   const voice = voiceWss();
   const phone = phoneWss();
@@ -68,13 +70,14 @@ export function attachWss(server, recovery = new SessionRecovery()) {
     clearInterval(heartbeat);
     recovery.close();
   });
-  wss.on('connection', (ws, req) => connect(ws, req, recovery));
+  wss.on('connection', (ws, req) => connect(ws, req, recovery, dispatchCommand));
   return wss;
 }
 
-function connect(ws, req, recovery) {
+function connect(ws, req, recovery, dispatchCommand) {
   let authenticating = false, retired = false;
-  let authorization, context, restoring, scheduler, commands, unsubscribeOperations, unsubscribeLibrary;
+  const commandSignal = new AbortController();
+  let authorization, context, restoring, scheduler, commands, commandAccess, unsubscribeOperations, unsubscribeLibrary;
   const authorized = () => !retired && authorization?.valid === true && ws.readyState === 1;
   const authTimer = setTimeout(() => ws.close(4000, 'auth timeout'), 5000);
   const transportFailed = () => {
@@ -106,6 +109,7 @@ function connect(ws, req, recovery) {
   function retire(keepBinding) {
     if (retired) return;
     retired = true;
+    commandSignal.abort();
     ws.pairedDeviceId = null;
     authorization?.release();
     unsubscribeOperations?.();
@@ -130,6 +134,7 @@ function connect(ws, req, recovery) {
       ws.send(JSON.stringify({ t: 'auth', ok: false, ...identity, needTotp: Boolean(device) }));
       return ws.close(4001, 'unauthorized');
     }
+    commandAccess = pairedCommandAccess(device);
     authorization = bindDeviceConnection(device.id, () => {
       retire(false);
       ws.close(4001, 'unauthorized');
@@ -161,7 +166,7 @@ function connect(ws, req, recovery) {
     addViewer(session);
     ws.send(JSON.stringify({ t: 'auth', ok: true, ...identity, lastSelection: lastSelection(device.id),
       resumeId: session.resumeId, resumed, mode: session.mode, draftEpoch: session.draftEpoch || '',
-      selectiveOperations: true, settingsContract: 1, commandSession: commands.connection,
+      selectiveOperations: true, settingsContract: 1, ...(commandAccess && dispatchCommand && { commandApi: 1 }), commandSession: commands.connection,
       ...(resumed ? { selection: { id: session.targetId, app: session.app, windowId: session.windowId, threadId: session.threadId },
         metadata: [...session.connectionMessages.values()].filter(message => message.t !== 'attached') } : {}) }));
     if (authorized()) {
@@ -188,6 +193,16 @@ function connect(ws, req, recovery) {
     }
     if (!context) {
       if (!authenticating) await authenticate(msg);
+      return;
+    }
+    if (msg.t === 'command' && dispatchCommand) {
+      const background = () => commandAccess && currentPairedCommand({ device_id: commandAccess.device.id, principal_id: commandAccess.client });
+      const result = commandAccess ? await dispatchCommand(commandAccess, msg.command, {
+        authorized: () => authorized() && background(), authorizeBackground: background,
+        signal: commandSignal.signal,
+      }) : null;
+      if (authorized()) ws.send(JSON.stringify({ t: 'commandResult', requestId: msg.requestId,
+        result: result ? toolPayload(result) : { error: 'scope_required' } }));
       return;
     }
     if (msg.t === 'visible' && typeof msg.background === 'boolean') {

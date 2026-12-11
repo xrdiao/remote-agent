@@ -12,7 +12,7 @@ The existing Pages entry can point to a separate public GitHub repository for en
 
 ## Pairing and device entries
 
-- Run `npm run pair` to open a dedicated pairing window with a QR code, manual code and 3-minute countdown. The same code accepts multiple requests until expiry. Compare each origin and six-digit code, then click Allow connection; no checkbox or device name is required. Entries for the current device are grouped automatically. Pair another device starts a new group without extending the deadline; this is user-directed grouping, not physical-device detection. Closing the window, expiry or Ctrl+C in the pairing terminal invalidates pending requests while approved entries remain authorized. TOTP is still required when enabled.
+- Run `npm run pair` to open a 3-minute registration window. Scan the QR code or open the link to request access. The owner confirms the origin and six-digit check code in the local window or terminal. Redemption uses the applicant’s public key, origin and PKCE. Enter the TOTP code if enabled. Closing the window expires pending requests. Registered entries retain their credentials.
 - Each entry owns a P-256 signing key. Browsers store a non-exportable private key in origin-local IndexedDB; the updated Android shell uses an origin-specific Android Keystore key. The relay stores only public keys. Tokens require a valid signature to authenticate.
 - HTTP proofs bind the computer, token and request method/path. Writes also include an authenticated body digest. Proofs are single-use and valid for one minute. Text commands on the main and voice connections are signed in connection order. Keep device clocks synchronized.
 - Update the web app and each relay together when enabling the new signatures. The updated Android shell supports notification shortcuts and the separate address registry. The old shell can receive background notifications until the registry is separated. Existing keys and pairings carry over. Clearing site data and losing the private key requires pairing again.
@@ -27,7 +27,7 @@ Signatures detect changed requests and replays. Confidentiality, responses and b
 
 ## Protecting access
 
-Pair only trusted devices. Keep pairing links, token-bearing URLs, QR codes, configuration and logs private. CDP debug ports should be accessible only locally, not exposed to the internet. Use the authenticated relay entry over HTTPS and optionally enable `npm run 2fa`. Revoke access if a phone is lost:
+Pair only trusted devices. Protect local approval credentials, tokens, configuration and logs. The registration QR code locates the entry. CDP debug ports should be accessible only locally, not exposed to the internet. Use the authenticated relay entry over HTTPS and optionally enable `npm run 2fa`. Revoke access if a phone is lost:
 
 ```bash
 npm run devices

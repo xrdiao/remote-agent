@@ -48,7 +48,7 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     const { task_id, operation_id, attempt_id, task } = params;
     if (method === 'driver_execute') {
       sends++;
-      if (params.authority.principal_id.startsWith('peer-direct-')) peerAuthority = params.authority;
+      if (params.authority.principal_id.startsWith('hub-')) peerAuthority = params.authority;
     }
     if (method === 'driver_observe' && !observeCompletion) return { task_id, exact: false };
     return { task_id, operation_id, attempt_id, exact: true, app: task.app, project_path: task.project,
@@ -146,8 +146,14 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     assert.equal(live.state, 'ACKNOWLEDGED');
     assert.equal(live.fresh, false);
     assert.equal(live.freshness_reason, 'live_observation_unconfirmed');
-    assert.equal(live.next_action, 'await_task_update');
-    assert.ok(live.suggested_wait_ms > 0);
+    assert.equal(live.next_action, undefined);
+    assert.equal(live.suggested_wait_ms, undefined);
+    assert.deepEqual(live.next_call, { name: 'ra_read', arguments: {
+      action: 'get_task', params: { task_id: first.task_id, if_version: live.version, wait_ms: 25000 },
+    } });
+    const liveDetail = await call('ra_read', 'get_task', { task_id: first.task_id, detail: true });
+    assert.equal(liveDetail.next_action, 'await_task_update');
+    assert.ok(liveDetail.suggested_wait_ms > 0);
 
     await fixture.call('capacity_report', { app: 'opencode', source: 'another-source', source_generation: 'one',
       revision: 1, observed_at: Date.now(), holders: [{ thread_id: 'other-device-thread', status: 'RUNNING' }],
@@ -278,33 +284,59 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     assert.equal(sends, 1);
     assert.equal((await call('ra_read', 'read_task_output', { task_id: first.task_id, if_version: output.version })).unchanged, true);
 
-    const { peerFingerprint, signPeer, trustWorkspacePeer, writePeerFile } = await import('../../server/peer/access.mjs');
+    // The former direct HTTP endpoint must stay retired. Exercise the signed
+    // Hub authority at the actual Relay/Core dispatch boundary instead.
+    const oldRoute = await fetch(origin + '/api/peer-agent', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(oldRoute.status, 401);
+    assert.equal(sends, 1);
+    const { hubKeyPair, hubDigest } = await import('../../server/hub/protocol.mjs');
+    const { createHubAuthorityPolicy } = await import('../../server/hub/authority.mjs');
+    const { withPeerWorkspace } = await import('../../server/agent/task-workspace.mjs');
     const source = computerId() === '0000000000000001' ? '0000000000000002' : '0000000000000001';
-    trustWorkspacePeer(source, peerFingerprint());
-    writePeerFile('peer.json', { agentControlDevice: device.id, agentWorkspaceRoot: fixture.project });
-    async function fromPeer(tool, action, params) {
-      const payload = signPeer(['ra-peer-agent-v3', source, computerId(), Date.now(), randomUUID(), 'invoke',
-        { scope: access.scope, invocation: { tool, action, params, computer_id: computerId() } }], { includeKey: true });
-      const response = await fetch(origin + '/api/peer-agent', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
-      });
-      assert.equal(response.status, 200);
-      const reply = JSON.parse((await response.json()).payload);
-      assert.equal(reply[6], null, JSON.stringify(reply));
-      return toolPayload(reply[5]);
+    const pair = hubKeyPair(), hubKeys = {public:pair.publicKey,private:pair.privateKey}, sourceKeys = hubKeyPair(), targetKeys = hubKeyPair();
+    const nodes = new Map([
+      [source,{id:source,computer_id:source,alias:'source',public:sourceKeys.publicKey,inbound:'control',tags:[],can_control_peers:true,peer_targets:['*']}],
+      [computerId(),{id:computerId(),computer_id:computerId(),alias:'target',public:targetKeys.publicKey,inbound:'control',tags:[]}],
+    ]);
+    const subject = {kind:'principal',id:'original-hub-principal',client:'original-oauth-client',scope:access.scope};
+    let allowed=true;
+    const policy=createHubAuthorityPolicy({key:()=>hubKeys,computer:id=>nodes.get(id),
+      principal:id=>allowed&&id===subject.id?{id,role:'agent',scope:'control',targets:['*']}:undefined},()=>true,
+      {oauthAllowed:()=>allowed});
+    const grant = policy.issue(subject,computerId(),access.scope,{source,sourceKey:hubDigest(sourceKeys.publicKey)});
+    const eventOwner=subject.id;
+    const client='hub-'+hubDigest(JSON.stringify([hubKeys.public,subject.id]));
+    const authorized=()=>!policy.execution(grant,computerId(),'control');
+    async function fromHub(tool, action, params) {
+      const response=await withPeerWorkspace(fixture.project,()=>dispatchHubFrame({
+        request_id:randomUUID(),type:'call',tool,arguments:{action,params}
+      },{access:{device,client,scope:access.scope,hub_grant:grant,hub_event_owner:eventOwner},
+        authorized,authorizeBackground:authorized,taskPort,pairedAuthority:true}));
+      assert.equal(response.error,undefined,JSON.stringify(response));
+      return toolPayload(response.result);
     }
-    const peerInput = { ...input, client_request_id: 'signed-direct-rust-original' };
-    const outside = await fromPeer('ra_control', 'submit_task', { ...peerInput, project_path: path.dirname(fixture.project),
-      client_request_id: 'signed-direct-outside' });
+    const peerInput = { ...input, client_request_id: 'signed-hub-rust-original' };
+    const outside = await fromHub('ra_control', 'submit_task', { ...peerInput, project_path: path.dirname(fixture.project),
+      client_request_id: 'signed-hub-outside' });
     assert.equal(outside.error, 'task_project_outside_paired_root');
-    const peer = await fromPeer('ra_control', 'submit_task', peerInput);
+    const peer = await fromHub('ra_control', 'submit_task', peerInput);
     assert.equal(peer.state, 'ACKNOWLEDGED');
-    assert.equal((await fromPeer('ra_control', 'submit_task', peerInput)).operation_id, peer.operation_id);
-    const peerStatus = await fromPeer('ra_read', 'operation_status', { operation_id: peer.operation_id });
+    assert.equal((await fromHub('ra_control', 'submit_task', peerInput)).operation_id, peer.operation_id);
+    const peerStatus = await fromHub('ra_read', 'operation_status', { operation_id: peer.operation_id });
     assert.equal(peerStatus.current_task.task_id, peer.task_id);
     assert.equal(sends, 2);
-    assert.equal(peerAuthority?.authorization_ref, "paired-hub-peer");
+    assert.equal(peerAuthority?.authorization_ref, "paired-hub");
     assert.equal(peerAuthority?.workspace_scope, fixture.project);
+    assert.equal(peerAuthority?.hub_grant,grant);
+    assert.equal(peerAuthority?.hub_event_owner,eventOwner);
+    allowed=false;
+    const revoked=await dispatchHubFrame({type:'call',tool:'ra_control',arguments:{action:'submit_task',
+      params:{...peerInput,client_request_id:'revoked'}}},
+      {access:{device,client,scope:access.scope},authorized,taskPort,pairedAuthority:true});
+    assert.equal(revoked.error,'authentication_required');
+    assert.equal(sends,2);
   } finally {
     mcp?.close();
     taskEvents?.close();

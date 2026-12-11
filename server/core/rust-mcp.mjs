@@ -1,11 +1,12 @@
 import { prepareTaskInput } from './task-input.mjs';
 import { readHostOperationStatus } from './host-operation-status.mjs';
 import { readCurrentOperation } from './operation-receipt.mjs';
-import { getCurrentRequestKey, requestKeyDigest } from './request-identity.mjs';
+import { getCurrentRequestKey, historicalPwaReceipt, requestKeyDigest } from './request-identity.mjs';
 import { rustHostJournal } from './rust-host-journal.mjs';
 import { IS_WIN, localFilePath } from '../../lib/platform.mjs';
 import { windowsProjectPath } from '../../lib/platform/windows.mjs';
-import { peerWorkspaceScope, workspaceAllowsSession } from '../agent/task-workspace.mjs';
+import { configuredWorkspace, peerWorkspaceScope, workspaceAllowsSession } from '../agent/task-workspace.mjs';
+import { insidePath } from '../../lib/platform.mjs';
 import { outputPreview, storedTaskOutput, storedTaskView, taskStatusView, unknownRecovery } from './task-projection.mjs';
 import { publicDispatchSlots } from './dispatch-capacity.mjs';
 
@@ -37,10 +38,11 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
       throw Error('operation_not_found');
     const authorization_ref = options.pairedAuthority
       ? options.operationOwner ? 'paired-hub-peer' : 'paired-hub'
-      : 'mcp-oauth';
+      : access.authorization_ref ?? 'mcp-oauth';
     const workspaceScope = options.pairedAuthority && peerWorkspaceScope();
     const authority = { action, computer_id: computerId(), authorization_ref,
       principal_id: access.client, device_id: access.device.id,
+      ...(access.hub_grant && {hub_grant:access.hub_grant,hub_event_owner:access.hub_event_owner}),
       ...(workspaceScope && { workspace_scope: workspaceScope }) };
     return authority;
   }
@@ -80,6 +82,16 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
   }
 
   return {
+    resolveProject(access, project_path, options) {
+      if (IS_WIN) {
+        project_path = windowsProjectPath(project_path);
+        if (!project_path) throw Error('invalid_task_project');
+      } else project_path = localFilePath(project_path);
+      const action = 'resolve_task_project';
+      const authority = { ...authorityFor(access, action, options), workspace_scope: peerWorkspaceScope() ?? configuredWorkspace() };
+      return runtime.request(action, { project_path, authority });
+    },
+    hubEvents:after=>runtime.request("delivery_list",{after,hub:true,limit:100}),
     fusionAuthority(access, options) {
       const authority = authorityFor(access, 'fusion_submit', options);
       const check = options.authorizeBackground || options.authorized;
@@ -152,7 +164,10 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         if (rustHostJournal()) {
           let id = operation_id;
           if (client_request_id && !actions.has(name)) {
-            try { id = (await getCurrentRequestKey(requestKeyDigest(access, name, client_request_id))).id; }
+            try {
+              const legacy = await historicalPwaReceipt(access, name, client_request_id);
+              id = legacy?.id ?? (await getCurrentRequestKey(requestKeyDigest(access, name, client_request_id))).id;
+            }
             catch (error) { if (error.code === 'ENOENT') throw Error('operation_not_found'); throw error; }
           }
           const row = id && await readCurrentOperation(id);
@@ -168,6 +183,8 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
       if (action === 'submit_task') {
         args.project_path = localFilePath(args.project_path);
         if (!workspaceAllowsSession({ workspace: args.project_path })) throw Error('task_project_outside_paired_root');
+        if ((args.native_scope || args.exact_project) && (!options.pairedAuthority || !insidePath(configuredWorkspace(), args.project_path)))
+          throw Error('task_project_outside_paired_root');
         prepareTaskInput({ ...args, window_id, thread_id, transport }, options);
         args.session_policy = options.sessionPolicy;
         if (options.continuation) args.continue_task_id = options.continuation;

@@ -33,14 +33,17 @@ function fixture(wide = true) {
     removeAttribute(name) { attributes.delete(name); },
     focus() { document.activeElement = this; }, contains: element => element === sheet || stops.includes(element),
   };
+  const buttons = { askOk: {}, askNo: {}, askAlternate: {} };
+  const computer = { key: 'A', device: 'device-A' };
   const ctx = vm.createContext({
-    window, document, I18N: { tr: value => value }, $: id => id === 'sheet' ? sheet : shade,
+    window, document, I18N: { tr: value => value }, $: id => id === 'sheet' ? sheet : id === 'shade' ? shade : buttons[id],
+    esc: String, currentComputer: () => computer, connGen: 1, viewSel: 'session-A', mode: 'chat', selectedConversation: { serial: 1 },
     cancelAnimationFrame() {}, clearTimeout() {}, finishPending() {},
     projectEntry: null, pendingProjectReveal: null, menuRefreshFrame: 0, menuPending: null,
     menuRequest: 0, menuSheetKind: '', deviceListTimer: 0, agentActionTarget: null, docsPending: null,
   });
   vm.runInContext(source, ctx);
-  return { ...ctx, sheet, shade, attributes, background, alreadyInert, stops, register: vm.runInContext('registerSheetLifecycle', ctx) };
+  return { ...ctx, ctx, buttons, computer, sheet, shade, attributes, background, alreadyInert, stops, register: vm.runInContext('registerSheetLifecycle', ctx) };
 }
 
 test('anchored sheet flips at the right and bottom edges and caps overflowing content', () => {
@@ -151,4 +154,34 @@ test('popover is non-modal and closes when keyboard focus leaves without stealin
   document.dispatchEvent(new FocusEvent('focusin'));
   assert.equal(sheet.classList.contains('open'), false);
   assert.equal(document.activeElement, outside);
+});
+
+
+test('scoped confirmation cannot act after selection, device, or navigation changes', async () => {
+  const { ask, ctx, document, sheet, buttons, computer } = fixture();
+  let result = ask('test', 'OK', true);
+  buttons.askOk.onclick();
+  assert.equal(await result, true);
+  for (const change of [
+    () => { ctx.viewSel = 'session-B'; },
+    () => { computer.device = 'device-B'; },
+    () => { ctx.selectedConversation.serial++; },
+    () => { ctx.connGen++; },
+    () => { ctx.mode = 'terminal'; },
+  ]) {
+    result = ask('test', 'OK', true);
+    change();
+    document.dispatchEvent(new Event('composer-state'));
+    assert.equal(sheet.classList.contains('open'), false);
+    buttons.askOk.onclick();
+    assert.equal(await result, false);
+  }
+  result = ask('test', 'OK', true);
+  ctx.viewSel = 'without-event';
+  buttons.askOk.onclick();
+  assert.equal(await result, false, 'click-time scope check also handles silent changes');
+  result = ask('local preference', 'OK');
+  ctx.viewSel = 'another-session';
+  buttons.askOk.onclick();
+  assert.equal(await result, true, 'target-independent dialogs retain their behavior');
 });

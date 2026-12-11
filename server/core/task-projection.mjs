@@ -189,7 +189,7 @@ export function taskStatusView(row, task) {
       : 'live_observation_unconfirmed';
   if (task.next_action !== 'get_task') return { ...task, freshness_reason };
   const next_action = task.state === 'UNKNOWN' ? 'review_unconfirmed_task'
-    : task.state === 'WAITING' && task.pending?.id && task.pending.native === true
+    : task.state === 'WAITING' && task.pending?.id && task.pending.native
       ? 'review_pending_approval' : 'await_task_update';
   return { ...task, freshness_reason, next_action,
     ...(next_action === 'await_task_update' && { suggested_wait_ms: 5000 }) };

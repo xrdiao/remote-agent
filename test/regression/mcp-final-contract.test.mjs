@@ -99,6 +99,20 @@ test('the public catalog and detailed describe share the exact callable action b
       .filter(key => !inputSchema.required.includes(key)), action);
   }
   const submitGuide = await read('describe', { action: 'submit_task' });
+  assert.match(submitGuide.description, /omit approval_mode/);
+  assert.match(submitGuide.description, /Do not combine continue_task_id with session_policy=new/);
+  const settingsGuide = await read('describe', { action: 'read_session' });
+  assert.match(settingsGuide.description, /kind is required/);
+  const directReceipt = (await read('describe', { action: 'operation_status', detail: true })).inputSchema;
+  assert(Object.hasOwn(directReceipt.properties, 'issue_receipt_ticket'));
+  for (const tools of [hubToolDefinitions, forwardedToolDefinitions]) {
+    const entry = catalogActionDescriptions(tools).find(row => row.action === 'operation_status');
+    for (const field of ['issue_receipt_ticket', 'issue_cancel_ticket', 'prepare_write', 'task_id'])
+      assert(!Object.hasOwn(entry.inputSchema.properties, field), field);
+    assert(Object.hasOwn(entry.inputSchema.properties, 'receipt_ticket'));
+    assert.equal(entry.inputSchema.oneOf.length, 3);
+    assert.match(entry.description, /Ticket issuance is direct-only/);
+  }
   assert.deepEqual(submitGuide.conditions.allOf[0].anyOf, [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }]);
   const wrong = toolPayload(await local('ra_control', 'send_terminal', {
     terminal_id: 'fixture', input: 'text', client_request_id: 'wrong-terminal-argument',
@@ -343,6 +357,30 @@ test('waiting and unknown retain their original identities and public suggestion
   assert.equal(repeated.output, undefined);
 });
 
+test('task next_call waits for a change and keeps an unchanged response small', async () => {
+  const task_id = randomUUID();
+  let state = 'RUNNING';
+  const read = () => ({ task_id, app: 'codex', project: '/fixture', state });
+  const taskPort = { handles: () => true, run: async () => read(), storedTask: async () => read() };
+  const invoke = params => local('ra_read', 'get_task', params, { taskPort }).then(toolPayload);
+  const initial = await invoke({ task_id });
+  assert.equal(initial.next_call.name, 'ra_read');
+  const query = initial.next_call.arguments.params;
+  assert.equal(query.task_id, task_id);
+  assert.equal(query.if_version, initial.version);
+  assert.equal(query.wait_ms, 25000);
+  const unchanged = await invoke({ ...query, wait_ms: 30 });
+  assert.equal(unchanged.state, 'RUNNING');
+  assert.equal(unchanged.unchanged, true);
+  assert.equal(unchanged.project, undefined);
+  assert.equal(unchanged.next_call.arguments.params.if_version, initial.version);
+  state = 'COMPLETED';
+  const complete = await invoke(query);
+  assert.equal(complete.state, 'COMPLETED');
+  assert.notEqual(complete.version, initial.version);
+  assert.equal(complete.next_call, undefined);
+});
+
 test('a native cancellation acknowledgement stays actionable when the Task is still UNKNOWN', async () => {
   const action = 'cancel_task';
   const taskPort = await historicalPort();
@@ -394,21 +432,16 @@ test('only current task reads act on a complete output preview from the same sna
   assert.equal((await readRust('get_task', { task_id: ids.cancelled })).next_action, 'review_cancellation');
 });
 
-test('peer forwarding rejects Relay-wide reads before sending and keeps read errors actionable', async () => {
+test('standalone Relay rejects explicit cross-node targeting without forwarding', async () => {
   let invoked = 0;
-  const pairedHub = { invokePeer() { invoked++; throw Error('forwarded read failed'); } };
-  const supported = { action: 'get_host_resources', computer_id: '1234567890abcdef' };
-  const unsupported = { ...supported, action: 'list_cluster_overview' };
-  const rejected = toolPayload(await dispatchCompact(access, 'ra_read', unsupported, { pairedHub }));
-  assert.equal(rejected.error, 'unsupported_peer_action');
-  assert.doesNotMatch(rejected.hint, /write|request.?id/i);
+  const pairedHub = { invokePeer() { invoked++; throw Error('unexpected forwarding'); } };
+  for (const action of ['get_host_resources', 'list_cluster_overview']) {
+    const result = toolPayload(await dispatchCompact(access, 'ra_read', { action, computer_id: '1234567890abcdef' }, { pairedHub }));
+    assert.equal(result.error, 'invalid_args');
+    assert.deepEqual(result.fields, ['computer_id']);
+    assert.equal(result.field_scope, 'arguments');
+  }
   assert.equal(invoked, 0);
-
-  const failed = toolPayload(await dispatchCompact(access, 'ra_read', supported, { pairedHub }));
-  assert.equal(failed.error, 'operation_failed');
-  assert.match(failed.hint, /retry the read/i);
-  assert.doesNotMatch(failed.hint, /write|request.?id/i);
-  assert.equal(invoked, 1);
 });
 
 test('Fusion update uses its advertised operations and canonicalizes the legacy action alias', async () => {

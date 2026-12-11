@@ -24,7 +24,7 @@ Remote Agent（RA）在自己的电脑上运行中继（relay），通过 App Se
 - **Node.js 22+**，原生任务另需安装并登录对应 Agent。Codex 用 App Server，Claude 用 SDK，OpenCode 用本机 API，Devin、Grok CLI 和 Antigravity CLI 用 ACP。
 - 电脑安装 **Chrome、Edge 或 Chromium**，并有可用图形桌面，用于打开独立配对审批窗口。
 - 手机使用支持 HTTPS 和设备密钥存储的浏览器，或原生壳。
-- 使用下述公网快捷入口需安装 **`cloudflared`**；选择个人固定入口还需 **GitHub CLI（`gh`）**及自己的 GitHub 账号。临时隧道无需 GitHub 登录。`npm install` 会提示缺少的工具和对应系统的安装命令，仍可正常完成。使用 GitHub 登记的固定公网入口时，先运行 `gh auth login --hostname github.com`。RA 在发放配对码前同步 `url.json`，同步失败时终止本次配对。
+- 使用下述公网快捷入口需安装 **`cloudflared`**；选择个人固定入口还需 **GitHub CLI（`gh`）**及自己的 GitHub 账号。临时隧道无需 GitHub 登录。`npm install` 会提示缺少的工具和对应系统的安装命令，仍可正常完成。使用 GitHub 登记的固定公网入口时，先运行 `gh auth login --hostname github.com`。固定入口已登记的设备通过加密地址记录重连。新登记通过二维码或登记链接定位中继。
 
 ```bash
 git clone https://github.com/xrdiao/remote-agent.git
@@ -40,6 +40,8 @@ install -D -m 755 crates/ra-core/target/release/ra-core bin/ra-core
 ```
 
 没有 `.git` 的发行包应由发布者在干净 Git 工作树运行 `scripts/deploy/build-rust-release.sh /绝对路径/ra-release.tgz` 生成。解包后保留 `ra-release.json` 与随包二进制，安装 Node 依赖后启动。Node 校验源码、清单和二进制摘要。详见 [Core 统一](docs/refactor/core-unify.md)。
+
+隔离开发验收可用 `scripts/deploy/build-rust-release.sh --candidate /绝对路径/ra-candidate.tgz` 从当前工作树冻结候选。包内清单注明候选及基线提交。离线安装前准备锁定依赖缓存与匹配 Node 版本的头文件。详见 [Hub v3 候选门禁](docs/architecture/hub-v3.md)。
 
 Rust `ra-core` 持久化任务、原请求回执、席位调度和事件。Node 宿主提供 HTTP、WebSocket、OAuth、MCP v3、同源 PWA 和原生 Driver Host。Linux 使用私有 Unix socket，Windows 使用继承 stdio。`RA_DRIVERS` 可指定逗号分隔的已安装驱动，空字符串提供无执行驱动的宿主。见[驱动接入](docs/refactor/adding-an-app.md)与[文档索引](docs/README.md)。
 
@@ -71,7 +73,7 @@ npm run pair -- --temporary
 
 ### 完成配对与日常连接
 
-1. 保持电脑配对窗口打开，用手机扫描二维码，或打开配对链接；也可在对应入口输入完整手动配对码。配对信息有效期为 **3 分钟**，重新生成会作废上一条尚未过期的链接。
+1. 保持电脑登记窗口打开。用手机扫码、打开登记链接，或将完整链接粘贴到网页入口。请在窗口开启后的 **3 分钟**内提交申请。
 2. 对照手机与电脑配对窗口上的验证码，在电脑点击「允许连接」。开启二次验证时，还需输入 Authenticator 验证码。仅扫码不会直接获得控制权。
 3. 连接后，从「概览」查看会话卡片，或从「项目」打开项目、新建或切换会话。电脑行提供打开项目、文件、RA 终端和文件传输入口。
 4. 日后使用已授权的同一入口；iPhone 可在 Safari 中添加到主屏幕，Android 可安装 PWA。浏览器、PWA 与原生壳等入口使用各自的授权，可从已配对入口邀请添加，并核对验证码批准。
@@ -208,7 +210,7 @@ Fusion 是 RA 的持续主工作台。Codex、Claude、Devin、Grok Build（RA �
 
 个人固定入口托管手机网页与加密的电脑地址记录，实际对话和操作由手机连接本机中继完成。RA 终端由中继创建本机伪终端（PTY），文件传输走独立 HTTP 接口；Fusion 的主、子 Agent 使用真实原生会话执行。
 
-每个已授权入口持有自己的设备密钥，连接与操作需要令牌及密钥签名；单独复制连接令牌不等于迁移设备密钥。二次验证使用基于时间的一次性密码（TOTP），可按需开启：
+每个已授权的浏览器及原生壳入口持有自己的设备密钥。连接与操作同时核验令牌及签名。MCP 和 CLI 沿已授权的 OAuth client 使用令牌。二次验证使用基于时间的一次性密码（TOTP），可按需开启：
 
 ```bash
 npm run 2fa
@@ -216,7 +218,7 @@ npm run devices
 npm run devices -- remove <设备ID>
 ```
 
-RA 能操作当前电脑用户的真实文件与终端。只配对可信入口，保护 `~/.agent-remote/`、配对链接、手动配对码和令牌；设备分组用于管理入口，各入口仍需认证。详见[安全说明](docs/security.md)。
+RA 能操作当前电脑用户的真实文件与终端。只配对可信入口，保护 `~/.agent-remote/`、本机批准凭据和令牌；设备分组用于管理入口，各入口仍需认证。详见[安全说明](docs/security.md)。
 
 ## 文档与开发
 

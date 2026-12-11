@@ -82,7 +82,7 @@ function fusionObservationHtml(run) {
     ${run.blockedReason ? `<p class="hint ovRaw">${esc(run.blockedReason)}</p>` : ''}
     ${workflow.works.map(work => `<section class="fusion-observer-work" data-fusion-work="${esc(work.id)}">
       <div class="fusion-observer-heading"><h4>${esc(work.title)}</h4><span class="tag">${esc(fusionStatus(work.phase))}</span></div>
-      ${work.goal && work.goal !== work.title ? $`<p>${esc(work.goal)}</p>$` : ''}
+      ${work.goal && work.goal !== work.title ? `<p>${esc(work.goal)}</p>` : ''}
       ${(tasks.get(work.id) || []).map(task => `<div class="fusion-observer-task">
         <div><strong>${esc(task.goal)}</strong><small>${esc([OV_AGENT[task.app] || task.app, fusionStatus(task.status)].filter(Boolean).join(' · '))}</small></div>
         ${task.error ? `<p>${esc(task.error)}</p>` : task.result ? `<p>${esc(task.result)}${task.result_truncated ? '…' : ''}</p>` : ''}

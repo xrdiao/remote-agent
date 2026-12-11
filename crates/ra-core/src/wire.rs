@@ -22,6 +22,8 @@ pub struct Authority<'a> {
     pub action: &'a str,
     pub authorization_ref: &'a str,
     pub workspace_scope: Option<&'a str>,
+    pub hub_grant: Option<&'a str>,
+    pub hub_event_owner: Option<&'a str>,
 }
 
 impl<'a> Authority<'a> {
@@ -48,6 +50,8 @@ impl<'a> Authority<'a> {
         if let Some(scope) = self.workspace_scope {
             value["workspace_scope"] = json!(scope);
         }
+        if let Some(grant) = self.hub_grant { value["hub_grant"] = json!(grant); }
+        if let Some(owner) = self.hub_event_owner { value["hub_event_owner"] = json!(owner); }
         value
     }
 }

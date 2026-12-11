@@ -40,6 +40,19 @@ impl Ledger {
                 }
                 required(&row,"hash")?;
                 required(&row,"name")?;
+                if source == "pwa" && row["name"] == "send_message" {
+                    let client = format!("pwa:{device}");
+                    let key = hash(&json!(["remote-agent-mcp-operation-v2", client, device, "send_message",
+                        required(&row,"pwa_id")?]));
+                    // Live UI input carries a transport-specific intent. Fence the key in
+                    // the shared journal and keep the original receipt on its own ID.
+                    if let Some(saved) = super::binding(&tx, &key)? {
+                        return Ok(json!({"id":required(&saved,"id")?,"conflict":true}));
+                    }
+                    let binding = json!({"id":id,"fingerprint":hash(&json!(["pwa-native-input",row["hash"]]))});
+                    tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![key,binding.to_string()])?;
+                    row["controller_client"] = json!(client);
+                }
                 row["id"] = json!(id);
                 row["device"] = json!(device);
                 row["source"] = json!(source);
@@ -89,6 +102,7 @@ impl Ledger {
                     }
                     let authority = crate::wire::Authority::read("submit_task", args)?;
                     if authority.device_id != device { return Err(Error::invalid("invalid_authority")); }
+                    if let Some(owner)=authority.hub_event_owner { task["hub_event_owner"]=json!(owner); }
                     task["rust_dispatch"] = json!({"authority":authority.as_json()});
                     tx.execute("INSERT INTO tasks VALUES (?1,?2,?3,'SUBMITTING',0,?4)",
                         params![task_id,device,app,task.to_string()])?;
@@ -122,6 +136,7 @@ impl Ledger {
                 }
                 let now = timestamp();
                 row["state"] = json!(state);
+                if ack { row["result"] = receipt.clone(); }
                 if args["projection"].is_object() { row["frame"] = args["projection"].clone(); }
                 row["completedAt"] = json!(now);
                 set_operation(&tx,&row,source)?;

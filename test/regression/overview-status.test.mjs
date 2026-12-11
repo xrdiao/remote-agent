@@ -15,6 +15,7 @@ const core = fs.readFileSync(new URL('../../app/js/core.js', import.meta.url), '
 const catalog = fs.readFileSync(new URL('../../app/js/agent-catalog.js', import.meta.url), 'utf8');
 const { agentNames, agentBrand, agentFlag, agentUi } = vm.runInNewContext(catalog + '\n' + core.slice(0, core.indexOf('const store =')) + '\n' + core.match(/const APP_VERSION = [^;]+;/)[0] + '\n({ agentNames, agentBrand, agentFlag, agentUi })');
 const source = fs.readFileSync(new URL('../../app/js/overview.js', import.meta.url), 'utf8');
+const uiHelpers = fs.readFileSync(new URL('../../app/js/ui-helpers.js', import.meta.url), 'utf8');
 const chat = fs.readFileSync(new URL('../../app/js/chat.js', import.meta.url), 'utf8');
 const sheets = fs.readFileSync(new URL('../../app/js/sheet-usage.js', import.meta.url), 'utf8');
 const raCore = fs.readFileSync(new URL('../../app/js/ra-core-ui.js', import.meta.url), 'utf8');
@@ -27,7 +28,7 @@ const quotaWidgets = [
 const startup = source.indexOf('\novLayout();');
 assert.ok(startup > 0);
 const element = { addEventListener() {}, setAttribute() {}, querySelector: () => element };
-const overview = vm.runInNewContext(source.slice(0, startup)
+const overview = vm.runInNewContext(uiHelpers + '\n' + source.slice(0, startup)
   + '\n' + chat.slice(chat.indexOf('function cleanShellCommand('), chat.indexOf('function renderTool('))
   + '\n' + quotaWidgets
   + '\n({ ovRecsOf, ovAggregate, ovContext, ovSessions, ovCompare, ovScopedRecs, ovBadge, ovFmt, ovTime, ovDone, ovSessTile, ovTarget, ovS, ovPlan, ovSt, ovExpanded, ovChangesRow, ovPreviews, ovCard, ovUsageHtml, quotaCache, quotaKey, meterValue, setComputers: entries => { ovList = entries; }, setOpening: value => { ovOpening = value; } })', {
@@ -382,30 +383,39 @@ test('Claude questions and approvals retain details and open the same conversati
 });
 
 
-test('cold entry reopens the last conversation for the selected computer', () => {
+test('cold entry reopens the selected computer mode and honors overview and notice entry', () => {
   const current = { id: 'paired', win: 'cursor', windowId: 'window-a', threadId: 'thread-a' };
-  const storage = new Map(), opened = [];
+  const storage = new Map(), opened = [], ready = [];
   const context = vm.createContext({
-    $: () => element, document: element, agentNames, agentBrand, addEventListener() {}, I18N: { lang: 'zh' },
+    $: () => element, document: { ...element, addEventListener(type, run) { if (type === 'DOMContentLoaded') ready.push(run); } },
+    agentNames, agentBrand, addEventListener() {}, I18N: { lang: 'zh' },
     store: { get: key => storage.get(key) }, currentComputer: () => current,
-    openWin: raw => opened.push(JSON.parse(raw)), pendingNotice: '',
+    openWin: raw => opened.push(JSON.parse(raw)), pendingNotice: '', mode: 'chat',
   });
-  const restore = vm.runInContext(source.slice(0, startup) + '\novRestoreEntry', context);
+  const restore = vm.runInContext(uiHelpers + '\n' + source.slice(0, startup) + '\novRestoreEntry', context);
   restore();
   assert.deepEqual(opened, []);
   storage.set('last-entry-view','conversation');
   restore();
   assert.deepEqual(opened, [{ computer: 'paired', win: 'cursor', windowId: 'window-a', threadId: 'thread-a' }]);
-  storage.set('start-view','overview');
+  context.mode = 'terminal';
+  vm.runInContext('ovShowConversation = () => openWin(JSON.stringify({mode}))', context);
   restore();
   assert.equal(opened.length, 1);
+  assert.equal(ready.length, 1);
+  ready.pop()();
+  assert.deepEqual(opened[1], { mode: 'terminal' });
+  storage.set('start-view','overview');
+  restore();
+  assert.equal(ready.length, 0);
+  assert.equal(opened.length, 2);
   storage.delete('start-view');
   storage.set('last-entry-view','overview');
   restore();
-  assert.equal(opened.length, 1);
+  assert.equal(opened.length, 2);
   context.pendingNotice = 'notification';
   restore();
-  assert.equal(opened.length, 1);
+  assert.equal(opened.length, 2);
   assert.equal(vm.runInContext('ovEnterRequested', context), true);
 });
 
@@ -441,7 +451,7 @@ test('all sessions controls appear only in the same-board drill-down', () => {
     const listing = overview.ovPlan();
     assert.ok(listing.filters);
     assert.deepEqual(Array.from(listing.summary.props.items, item => item.value), ['total', 'wait', 'run', 'idle']);
-    assert.match(renderText(listing.crumbs), /态势.*全部会话/);
+    assert.match(renderText(listing.crumbs), /全部电脑 \(0\).*全部会话/);
   } finally {
     overview.ovS.allSessions = false;
   }

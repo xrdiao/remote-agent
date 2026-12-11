@@ -11,7 +11,7 @@ fn uncommitted_writer() {
     let mut ledger = Ledger::open(file.as_ref()).unwrap();
     ledger.db.execute_batch("PRAGMA cache_size=4; PRAGMA cache_spill=ON;").unwrap();
     let tx = ledger.db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
-    let payload = serde_json::json!({"prompt":"x".repeat(256 * 1024)}).to_string();
+    let payload = serde_json::json!({"project":"/isolated","prompt":"x".repeat(256 * 1024)}).to_string();
     tx.execute("INSERT INTO tasks VALUES ('uncommitted-task','device','fixture-driver','QUEUED',0,?1)",[&payload]).unwrap();
     tx.execute("INSERT INTO operations VALUES ('uncommitted-operation','device','mcp','QUEUED',?1)",[&payload]).unwrap();
     tx.execute("INSERT INTO request_keys VALUES ('uncommitted-key',?1)", params![payload]).unwrap();
@@ -59,7 +59,7 @@ fn sigkill_rolls_back_entire_sqlite_transaction() {
     assert_eq!(ledger.settings()["synchronous"], 2);
     assert_eq!(ledger.settings()["busy_timeout"], 1000);
     assert_eq!(db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0)).unwrap(), "ok");
-    for table in ["tasks", "operations", "request_keys"] {
+    for table in ["tasks", "operations", "request_keys", "outbox"] {
         let count: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap();
         assert_eq!(count, 0, "{table} must contain no uncommitted row");
     }

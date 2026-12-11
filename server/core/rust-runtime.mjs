@@ -71,7 +71,7 @@ export async function startRustExecutionCore(dataDir, {
         const client = await connection;
         if (closed || child !== current) throw unavailable();
         return client.request(method, input, 3000);
-      }, (authority, action) => !closed && child === current && authorizeDispatch(authority, action) === true);
+      }, (authority, action, fresh) => !closed && child === current && authorizeDispatch(authority, action, fresh));
       const connection = connectRustStdio(current, handle).then(verify);
       void connection.catch(() => {});
       pipe = { child: current, connection };
@@ -197,7 +197,7 @@ export async function startRustExecutionCore(dataDir, {
 
   try {
     if (!stdio) driver = await listenRustDriverHost(driverSocket, socket, {
-      authorizeDispatch: (authority, action) => !closed && authorizeDispatch(authority, action) === true,
+      authorizeDispatch: (authority, action, fresh) => !closed && authorizeDispatch(authority, action, fresh),
     });
     launch();
     const until = Date.now() + 5000;

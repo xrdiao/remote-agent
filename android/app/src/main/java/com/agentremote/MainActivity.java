@@ -320,7 +320,7 @@ public class MainActivity extends Activity {
         stopService(new Intent(this, NotifyService.class));
     }
 
-    // agentremote://pair?app=<https app address>&d=<url key>.<one-time code>, handed over by the web app in a browser.
+    // agentremote://pair?app=<https app address>&d=<enrollment locator>, handed over by the web app in a browser.
     private boolean openPairLink(Intent intent) {
         return openPairLink(intent == null ? null : intent.getData());
     }
@@ -329,9 +329,9 @@ public class MainActivity extends Activity {
         if (u == null || !"agentremote".equals(u.getScheme())) return false;
         String app = u.getQueryParameter("app");
         String d = u.getQueryParameter("d");
-        if (app == null || d == null || !app.startsWith("https://") || !d.matches("[\\w-]+\\.[\\w-]+")) return false;
+        if (app == null || d == null || !app.startsWith("https://") || !d.matches("[\\w-]{1,2048}")) return false;
         prefs.edit().putString("url", app).apply();
-        web.loadUrl(app + "#pair=" + d);
+        web.loadUrl(app + "#enroll=" + d);
         return true;
     }
 

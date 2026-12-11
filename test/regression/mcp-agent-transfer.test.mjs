@@ -1,6 +1,7 @@
+import { enrollFixture, fixtureEntryKey } from './fixtures/hub-enrollment.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync, fork } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { execFile, execFileSync, fork } from 'node:child_process';
+import { createHash, randomBytes, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { request } from 'node:https';
@@ -11,10 +12,14 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import WebSocket from 'ws';
+import { mobileDigest, mobileProofMessage } from '../../server/hub/mobile-admin.mjs';
 
 const fixture = fileURLToPath(new URL('./fixtures/agent-transfer-relay.mjs', import.meta.url));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const MiB = 1024 * 1024;
+const observationMeasure = process.env.RA_AGENT_NATIVE_MEASURE;
+const observationHoldMs = observationMeasure === 'long' ? 615000 : 12000;
 
 async function listen(server, port = 0) {
   const listening = once(server, 'listening');
@@ -34,8 +39,9 @@ async function until(read, label) {
 }
 
 function httpClient(issuer, ca) {
+  const send = new URL(issuer).protocol === 'https:' ? request : httpRequest;
   return (route, { body, ...headers } = {}) => new Promise((resolve, reject) => {
-    const req = request(issuer + route, { method: body === undefined ? 'GET' : 'POST', ca,
+    const req = send(issuer + route, { method: body === undefined ? 'GET' : 'POST', ca,
       headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
     }, async response => {
       try {
@@ -69,6 +75,50 @@ function directMcp(origin, token, action, params, tool = 'ra_read') {
     req.once('error', reject);
     req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: { action, params } } }));
   });
+}
+
+function hubMcp(origin, authorization, tool, args, ca) {
+  return new Promise((resolve, reject) => {
+    const send = new URL(origin).protocol === 'https:' ? request : httpRequest;
+    const req = send(origin + '/mcp', { method: 'POST', headers: {
+      authorization, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+    }, ...(ca && { ca }) }, async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        assert.equal(response.statusCode, 200);
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        resolve(JSON.parse(envelope.result.content[0].text));
+      } catch (error) { reject(error); }
+    });
+    req.setTimeout(10000, () => req.destroy(Error('Hub MCP timeout')));
+    req.once('error', reject);
+    req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }));
+  });
+}
+
+async function dropHubResponse(credentials, tool, args) {
+  let observed;
+  const proxy = createServer((inbound, downstream) => {
+    const { host } = new URL(credentials.origin);
+    const upstream = request(credentials.origin + '/mcp', {
+      method: 'POST', headers: { ...inbound.headers, host }, ca: credentials.ca,
+    }, async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        observed = JSON.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')).result.content[0].text);
+      } finally { downstream.destroy(); }
+    });
+    upstream.on('error', () => downstream.destroy());
+    inbound.pipe(upstream);
+  });
+  const address = 'http://127.0.0.1:' + await listen(proxy);
+  try {
+    await assert.rejects(hubMcp(address, credentials.authorization, tool, args), { code: 'ECONNRESET' });
+    assert(observed?.operation_id, JSON.stringify(observed));
+    return observed;
+  } finally { await new Promise(resolve => proxy.close(resolve)); }
 }
 
 async function dropDirectResponse(credentials, params, action = 'run_command', expectedState = 'SUCCEEDED') {
@@ -110,21 +160,24 @@ async function authorize(http, store, scope) {
     response_type: 'code', scope, state: randomUUID(), code_challenge, code_challenge_method: 'S256' }));
   assert.equal(reply.status, 200);
   const cookie = reply.headers['set-cookie'][0].split(';')[0], tx = cookie.split('=')[1];
-  assert.equal((await http('/oauth/pair', { cookie, body: { tx, code: store.createInvite('oauth') } })).status, 202);
-  const [{ id: grant }] = store.pending();
-  store.decide(grant, true);
+  await store.enrollment.open(store.cli,'agent',{scope:scope.split(/\s+/).includes('ra:control')?'control':'read',targets:['*']},client_id);
+  const consent=await http('/oauth/consent',{cookie,body:{tx}});
+  assert.equal(consent.status,202);
+  await store.decide(consent.json.request_id,true);
   const approved = await http('/oauth/status?tx=' + tx, { cookie });
   assert.equal(approved.json.state, 'approved');
   const code = new URL(approved.json.redirect).searchParams.get('code');
   const token = await http('/oauth/token', { 'content-type': 'application/x-www-form-urlencoded',
     body: new URLSearchParams({ grant_type: 'authorization_code', client_id, code, redirect_uri, code_verifier }).toString() });
   assert.equal(token.status, 200);
+  const grant = store.grants().find(row => row.client === client_id)?.id;
+  assert(grant, 'OAuth pairing creates one Hub principal');
   return { authorization: 'Bearer ' + token.json.access_token, grant };
 }
 
 async function startNativeSubmitFixture(t) {
-  const sessions = new Map(), streams = new Set();
-  const writes = [], requests = [];
+  const sessions = new Map(), streams = new Set(), permissions = new Map(), questions = new Map();
+  const writes = [], requests = [], approvals = [], replies = [];
   let clock = Date.now();
   const emit = (row, type, properties) => {
     const data = 'data: ' + JSON.stringify({ directory: row.info.directory, payload: { type, properties } }) + '\n\n';
@@ -157,8 +210,38 @@ async function startNativeSubmitFixture(t) {
     if (pathname === '/config/providers')
       return answer({ providers: [{ id: 'mock', name: 'Mock', models: { model: { id: 'model', name: 'Fixture' } } }] });
     if (pathname === '/config') return answer({ model: 'mock/model' });
+    if (pathname === '/project/current') return answer({ worktree: directory });
     if (pathname === '/experimental/session') return answer([...sessions.values()].map(row => row.info));
-    if (pathname === '/command' || pathname === '/permission' || pathname === '/question') return answer([]);
+    if (pathname === '/permission') return answer([...permissions.values()].map(item => item.request));
+    const permission = /^\/permission\/([^/]+)\/reply$/.exec(pathname);
+    if (permission && method === 'POST') {
+      const item = permissions.get(permission[1]);
+      if (!item) { res.writeHead(404); return res.end(); }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { reply } = JSON.parse(Buffer.concat(chunks).toString());
+      approvals.push({ id: item.request.id, reply });
+      if (reply === 'once') fs.writeFileSync(path.join(item.row.info.directory, item.request.patterns[0]), 'approved native edit\n');
+      item.part.state.status = 'completed';
+      permissions.delete(item.request.id);
+      emit(item.row, 'permission.replied', { requestID: item.request.id, sessionID: item.row.info.id, reply });
+      return answer(true);
+    }
+    if (pathname === '/command') return answer([]);
+    if (pathname === '/question') return answer([...questions.values()].map(item => item.request));
+    const question = /^\/question\/([^/]+)\/reply$/.exec(pathname);
+    if (question && method === 'POST') {
+      const item = questions.get(question[1]);
+      if (!item) { res.writeHead(404); return res.end(); }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { answers } = JSON.parse(Buffer.concat(chunks).toString());
+      replies.push({ id: item.request.id, answers });
+      item.part.state.status = 'completed';
+      questions.delete(item.request.id);
+      emit(item.row, 'question.replied', { requestID: item.request.id, sessionID: item.row.info.id, answers });
+      return answer(true);
+    }
     if (pathname === '/session/status') return answer(Object.fromEntries([...sessions.values()]
       .filter(row => row.info.directory === directory).map(row => [row.info.id, row.status])));
     if (pathname === '/session' && method === 'POST') {
@@ -170,7 +253,23 @@ async function startNativeSubmitFixture(t) {
     const row = sessions.get(id);
     if (row?.info.directory === directory) {
       if (!resource && method === 'GET') return answer(row.info);
+      if (!resource && method === 'PATCH') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const { permission, title } = JSON.parse(Buffer.concat(chunks).toString());
+        if (permission !== undefined) row.info.permission = permission;
+        if (title !== undefined) row.info.title = title;
+        return answer(row.info);
+      }
       if (resource === 'message') return answer(messageId ? row.messages.find(message => message.info.id === messageId) : row.messages);
+      if (resource === 'abort' && method === 'POST') {
+        const parentID = row.messages.findLast(message => message.info.role === 'user').info.id;
+        append(row, { id: 'msg_' + randomUUID(), sessionID: row.info.id, role: 'assistant', parentID,
+          error: { name: 'MessageAbortedError', data: { message: 'Aborted' } },
+          time: { created: ++clock, completed: ++clock } }, []);
+        setStatus(row, 'idle');
+        return answer(true);
+      }
       if (resource === 'prompt_async' && method === 'POST') {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -194,18 +293,44 @@ async function startNativeSubmitFixture(t) {
       time: { created: ++clock, completed: ++clock } }, [{ type: 'text', text: 'portable fixture passed' }]);
     setStatus(row, 'idle');
   };
-  return { url, writes, requests, complete };
+  const pendingTool = (parentID, name, input) => {
+    const row = [...sessions.values()].find(session => session.messages.some(message => message.info.id === parentID));
+    assert(row);
+    const messageID = 'msg_' + randomUUID(), callID = 'call_' + randomUUID();
+    append(row, { id: messageID, sessionID: row.info.id, role: 'assistant', parentID, time: { created: ++clock } },
+      [{ type: 'tool', tool: name, callID, state: { status: 'running', input } }]);
+    return { row, part: row.messages.at(-1).parts[0], tool: { messageID, callID } };
+  };
+  const requestEdit = (parentID, file) => {
+    const { row, part, tool } = pendingTool(parentID, 'edit', { filePath: file });
+    const request = { id: 'per_' + randomUUID(), sessionID: row.info.id, permission: 'edit', patterns: [file],
+      tool, metadata: {}, always: [] };
+    permissions.set(request.id, { request, row, part });
+    emit(row, 'permission.asked', request);
+    return request.id;
+  };
+  const requestQuestion = (parentID, text) => {
+    const fields = [{ question: text, header: 'Fixture', options: [{ label: 'confirmed' }], custom: false }];
+    const { row, part, tool } = pendingTool(parentID, 'question', { questions: fields });
+    const request = { id: 'que_' + randomUUID(), sessionID: row.info.id, tool, questions: fields };
+    questions.set(request.id, { request, row, part });
+    emit(row, 'question.asked', request);
+    return request.id;
+  };
+  return { url, writes, requests, complete, requestEdit, requestQuestion, approvals, replies, sessions };
 }
 
-function childRelay(t, directory, nativeUrl = 'http://127.0.0.1:1') {
+function childRelay(directory, nativeUrl = 'http://127.0.0.1:1') {
   const workspace = path.join(directory, 'workspace');
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
   const child = fork(fixture, [], {
-    execArgv: [],
-    env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, RA_TRANSFER_FIXTURE_HOME: directory,
+    execArgv: process.env.RA_AGENT_NATIVE_OBSERVER_IMPORT ? ['--import', process.env.RA_AGENT_NATIVE_OBSERVER_IMPORT] : [],
+    env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, TMPDIR: directory, RA_TRANSFER_FIXTURE_HOME: directory,
       RA_RUST_CORE_BIN: process.env.RA_RUST_CORE_BIN, RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks'), OPENCODE_URL: nativeUrl,
       ...(process.env.RA_TEST_LINUX_LITE === '1' && { RA_TEST_LINUX_LITE: '1' }) },
   });
+  // A parent-initiated IPC disconnect can prevent Node from emitting close.
+  // The fixture awaits its Rust core before exit; wait for exit explicitly.
   const exited = once(child, 'exit');
   let seq = 0;
   const events = [], pending = new Map();
@@ -213,11 +338,15 @@ function childRelay(t, directory, nativeUrl = 'http://127.0.0.1:1') {
     if (message.event) events.push(message);
     else pending.get(message.seq)?.(message);
   });
-  const stop = async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await exited;
-  };
-  t.after(stop);
+  let stopping;
+  const stop = () => stopping ??= (async () => {
+    // The fixture's disconnect handler closes the adapter and awaits Rust Core
+    // shutdown. Killing the Relay first can leave descendants writing its HOME.
+    if (child.connected && child.exitCode === null && child.signalCode === null) child.disconnect();
+    const [code, signal] = await exited;
+    assert.equal(signal, null, 'Relay fixture must exit normally');
+    assert.equal(code, 0, 'Relay fixture cleanup failed');
+  })();
   return {
     workspace, stop,
     call(method, args) {
@@ -244,14 +373,25 @@ function childRelay(t, directory, nativeUrl = 'http://127.0.0.1:1') {
   };
 }
 
-test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip: process.platform !== 'linux', timeout: 105000 }, async t => {
+test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
+  skip: process.platform !== 'linux', timeout: 105000 + (observationMeasure === 'long' ? observationHoldMs : 0),
+}, async t => {
   const root = fs.mkdtempSync(path.join(process.env.RA_TRANSFER_QA_TMP || tmpdir(), 'agent-transfer-'));
   let source, target, hub, store;
+  const relays = [];
+  const spawnRelay = (...args) => {
+    const relay = childRelay(...args);
+    relays.push(relay);
+    return relay;
+  };
   t.after(async () => {
-    await Promise.all([source?.stop(), target?.stop()]);
+    // Include previously restarted Relay instances, not only the current pair.
+    const results = await Promise.allSettled(relays.map(relay => relay.stop()));
     if (hub?.server.listening) await hub.close();
-    store?.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    await store?.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    const failures = results.filter(result => result.status === 'rejected');
+    if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Relay fixture cleanup failed');
   });
   if (!globalThis[Symbol.for('ra.final-integrated.fixture')]) {
     const hubHome = path.join(root, 'hub-home');
@@ -278,19 +418,24 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     heartbeatInterval: 100, requestTimeout: 3000 });
   await listen(hub.server, port);
 
-  source = childRelay(t, sourceHome);
-  target = childRelay(t, targetHome, native?.url);
+  source = spawnRelay(sourceHome);
+  target = spawnRelay(targetHome, native?.url);
   const [src, dst] = await Promise.all([source.event('identity'), target.event('identity')]);
   assert.notEqual(src.id, dst.id);
   for (const { id, publicKey } of [src, dst]) {
-    const request = store.request('device', id, { code: store.createInvite('device'), key: publicKey, label: id });
-    store.decide(request.id, true);
+    const request = await enrollFixture(store,'node',id,{alias:'node-'+id,inbound:'control'},{key:publicKey,label:id});
+    assert.equal(request.state, 'approved');
   }
   const connect = async relay => {
     await relay.call('connect', { issuer, certificate, hubKey: store.key().public });
     await until(async () => (await relay.call('directory')).state === 'online', 'Relay online');
   };
   await Promise.all([connect(source), connect(target)]);
+  // The receiving node may read from the selected source only through its current Hub node policy.
+  const setNode = (id, fields) => hub.admin({ command: 'set-node', args: [id, JSON.stringify(fields)] });
+  await setNode(dst.id, { can_control_peers: true, peer_targets: [src.id] });
+  const hubHttp = httpClient(issuer, certificate);
+  const hubOperator = await authorize(hubHttp, store, 'ra:read ra:control');
   const sourceFile = name => path.join(source.workspace, name);
   const targetFile = name => path.join(target.workspace, name);
   const intent = (file, output = file, extra = {}) => ({
@@ -311,16 +456,124 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
   fs.writeFileSync(sourceFile('binary.dat'), small);
   fs.writeFileSync(sourceFile('empty'), Buffer.alloc(0));
 
-  await t.test('enabled Hub pairs transfer by default and a revoked direction blocks publication', async () => {
+  if (observationMeasure) {
+    await t.test('Agent-Native real signed observation benchmark', async t => {
+      assert(native);
+      const frames = [], samples = [], send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (raw, ...args) {
+        if (typeof raw === 'string') {
+          const frame = JSON.parse(raw);
+          const request = frame.type === 'invoke' && frame.payload.arguments;
+          if (request?.action === 'get_task') frames.push({ at: performance.now(), task: request.params.task_id,
+            wait_ms: request.params.wait_ms ?? 0, detail: request.params.detail === true });
+        }
+        return send.call(this, raw, ...args);
+      };
+      await setNode(src.id, { can_control_peers: true, peer_targets: [dst.id] });
+      const session = await source.call('receiptListen');
+      const start = access => source.call('startFusionWorker', { target: dst.id, workspace: target.workspace,
+        client: session.client, paths: ['bench.txt'], access });
+      const find = (id, predicate) => until(async () => {
+        const row = await source.call('fusionWorker', id);
+        return predicate(row) && row;
+      }, id);
+      try {
+        const { attemptId } = await start('write');
+        const first = await find(attemptId, row => row.native);
+        const idle = performance.now();
+        await delay(observationHoldMs);
+        const idleFinished = performance.now();
+        const held = await source.call('fusionWorker', attemptId);
+        t.diagnostic(JSON.stringify({ held_ms: Math.round(idleFinished - idle), task: held.remoteTaskId,
+          status: held.status, observation: held.remoteObservation }));
+        assert.equal(held.status, 'running');
+        assert.equal(held.remoteTaskId, first.remoteTaskId);
+        assert.equal(held.endedAt, null);
+        if (observationMeasure !== 'before') assert.equal(held.remoteObservation?.available, true, JSON.stringify(held.remoteObservation));
+        for (let index = 0; index < 7; index++) {
+          const at = performance.now();
+          const requestId = native.requestEdit(first.native.messageId, 'bench.txt');
+          await find(attemptId, row => row.waiting?.id === requestId);
+          samples.push(Math.round(performance.now() - at));
+          await source.call('approveFusionWorker', { attemptId, requestId });
+        }
+        native.complete(first.native.messageId);
+        const completed = await find(attemptId, row => row.status === 'awaiting_review');
+        assert.equal(completed.remoteTaskId, first.remoteTaskId);
+        assert.equal(native.writes.filter(id => id === first.native.messageId).length, 1);
+        const parallel = await Promise.all([start('read'), start('read'), start('read')]);
+        const running = await Promise.all(parallel.map(({ attemptId }) => find(attemptId, row => row.native)));
+        const parallelStart = performance.now();
+        await delay(6000);
+        const parallelEnd = performance.now();
+        for (const row of running) native.complete(row.native.messageId);
+        await Promise.all(parallel.map(({ attemptId }) => find(attemptId, row => row.status === 'awaiting_review')));
+        const window = (begin, end) => frames.filter(frame => begin <= frame.at && frame.at < end);
+        const solo = window(idle, idleFinished), concurrent = window(parallelStart, parallelEnd);
+        const sorted = [...samples].sort((a, b) => a - b);
+        t.diagnostic(JSON.stringify({ mode: observationMeasure,
+          idle_get_task: solo.length, idle_detail: solo.filter(row => row.detail).length,
+          concurrent_get_task: concurrent.length, approval_ms: samples,
+          approval_p50_ms: sorted[3], approval_p95_ms: sorted[6], frames }));
+      } finally {
+        WebSocket.prototype.send = send;
+        await setNode(src.id, { can_control_peers: false, peer_targets: ['*'] });
+      }
+    });
+    return;
+  }
+
+  const verifyDiscovery = async (readOnly, call) => {
+    await store.setPrincipal(readOnly.grant, { scope: 'control' });
+    const read = args => hubMcp(issuer, readOnly.authorization, 'ra_read', args, certificate);
+    const discovered = await read({ action: 'list_nodes', target: 'node-' + dst.id, params: { detail: true } });
+    assert.equal(discovered.nodes[0].computer_id, dst.id);
+    assert.equal(discovered.nodes[0].effective_access, 'read');
+    assert.deepEqual(discovered.nodes[0].supported_actions.ra_control, []);
+    assert.deepEqual((await read({ action: 'list_nodes', params: { effective_access: 'control' } })).nodes, []);
+    const denied = await call(readOnly)({
+      tool: 'ra_control', action: 'run_command', target: dst.id, params: { cwd: '.', command: 'true', client_request_id: 'read-only' },
+    });
+    assert.equal(denied.error, 'insufficient_scope');
+    const guide = await read({ action: 'describe', params: {} });
+    assert(guide.quick_start.every(row => row.tool === 'ra_read'));
+    const example = guide.quick_start.find(row => row.action === 'list_tasks');
+    if (native) {
+      assert(example.target);
+      const tasks = await read({ action: example.action, target: dst.id, params: { ...example.params, app: 'opencode', project_path: target.workspace } });
+      assert(Array.isArray(tasks.tasks), JSON.stringify(tasks));
+      const capabilities = await read({ action: 'list_app_capabilities', target: dst.id, params: { app: 'opencode', detail: true } });
+      assert.equal(capabilities.apps.opencode.execution_access, 'read');
+      assert.equal(capabilities.apps.opencode.can_create_task, false);
+      assert.equal(capabilities.apps.opencode.scoped_execution, undefined);
+      assert.equal(capabilities.apps.opencode.actions?.create_task, undefined);
+      assert.equal(capabilities.apps.opencode.effective_actions?.send, undefined);
+      const resources = await read({ action: 'get_host_resources', target: dst.id, params: { detail: true } });
+      assert(resources.agents.some(row => row.app === 'opencode'), JSON.stringify(resources));
+      assert(resources.agents.every(row => row.can_create_task === false && row.scoped_execution !== true));
+      const link = targetFile('escaped-project');
+      fs.symlinkSync(source.workspace, link);
+      const rejected = await read({ action: 'list_app_capabilities', target: dst.id, params: { app: 'opencode', project_path: link } });
+      assert.equal(rejected.error, 'task_project_outside_paired_root');
+    }
+    const events = await hubMcp(issuer, hubOperator.authorization, 'ra_read', {
+      action: 'describe', params: { action: 'update_event_subscription', detail: true },
+    }, certificate);
+    const subscription = await hubMcp(issuer, hubOperator.authorization, 'ra_control', {
+      action: 'update_event_subscription', target: 'node-' + dst.id, params: events.examples[0].params,
+    }, certificate);
+    assert(subscription.id || subscription.subscription?.id, JSON.stringify(subscription));
+  };
+
+  await t.test('Hub node policy authorizes source reads and immediately blocks a revoked direction', async () => {
     const automatic = randomUUID();
     await start(automatic, intent('binary.dat', 'default-pair.dat'));
     await state(automatic, 'COMPLETED');
     readBack('default-pair.dat', small);
-    store.grantPeer(src.id, dst.id, 'ra:read ra:control');
-    store.revokePeer(dst.id, src.id);
+    await setNode(dst.id, { peer_targets: [] });
     await assert.rejects(start(randomUUID(), intent('binary.dat')), /transfer_authorization_lost/);
     assert.equal(fs.existsSync(targetFile('binary.dat')), false);
-    store.grantPeer(dst.id, src.id, 'ra:read');
+    await setNode(dst.id, { peer_targets: [src.id] });
     await target.call('release', { revoke: true });
     await assert.rejects(start(randomUUID(), intent('binary.dat')), /transfer_authorization_lost/);
     assert.equal(fs.existsSync(targetFile('binary.dat')), false);
@@ -398,7 +651,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     await target.call('release', { disconnect: true });
     assert.equal((await state(id, 'PAUSED')).offset, 8 * MiB);
     await target.stop();
-    target = childRelay(t, targetHome, native?.url);
+    target = spawnRelay(targetHome, native?.url);
     assert.equal((await target.event('identity')).id, dst.id);
     await connect(target);
     assert.equal((await target.call('status', id)).offset, 8 * MiB);
@@ -436,12 +689,12 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     fs.writeFileSync(sourceFile('large.dat'), original);
 
     const revoked = await run('revoked.dat', async id => {
-      store.revokePeer(dst.id, src.id);
+      await setNode(src.id, { inbound: 'off' });
       await target.call('release');
       return state(id, 'FAILED');
     });
     assert.equal(revoked.error, 'transfer_authorization_lost');
-    store.grantPeer(dst.id, src.id, 'ra:read');
+    await setNode(src.id, { inbound: 'read' });
 
     const cancelled = await run('cancelled.dat', id => target.call('cancel', id));
     assert.equal(cancelled.state, 'CANCELLED');
@@ -464,117 +717,162 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     assert.deepEqual(temporary(), []);
   });
 
-  const control = (action, params) => ({ computer_id: dst.id, tool: 'ra_control', action, params });
-  const lookup = operation_id => ({ computer_id: dst.id, tool: 'ra_read', action: 'operation_status', params: { operation_id } });
-  const invoke = envelope => source.call('invoke', envelope);
+  const control = (action, params) => ({ target: dst.id, tool: 'ra_control', action, params });
+  const lookup = operation_id => ({ target: dst.id, tool: 'ra_read', action: 'operation_status', params: { operation_id } });
+  const invoke = envelope => {
+    const targetId = envelope.target ?? envelope.computer_id;
+    const params = envelope.params ?? {};
+    return hubMcp(issuer, hubOperator.authorization, envelope.tool, {
+      action: envelope.action, params, ...(targetId && { target: targetId }),
+    }, certificate);
+  };
   const readStatus = (call, id, transferState) => until(async () => {
     const receipt = await call(lookup(id));
     return receipt.current_transfer?.state === transferState && receipt;
-  }, 'forwarded ' + transferState);
+  }, 'Hub-routed ' + transferState);
 
-  await t.test('signed Peer invokes MCP on the destination and reads the original receipt', async () => {
-    store.grantPeer(src.id, dst.id, 'ra:read');
-    await until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
-      && row.peer_access === 'read'), 'Peer read-only');
-    const params = { ...intent('binary.dat', 'signed-peer.dat'), client_request_id: randomUUID() };
-    assert.equal((await invoke(control('transfer_file', params))).error, 'scope_required');
-    store.grantPeer(src.id, dst.id, 'ra:read ra:control');
-    await until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
-      && row.peer_access === 'control'), 'Peer write');
-    let receivedAtBridge;
-    await assert.rejects(async () => {
-      receivedAtBridge = await invoke(control('transfer_file', params));
-      assert.ok(receivedAtBridge.operation_id, JSON.stringify(receivedAtBridge));
-      await readStatus(invoke, receivedAtBridge.operation_id, 'COMPLETED');
-      throw Error('fixture_bridge_lost_reply_after_publication');
-    }, /fixture_bridge_lost_reply_after_publication/);
-    const recovered = await invoke({ computer_id: dst.id, tool: 'ra_read', action: 'operation_status',
+  await t.test('Hub transfer_file enforces both endpoint policies and recovers its original receipt after an HTTP disconnect', async () => {
+    const params = { ...intent('binary.dat', 'hub-native.dat'), client_request_id: randomUUID() };
+    await setNode(src.id, { inbound: 'off' });
+    assert.equal((await invoke(control('transfer_file', params))).error, 'node_inbound_disabled');
+    await setNode(src.id, { inbound: 'read' });
+    await setNode(dst.id, { inbound: 'read' });
+    const denied = await invoke(control('transfer_file', params));
+    assert.equal(denied.error, 'node_inbound_read_only');
+    assert.equal(denied.next_call, undefined);
+    const describeDenied = await invoke({ target: dst.id, tool: 'ra_read', action: 'describe', params: { action: 'transfer_file' } });
+    assert.equal(describeDenied.error, 'node_inbound_read_only');
+    assert.equal(describeDenied.next_call, undefined);
+    await setNode(dst.id, { inbound: 'control' });
+    const args = { action: 'transfer_file', target: dst.id, params };
+    const lost = await dropHubResponse({ origin: issuer, ca: certificate, authorization: hubOperator.authorization }, 'ra_control', args);
+    assert(lost.operation_id, JSON.stringify(lost));
+    const done = await readStatus(invoke, lost.operation_id, 'COMPLETED');
+    const recovered = await invoke({ target: dst.id, tool: 'ra_read', action: 'operation_status',
       params: { action: 'transfer_file', client_request_id: params.client_request_id } });
-    assert.equal(recovered.operation_id, receivedAtBridge.operation_id, JSON.stringify(recovered));
-    const done = recovered;
-    t.diagnostic(JSON.stringify({ transfer_receipt_bytes: Buffer.byteLength(JSON.stringify(done)), state: done.state,
-      result: { state: done.result?.state, offset: done.result?.offset }, current: done.current_transfer?.state }));
-    assert.equal(done.state, 'SUCCEEDED');
-    assert.equal(done.result.state, 'COMPLETED');
-    assert.equal(done.result.offset, small.length);
-    assert.equal(done.result.sha256, sha(small));
-    assert.equal(done.current_transfer.state, 'COMPLETED');
-    assert.equal(done.current_transfer.sha256, sha(small));
+    assert.equal(recovered.operation_id, lost.operation_id, JSON.stringify(recovered));
+    assert.equal(recovered.state, 'SUCCEEDED');
+    assert.equal(recovered.result, undefined);
+    assert.equal(recovered.current_transfer.transfer_id, undefined);
+    assert.equal(recovered.device_id, undefined);
+    assert.equal(recovered.completedAt, undefined);
+    const detail = await invoke({ ...lookup(lost.operation_id), params: { operation_id: lost.operation_id, detail: true } });
+    assert.equal(detail.result.destination_path, targetFile('hub-native.dat'));
+    assert.equal(detail.current_transfer.transfer_id, lost.operation_id);
+    assert.equal(detail.current_transfer.sha256, sha(small));
+    assert.equal(recovered.current_transfer.state, 'COMPLETED');
+    assert.equal(recovered.current_transfer.sha256, sha(small));
     assert.equal(done.current_transfer.total, small.length);
-    assert.equal(done.current_transfer.source_path, undefined);
-    assert.ok(done.result.source_path.endsWith('binary.dat'));
-    const detailed = await invoke({ ...lookup(recovered.operation_id),
-      params: { operation_id: recovered.operation_id, detail: true } });
-    assert.equal(detailed.current_transfer.source_path, done.result.source_path);
-    const published = fs.statSync(targetFile('signed-peer.dat'), { bigint: true });
-    const duplicate = await invoke(control('transfer_file', { ...params, source_path: sourceFile('binary.dat') }));
-    assert.equal(duplicate.operation_id, recovered.operation_id, JSON.stringify(duplicate));
-    assert.equal(fs.statSync(targetFile('signed-peer.dat'), { bigint: true }).ino, published.ino);
-    readBack('signed-peer.dat', small);
+    const published = fs.statSync(targetFile('hub-native.dat'), { bigint: true });
+    const duplicate = await invoke(control('transfer_file', params));
+    assert.equal(duplicate.operation_id, lost.operation_id);
+    assert.equal(fs.statSync(targetFile('hub-native.dat'), { bigint: true }).ino, published.ino);
+    readBack('hub-native.dat', small);
   });
 
-  await t.test('Peer manage_transfer resumes the signed operation after source process loss', async () => {
+  await t.test('Hub transfer contract rejects create_parents and forwards the overwrite precondition', async () => {
+    const old = Buffer.from('old destination');
+    fs.writeFileSync(targetFile('hub-overwrite.dat'), old);
+    const params = intent('binary.dat', 'hub-overwrite.dat');
+    const rejected = await invoke(control('transfer_file', { ...params, create_parents: true, client_request_id: randomUUID() }));
+    assert.equal(rejected.error, 'invalid_args', JSON.stringify(rejected));
+    readBack('hub-overwrite.dat', old);
+    const accepted = await invoke(control('transfer_file', { ...params, expected_sha256: sha(old), client_request_id: randomUUID() }));
+    assert(accepted.operation_id, JSON.stringify(accepted));
+    await readStatus(invoke, accepted.operation_id, 'COMPLETED');
+    readBack('hub-overwrite.dat', small);
+  });
+
+  await t.test('Hub follows a transfer receipt through an unchanged window and then verified completion', async t => {
     await source.call('gatePacket', 9);
-    const params = { ...intent('large.dat', 'signed-resume.dat'), client_request_id: randomUUID() };
+    const started = performance.now();
+    const params = { ...intent('large.dat', 'hub-observe.dat'), client_request_id: randomUUID() };
+    const request = control('transfer_file', params);
+    const accepted = await invoke(request);
+    const follow = ({ name, arguments: args }) => invoke({ tool: name, ...args });
+    const trace = [];
+    const record = (label, request, response, started) => trace.push({
+      label, request, response, request_bytes: Buffer.byteLength(JSON.stringify(request)),
+      response_bytes: Buffer.byteLength(JSON.stringify(response)), elapsed_ms: Math.round(performance.now() - started),
+    });
+    assert.equal(accepted.next_call.arguments.params.operation_id, accepted.operation_id);
+    assert.match(accepted.next_call.arguments.params.if_version, /^[a-f0-9]{64}$/);
+    assert.equal(accepted.next_call.arguments.params.wait_ms, 25000);
+    record('accepted', request, accepted, started);
+    try {
+      await source.event('packet-gated');
+      const pinnedAt = performance.now();
+      const indexed = await invoke({ ...lookup(accepted.operation_id), target: undefined });
+      assert.equal(indexed.current_transfer.offset, 8 * MiB);
+      assert.equal(indexed.current_transfer.state, 'RUNNING');
+      record('progress-verification', lookup(accepted.operation_id), indexed, pinnedAt);
+      const timedAt = performance.now();
+      const timer = structuredClone(indexed.next_call);
+      timer.arguments.params.wait_ms = 180;
+      const timed = await follow(timer);
+      assert(performance.now() - timedAt >= 165, JSON.stringify(timed));
+      assert.equal(timed.unchanged, true);
+      assert.equal(timed.timed_out, true, JSON.stringify(timed));
+      assert.equal(timed.current_transfer, undefined);
+      assert.equal(timed.next_call.arguments.params.operation_id, accepted.operation_id);
+      assert.equal(timed.next_call.arguments.params.if_version, indexed.version);
+      record('unchanged', timer, timed, timedAt);
+      const finishAt = performance.now();
+      const waiting = follow(timed.next_call);
+      await delay(160);
+      await source.call('releasePacket');
+      const done = await waiting;
+      record('changed', timed.next_call, done, finishAt);
+      assert.equal(done.operation_id, accepted.operation_id);
+      assert.equal(done.current_transfer.state, 'COMPLETED');
+      assert.equal(done.current_transfer.sha256, sha(large));
+      assert.equal(done.next_call, undefined);
+      readBack('hub-observe.dat', large);
+    } finally {
+      await source.call('releasePacket');
+      await readStatus(invoke, accepted.operation_id, 'COMPLETED');
+      t.diagnostic(JSON.stringify({ trace }));
+    }
+  });
+
+  await t.test('Hub transfer_file resumes the original checkpoint after source connection loss', async () => {
+    await source.call('gatePacket', 9);
+    const params = { ...intent('large.dat', 'hub-resume.dat'), client_request_id: randomUUID() };
     const accepted = await invoke(control('transfer_file', params));
     assert.ok(accepted.operation_id, JSON.stringify(accepted));
     await source.event('packet-gated');
-    const id = accepted.operation_id;
-    const progress = await target.call('status', id);
+    const progress = await target.call('status', accepted.operation_id);
     assert.equal(progress.offset, 8 * MiB);
-    await source.stop();
-    assert.equal((await state(id, 'PAUSED')).offset, 8 * MiB);
-    assert.equal(fs.existsSync(targetFile('signed-resume.dat')), false);
-    source = childRelay(t, sourceHome);
-    assert.equal((await source.event('identity')).id, src.id);
+    await source.call('release', { disconnect: true });
+    const paused = await state(accepted.operation_id, 'PAUSED');
+    assert.equal(paused.offset, 8 * MiB);
+    assert.equal(fs.existsSync(targetFile('hub-resume.dat')), false);
     await connect(source);
-    await until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
-      && row.peer_access === 'control'), 'reconnected Peer');
-    const resumed = await invoke(control('manage_transfer', { action: 'resume', transfer_id: id, client_request_id: randomUUID() }));
-    assert.equal(resumed.result?.transfer_id, id, JSON.stringify(resumed));
-    const done = await readStatus(invoke, id, 'COMPLETED');
+    const resumed = await invoke(control('manage_transfer', {
+      action: 'resume', transfer_id: accepted.operation_id, client_request_id: randomUUID(),
+    }));
+    assert.equal(resumed.result?.transfer_id, accepted.operation_id, JSON.stringify(resumed));
+    const done = await readStatus(invoke, accepted.operation_id, 'COMPLETED');
     assert.equal(done.current_transfer.sha256, sha(large));
-    readBack('signed-resume.dat', large);
+    readBack('hub-resume.dat', large);
   });
 
-  await t.test('a direct OAuth command can recover its lost receipt through the signed Peer and Hub HTTP', async () => {
-    const local = await target.call('receiptListen');
-    const requestId = 'cross-route-hub-recovery';
-    const command = { cwd: target.workspace, command: "printf 'once\\n' >> phase-e-hub.log", client_request_id: requestId };
-    const handoff = await directMcp(local.origin, local.token, 'operation_status',
-      { action: 'run_command', client_request_id: requestId, issue_receipt_ticket: true });
-    assert.equal(handoff.computer_id, dst.id);
-    const ticket = { receipt_ticket: handoff.receipt_ticket };
-    const query = { computer_id: dst.id, tool: 'ra_read', action: 'operation_status', params: ticket };
-    const beforeWrite = await invoke(query);
-    assert.equal(beforeWrite.state, 'UNKNOWN');
-    assert.equal(beforeWrite.next_call, undefined);
-    const id = await dropDirectResponse(local, command);
-    const ordinary = await invoke({ ...query, params: { action: 'run_command', client_request_id: requestId } });
-    assert.equal(ordinary.state, 'UNKNOWN');
-    const recovered = await invoke(query);
-    assert.equal(recovered.operation_id, id);
+  await t.test('Hub MCP command recovers a dropped HTTP response by the original request ID without duplicate execution', async () => {
+    const requestId = 'hub-command-disconnect-recovery';
+    const args = { action: 'run_command', target: dst.id,
+      params: { cwd: target.workspace, command: "printf 'once\n' >> hub-disconnect.log", client_request_id: requestId } };
+    const lost = await dropHubResponse({ origin: issuer, ca: certificate, authorization: hubOperator.authorization }, 'ra_control', args);
+    const recovered = await invoke({ target: dst.id, tool: 'ra_read', action: 'operation_status',
+      params: { action: 'run_command', client_request_id: requestId } });
+    assert.equal(recovered.operation_id, lost.operation_id);
     assert.equal(recovered.state, 'SUCCEEDED');
-    const hubHttp = httpClient(issuer, certificate);
-    const observer = await authorize(hubHttp, store, 'ra:read');
-    const hubLookup = async params => {
-      const response = await hubHttp('/mcp', { authorization: observer.authorization,
-        accept: 'application/json, text/event-stream',
-        body: { jsonrpc: '2.0', id: 1, method: 'tools/call',
-          params: { name: 'ra_read', arguments: { computer_id: dst.id, action: query.action, params } } } });
-      return JSON.parse(response.json.result.content[0].text);
-    };
-    assert.equal((await hubLookup(ticket)).operation_id, id);
-    assert.equal((await hubLookup({ ...ticket, operation_id: id })).error, 'invalid_receipt_reference');
-    const replay = await directMcp(local.origin, local.token, 'run_command', command, 'ra_control');
-    assert.equal(replay.operation_id, id);
-    assert.equal(fs.readFileSync(targetFile('phase-e-hub.log'), 'utf8'), 'once\n');
-    await target.call('revokeReceiptOwner');
-    assert.equal((await hubLookup(ticket)).error, 'operation_not_found');
+    const replay = await invoke({ target: dst.id, tool: 'ra_control', action: 'run_command', params: args.params });
+    assert.equal(replay.operation_id, lost.operation_id);
+    assert.equal(fs.readFileSync(targetFile('hub-disconnect.log'), 'utf8'), 'once\n');
   });
 
   if (process.env.RA_TEST_LINUX_LITE !== '1') {
-    await t.test('local and Hub Peer cancellations share their original task and request fence', async () => {
+    await t.test('Hub cancellation keeps the original task and request fence across local and Hub routes', async () => {
       const local = await target.call('receiptListen');
       const { task, sibling, foreign } = await target.call('stagedCancelFixture');
       const direct = (action, params, name) => directMcp(local.origin, local.token, action, params, name);
@@ -589,23 +887,32 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
       assert.equal((await invoke(control('cancel_task', { ...input, cancel_ticket: issued.receipt_ticket }))).error, 'operation_not_found');
       assert.equal((await direct('get_task', { task_id: sibling })).state, 'QUEUED');
       const original = await dropDirectResponse(local, input, 'cancel_task', 'CANCELLED');
-      const lookup = (receipt_ticket) => invoke({ computer_id: dst.id, tool: 'ra_read', action: 'operation_status', params: { receipt_ticket } });
-      const replay = await invoke(control('cancel_task', { ...input, cancel_ticket: issued.cancel_ticket }));
-      assert.equal(replay.operation_id, original, JSON.stringify(replay));
-      const recovered = await lookup(issued.receipt_ticket);
+      const lookupTicket = receipt_ticket => invoke({ target: dst.id, tool: 'ra_read', action: 'operation_status', params: { receipt_ticket } });
+      const delegatedInput = { ...input, cancel_ticket: issued.cancel_ticket };
+      const replays = await Promise.all([invoke(control('cancel_task', delegatedInput)), invoke(control('cancel_task', delegatedInput))]);
+      for (const replay of replays) assert.equal(replay.operation_id, original, JSON.stringify(replay));
+      assert.equal((await invoke(control('cancel_task', input))).error, 'invalid_receipt_reference');
+      assert.equal((await invoke({ target: src.id, tool: 'ra_control', action: 'cancel_task', params: input })).error, 'target_mismatch');
+      await setNode(src.id, { inbound: 'control' });
+      try {
+        assert.equal((await invoke({ target: src.id, tool: 'ra_control', action: 'cancel_task',
+          params: { ...input, task_id: randomUUID() } })).error, 'operation_id_conflict');
+      } finally {
+        await setNode(src.id, { inbound: 'read' });
+      }
+      assert.equal((await invoke({ target: dst.id, tool: 'ra_read', action: 'operation_status',
+        params: { action: 'cancel_task', client_request_id: input.client_request_id } })).error, 'invalid_receipt_reference');
+      const recovered = await lookupTicket(issued.receipt_ticket);
       assert.equal(recovered.operation_id, original);
       assert.equal(recovered.current_task.state, 'CANCELLED');
       assert.equal((await direct('get_task', { task_id: sibling })).state, 'QUEUED');
 
       const second = { task_id: sibling, client_request_id: 'stage-e-hub-started-cancel' };
       const delegated = await issue(sibling, second.client_request_id);
-      store.grantPeer(src.id, dst.id, 'ra:read');
-      const access = async mode => until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
-        && row.peer_access === mode), 'Peer ' + mode);
-      await access('read');
-      assert.equal((await invoke(control('cancel_task', { ...second, cancel_ticket: delegated.cancel_ticket }))).error, 'scope_required');
-      store.grantPeer(src.id, dst.id, 'ra:read ra:control');
-      await access('control');
+      await setNode(dst.id, { inbound: 'read' });
+      assert.equal((await invoke(control('cancel_task', { ...second, cancel_ticket: delegated.cancel_ticket }))).error,
+        'node_inbound_read_only');
+      await setNode(dst.id, { inbound: 'control' });
       const viaHub = await invoke(control('cancel_task', { ...second, cancel_ticket: delegated.cancel_ticket }));
       assert.equal(viaHub.state, 'CANCELLED', JSON.stringify(viaHub));
       assert.equal((await direct('cancel_task', second, 'ra_control')).operation_id, viaHub.operation_id);
@@ -614,7 +921,176 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     });
   }
 
+  if (native) await t.test('signed PWA WS and HTTP recover the same Core task and enforce current identity', async t => {
+    const pair = fixtureEntryKey();
+    const signMessage = message => sign('sha256', Buffer.from(message),
+      { key: pair.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+    const session = await target.call('commandListen', pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'));
+    const proof = (scope, raw) => {
+      const ts = Date.now(), nonce = randomBytes(16).toString('base64url');
+      const body = raw === undefined ? undefined : createHash('sha256').update(raw).digest('base64url');
+      return { ts, nonce, body, signature: signMessage([body ? 'ra-entry-v2' : 'ra-entry-v1', dst.id, session.token,
+        scope, ts, nonce, ...(body ? [body] : [])].join('\n')) };
+    };
+    const localHttp = httpClient(session.origin);
+    const query = async command => {
+      const body = JSON.stringify({ v: 1, ...command });
+      const response = await localHttp('/api/command', { body, authorization: 'Bearer ' + session.token,
+        'x-ra-proof': Buffer.from(JSON.stringify(proof('POST /api/command', body))).toString('base64url') });
+      return { status: response.status, ...response.json };
+    };
+    const socket = new WebSocket(session.origin.replace('http:', 'ws:') + '/ws');
+    socket.on('error', () => {});
+    t.after(() => socket.terminate());
+    await once(socket, 'open');
+    const messages = [];
+    socket.on('message', bytes => messages.push(JSON.parse(bytes)));
+    socket.send(JSON.stringify({ t: 'auth', token: session.token, selectiveOperations: true,
+      proof: proof('WS /ws\n' + JSON.stringify([null, true])) }));
+    const auth = await until(() => messages.find(row => row.t === 'auth'), 'signed command session');
+    assert.equal(auth.commandApi, 1);
+    const command = { action: 'submit_task', params: { app: 'opencode', project_path: target.workspace,
+      prompt: 'Authoritative command test', client_request_id: 'ws-http-original', session_policy: 'new' } };
+    const envelope = { t: 'command', requestId: 'source', command: { v: 1, ...command } };
+    const content = JSON.stringify(envelope);
+    const sendCount = native.writes.length;
+    socket.send('1.' + signMessage(['ra-command-v1', '/ws', auth.commandSession, 1, content].join('\n')) + '\n' + content);
+    const response = (await until(() => messages.find(row => row.requestId === 'source'), 'WS task receipt')).result;
+    assert(response.operation_id && response.task_id, JSON.stringify(response));
+    const lookup = { action: 'operation_status', params: { action: command.action, client_request_id: command.params.client_request_id } };
+    const [receipt, replay] = await Promise.all([query(lookup), query(command)]);
+    assert.equal(receipt.operation_id, response.operation_id);
+    assert.equal(replay.operation_id, response.operation_id);
+    await until(() => native.writes.length === sendCount + 1, 'one native dispatch');
+    native.complete(native.writes.at(-1));
+    const finished = await until(async () => {
+      const row = await query({ action: 'get_task', params: { task_id: response.task_id, detail: true } });
+      return row.state === 'COMPLETED' && row;
+    }, 'original task finished');
+    assert.equal(finished.task_id, response.task_id);
+    const next = await query({ action: 'submit_task', params: { continue_task_id: response.task_id,
+      prompt: 'Continue the same session', client_request_id: 'http-continue' } });
+    assert(next.task_id && next.task_id !== response.task_id, JSON.stringify(next));
+    await until(() => native.writes.length === sendCount + 2, 'one continued native dispatch');
+    native.complete(native.writes.at(-1));
+    await until(async () => {
+      const row = await query({ action: 'operation_status', params: { action: 'submit_task', client_request_id: 'http-continue', detail: true } });
+      if (row.current_task?.state !== 'COMPLETED') return null;
+      const thread = finished.thread_id ?? finished.native_ref?.thread_id;
+      assert(thread, JSON.stringify(finished));
+      assert.equal(row.current_task.thread_id ?? row.current_task.native_ref?.thread_id, thread);
+      return row;
+    }, 'explicit continue completes the original native session');
+    const thread = finished.thread_id ?? finished.native_ref?.thread_id;
+    const windowId = finished.window_id ?? finished.native_ref?.window_id;
+    assert(windowId, JSON.stringify(finished));
+    const rename = { action: 'manage_session', params: { app: 'opencode', project_path: target.workspace,
+      window_id: windowId, thread_id: thread, action: 'rename', name: 'Isolated PWA command rename',
+      client_request_id: 'ws-http-session-rename' } };
+    const renameEnvelope = JSON.stringify({ ...envelope, requestId: 'rename', command: { v: 1, ...rename } });
+    const nativeRenames = () => native.requests.filter(row => row === 'PATCH /session/' + thread).length;
+    const initialRenames = nativeRenames();
+    socket.send('2.' + signMessage(['ra-command-v1', '/ws', auth.commandSession, 2, renameEnvelope].join('\n')) + '\n' + renameEnvelope);
+    const renamed = (await until(() => messages.find(row => row.requestId === 'rename'), 'one signed WS rename')).result;
+    assert.equal(renamed.state, 'SUCCEEDED', JSON.stringify(renamed));
+    assert.equal((await query(rename)).operation_id, renamed.operation_id);
+    assert.equal(nativeRenames(), initialRenames + 1);
+    assert.equal(native.sessions.get(thread).info.title, rename.params.name);
+    const oldKey = 'pwa-original-unknown';
+    const oldId = await target.call('unknownPwaSend', { device: session.device, pwa_id: oldKey });
+    const mapped = await query({ action: 'operation_status', params: { action: 'send_message', client_request_id: oldKey } });
+    assert.equal(mapped.operation_id, oldId);
+    assert.equal(mapped.state, 'UNKNOWN');
+    const duplicate = await query({ action: 'send_message', params: { app: 'opencode', project_path: target.workspace,
+      window_id: '', thread_id: finished.thread_id ?? finished.native_ref?.thread_id,
+      message: 'Must not redo the original send', client_request_id: oldKey } });
+    assert.equal(duplicate.error, 'operation_id_conflict');
+    assert.equal(native.writes.length, sendCount + 2);
+    await target.call('revokeCommandDevice', session.device);
+    assert.equal((await query(lookup)).status, 401);
+    t.diagnostic(JSON.stringify({ operation: response.operation_id, originalTask: response.task_id,
+      continuedTask: next.task_id, thread, rename: renamed.operation_id }));
+  });
+
+  await t.test('Hub OAuth MCP, versioned HTTP, and CLI recover one original write', async t => {
+    const name = 'command-idempotent-source';
+    const input = { action: 'run_command', target: dst.id,
+      params: { cwd: target.workspace, command: "printf 'once\n' >> command-entry-proof.txt", client_request_id: name } };
+    const before = await invoke({ ...input, tool: 'ra_control' });
+    assert.equal(before.state, 'SUCCEEDED', JSON.stringify(before));
+    const response = await hubHttp('/api/command', { authorization: hubOperator.authorization, body: { v: 1, ...input } });
+    assert.equal(response.status, 200);
+    assert.equal(response.json.operation_id, before.operation_id);
+    const body = JSON.stringify({ v: 1, action: 'operation_status', target: dst.id,
+      params: { action: 'run_command', client_request_id: name } });
+    const cli = await new Promise((resolve, reject) => {
+      const child = execFile(process.execPath, ['cli/command.mjs', issuer], {
+        env: { ...process.env, RA_COMMAND_TOKEN: hubOperator.authorization.slice(7), NODE_EXTRA_CA_CERTS: cert },
+      }, (error, stdout) => error ? reject(error) : resolve(JSON.parse(stdout)));
+      child.stdin.end(body);
+    });
+    assert.equal(cli.operation_id, before.operation_id);
+    assert.equal(fs.readFileSync(targetFile('command-entry-proof.txt'), 'utf8'), 'once\n');
+    t.diagnostic(JSON.stringify({ command: before.operation_id, routes: ['mcp', 'http', 'cli'] }));
+  });
+
+  await t.test('signed Hub window command uses the original owner and current target policy', async t => {
+    const keys = fixtureEntryKey(), origin = 'https://pwa.command.fixture.invalid';
+    const key = keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+    const owner = await enrollFixture(store, 'owner', sha(key), {}, { key, origin, label: 'Isolated command owner' });
+    const call = (input, signedInput = input) => {
+      const route = '/c/' + dst.id + '/api/command', body = JSON.stringify({ v: 1, ...input });
+      const proof = { ts: Date.now(), nonce: randomBytes(16).toString('base64url'),
+        body: mobileDigest(JSON.stringify({ v: 1, ...signedInput })) };
+      proof.signature = sign('sha256', Buffer.from(mobileProofMessage(issuer, origin, owner.id, 'POST ' + route, proof)),
+        { key: keys.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+      return hubHttp(route, { origin, body, authorization: 'Bearer ' + owner.id,
+        'x-ra-hub-proof': Buffer.from(JSON.stringify(proof)).toString('base64url') });
+    };
+    const input = { action: 'run_command', params: { cwd: target.workspace, command: "printf 'owner\n' >> owner-command-proof.txt",
+      client_request_id: 'hub-owner-original-command' } };
+    const lookup = { action: 'operation_status', params: { action: input.action, client_request_id: input.params.client_request_id } };
+    assert.equal((await call({ ...input, target: src.id })).json.error, 'target_mismatch');
+    assert.equal((await call(input, lookup)).json.error, 'hub_admin_authentication_required');
+    const original = (await call(input)).json;
+    assert.equal(original.state, 'SUCCEEDED', JSON.stringify(original));
+    assert.equal((await call(lookup)).json.operation_id, original.operation_id);
+    const unrelated = await hubHttp('/api/command', { authorization: hubOperator.authorization, body: { v: 1, ...lookup, target: dst.id } });
+    assert.equal(unrelated.json.error, 'operation_not_found');
+    await setNode(dst.id, { inbound: 'read' });
+    try { assert.equal((await call(input)).json.error, 'node_inbound_read_only'); }
+    finally { await setNode(dst.id, { inbound: 'control' }); }
+    assert.equal(await store.revoke('owner', owner.id), true);
+    assert.equal((await call(lookup)).status, 401);
+    assert.equal(fs.readFileSync(targetFile('owner-command-proof.txt'), 'utf8'), 'owner\n');
+    t.diagnostic(JSON.stringify({ operation: original.operation_id, owner: 'signed Hub window', write_count: 1 }));
+  });
+
+  if (native) await t.test('Hub task submission returns an executable wait on the original task', async t => {
+    const sends = native.writes.length;
+    const request = control('submit_task', { app: 'opencode', project_path: target.workspace, session_policy: 'new',
+      prompt: 'Condition wait native test', client_request_id: 'hub-condition-task-fixture' });
+    const started = performance.now();
+    const accepted = await invoke(request);
+    const wait = accepted.next_call;
+    assert.equal(wait?.arguments.action, 'get_task', JSON.stringify(accepted));
+    assert.equal(wait.arguments.params.task_id, accepted.task_id);
+    assert.equal(wait.arguments.target, dst.id);
+    await until(() => native.writes.length === sends + 1, 'original native submission');
+    const waiting = invoke({ tool: wait.name, ...wait.arguments });
+    await delay(140);
+    native.complete(native.writes.at(-1));
+    const done = await waiting;
+    assert.equal(done.task_id, accepted.task_id, JSON.stringify(done));
+    assert.equal(done.state, 'COMPLETED');
+    assert.equal(done.next_call, undefined);
+    assert.equal(native.writes.length, sends + 1);
+    t.diagnostic(JSON.stringify({ label: 'hub_task_follow', request, accepted, wait, done,
+      e2e_ms: Math.round(performance.now() - started), native_writes: 1 }));
+  });
+
   if (native) await t.test('Hub HTTPS recovers a dropped submit result on the original task ledger', async () => {
+    const sends = native.writes.length;
     const local = await target.call('receiptListen');
     const direct = (action, params, tool) => directMcp(local.origin, local.token, action, params, tool);
     const http = httpClient(issuer, certificate);
@@ -627,7 +1103,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     const send = async params => {
       const response = await http('/mcp', { authorization: operator.authorization, accept: 'application/json, text/event-stream',
         body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ra_control',
-          arguments: { computer_id: dst.id, action: 'submit_task', params } } } });
+          arguments: { target: dst.id, action: 'submit_task', params } } } });
       assert.equal(response.status, 200);
       return JSON.parse(response.json.result.content[0].text);
     };
@@ -639,80 +1115,211 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     const fresh = await direct('operation_status', { action: 'submit_task', client_request_id,
       prepare_write: { ...prepare_write, prompt: 'new intent, reused key' } });
     assert.equal(fresh.error, 'operation_id_conflict');
-    assert.equal(native.writes.length, 1);
-    native.complete(native.writes[0]);
+    assert.equal(native.writes.length, sends + 1);
+    native.complete(native.writes.at(-1));
     await until(async () => (await direct('get_task', { task_id: returned.task_id })).state === 'COMPLETED', 'Hub task completed');
   });
 
-  await t.test('paired Hub cancels a direct OAuth transfer using its original upload identity', async () => {
-    const local = await target.call('receiptListen');
-    const direct = (action, params, tool) => directMcp(local.origin, local.token, action, params, tool);
-    await source.call('gatePacket', 9);
+  if (native) await t.test('Fusion dispatch, approval, continuation, delivery and cancellation use target Core over the signed Hub', async t => {
+    const before = native.writes.length;
+    const started = performance.now();
+    await setNode(src.id, { can_control_peers: true, peer_targets: [dst.id] });
+    const session = await source.call('receiptListen');
+    const start = fields => source.call('startFusionWorker', { target: dst.id, workspace: target.workspace,
+      client: session.client, paths: ['allowed.txt'], ...fields });
+    const stage = (attempt, predicate, label) => until(async () => {
+      const row = await source.call('fusionWorker', attempt);
+      assert(!['failed','unknown'].includes(row.status), JSON.stringify(row));
+      return predicate(row) && row;
+    }, label);
     try {
-      const original = await direct('transfer_file', { ...intent('large.dat', 'portable-cancel.dat'),
-        client_request_id: 'portable-transfer-original' }, 'ra_control');
-      const transfer_id = original.operation_id;
-      assert(transfer_id, JSON.stringify(original));
-      await source.event('packet-gated');
-      const live = await direct('operation_status', { operation_id: transfer_id });
-      assert.equal(live.current_transfer.offset, 8 * MiB);
-      const client_request_id = 'portable-transfer-cancel';
-      const prepare_write = { action: 'cancel', transfer_id };
-      const tickets = await direct('operation_status', { action: 'manage_transfer', client_request_id, prepare_write });
-      assert(tickets.write_ticket, JSON.stringify(tickets));
-      const params = { ...prepare_write, client_request_id, write_ticket: tickets.write_ticket };
-      const stopped = await invoke(control('manage_transfer', params));
-      assert(stopped.operation_id, JSON.stringify(stopped));
-      assert.equal(stopped.result.state, 'CANCELLED');
-      assert.equal((await direct('manage_transfer', { ...prepare_write, client_request_id }, 'ra_control')).operation_id, stopped.operation_id);
-      assert.equal((await direct('operation_status', { receipt_ticket: tickets.receipt_ticket })).operation_id, stopped.operation_id);
-      const cancelled = await direct('operation_status', { operation_id: transfer_id });
-      assert.equal(cancelled.state, 'CANCELLED');
-      assert.equal(cancelled.result.state, 'CANCELLED');
-      assert.equal(cancelled.current_transfer.state, 'CANCELLED');
-      assert.equal(fs.existsSync(targetFile('portable-cancel.dat')), false);
-    } finally { await source.call('releasePacket'); }
+      await target.call('dropSubmitResponse', 'queued');
+      const { attemptId: first } = await start({ onDemand: true, paths: [targetFile('allowed.txt')] });
+      const lost = await target.event('dropped-submit');
+      await until(() => native.writes.length === before+1, 'Fusion Core first native submission');
+      const message = native.writes.at(-1);
+      const nativeRow = [...native.sessions.values()].find(row => row.messages.some(item => item.info.id === message));
+      assert.match(nativeRow.info.id,/^ses_/);
+      assert(nativeRow.info.permission.some(rule=>rule.permission==='*'&&rule.action==='deny'));
+      assert(nativeRow.info.permission.some(rule=>rule.permission==='edit'&&rule.action==='ask'));
+      const approval = native.requestEdit(message, 'allowed.txt');
+      try { await stage(first, row => row.waiting?.id === approval, 'Fusion observes exact Core approval'); }
+      catch (error) {
+        t.diagnostic(JSON.stringify({ fusion: await source.call('fusionWorker', first),
+          core: await source.call('readFusionWorkerReceipt', first), native: native.requests.slice(-25) }));
+        throw error;
+      }
+      assert.equal(fs.existsSync(targetFile('allowed.txt')), false);
+      await assert.rejects(source.call('approveFusionWorker', { attemptId: first, requestId: 'unrelated' }), /审批/);
+      await target.call('dropOperationResponse', { action: 'approve_task', count: 2 });
+      const rejected = assert.rejects(source.call('approveFusionWorker', { attemptId: first, requestId: approval }), /operation_receipt_unconfirmed/);
+      const lostApproval = await target.event('dropped-operation');
+      assert.equal((await target.event('dropped-operation')).operation_id, lostApproval.operation_id);
+      await rejected;
+      assert.deepEqual(native.approvals, [{ id: approval, reply: 'once' }]);
+      const approvalEffect = row => row.effects.find(effect => effect.kind === 'native-input');
+      assert.equal(approvalEffect(await source.call('fusionWorker', first)).status, 'outcomeUnknown');
+      native.complete(message);
+      const original = await stage(first, row => row.status === 'awaiting_review', 'Fusion sees Core completion');
+      assert.equal(original.native.threadId,nativeRow.info.id);
+      assert.equal(original.result.text,'portable fixture passed');
+      await source.call('reconcileFusionWorker', first);
+      const recoveredApproval = approvalEffect(await source.call('fusionWorker', first));
+      assert.equal(recoveredApproval.status, 'done');
+      assert.equal(recoveredApproval.operationReceipt.operation_id, lostApproval.operation_id);
+      assert.equal(native.approvals.length, 1);
+      const receipt = await source.call('readFusionWorkerReceipt', first);
+      assert.equal(receipt.operation_id, lost.operation_id);
+      assert.equal(receipt.current_task.task_id, original.remoteTaskId);
+      if (lost.task_id) assert.equal(lost.task_id, original.remoteTaskId);
+      const { attemptId: second } = await start({ previous: first });
+      await until(() => native.writes.length === before+2, 'Fusion Core continued native submission');
+      const questionId = native.requestQuestion(native.writes.at(-1), 'Use the selected fixture output?');
+      const question = await stage(second, row => row.waiting?.id === questionId, 'Fusion observes the exact native question');
+      assert.equal(question.waiting.kind, 'question');
+      const questionCall = (await source.call('readFusionWorkerTask', second)).next_call;
+      assert.deepEqual(questionCall.required_fields, ['answers_json']);
+      assert.equal(questionCall.arguments.target, dst.id);
+      assert.equal(questionCall.arguments.params.request_id, questionId);
+      await source.call('answerFusionWorker', { attemptId: second, requestId: questionId, answers: [['confirmed']] });
+      assert.deepEqual(native.replies, [{ id: questionId, answers: [['confirmed']] }]);
+      await target.call('dropOperationResponse', { action: 'read_task_output' });
+      native.complete(native.writes.at(-1));
+      await target.event('dropped-operation');
+      const terminal = await until(async () => {
+        const row = await source.call('fusionWorker', second);
+        return row.remoteObservation?.state === 'COMPLETED' && row.remoteObservation.available === false && row;
+      }, 'confirmed terminal survives an unavailable output read');
+      assert.notEqual(terminal.status, 'unknown');
+      const result = await stage(second, row => row.status === 'awaiting_review', 'Fusion continuation completes');
+      assert.equal(result.native.threadId,original.native.threadId);
+      assert.equal(result.remoteObservation.available, true);
+      assert.notEqual(result.remoteTaskId,original.remoteTaskId);
+      assert.equal(nativeRow.messages.filter(item => item.info.role === 'user').length,2);
+      const delivery = await source.call('deliverFusionWorker', { attemptId: second, file: targetFile('allowed.txt'),
+        cwd: target.workspace, originalOperation: receipt.operation_id });
+      assert.equal(delivery.task, original.remoteTaskId);
+      assert.equal(delivery.file.sha256, sha('approved native edit\n'));
+      assert.equal(delivery.result.status, 'completed');
+      assert.equal(delivery.persisted.evidence[0].attemptId, second);
+      assert.equal(fs.readFileSync(targetFile('main-verified.txt'), 'utf8'), 'verified\n');
+      const { attemptId: third } = await start();
+      await stage(third, row => row.native, 'Fusion confirms native turn before cancel');
+      await target.call('dropOperationResponse', { action: 'cancel_task' });
+      await Promise.all([source.call('cancelFusionWorker', third), target.event('dropped-operation')]);
+      try { await stage(third, row => row.status === 'stopped', 'Fusion sees native cancel terminal'); }
+      catch (error) {
+        t.diagnostic(JSON.stringify({ fusion: await source.call('fusionWorker', third),
+          core: await source.call('readFusionWorkerReceipt', third), native: native.requests.slice(-25) }));
+        throw error;
+      }
+      assert.equal(native.requests.filter(row => row.endsWith('/abort')).length, 1);
+      assert.equal(native.writes.length, before+3);
+      t.diagnostic(JSON.stringify({ ms: Math.round(performance.now()-started), first, second, third,
+        operation: receipt.operation_id, task: original.remoteTaskId, nativeThread: original.native.threadId,
+        command: delivery.command, fileSha256: delivery.file.sha256 }));
+    } finally {
+      await setNode(src.id, { can_control_peers: false, peer_targets: ['*'] });
+    }
   });
 
-  await t.test('paired Hub resumes a direct OAuth transfer through its original source channel', async () => {
-    const local = await target.call('receiptListen');
-    const direct = (action, params, tool) => directMcp(local.origin, local.token, action, params, tool);
+  if (native) await t.test('Fusion keeps a Core rejection terminal and resumes observation after a target disconnect', async t => {
+    const before = native.writes.length;
+    await setNode(src.id, { can_control_peers: true, peer_targets: [dst.id] });
+    const session = await source.call('receiptListen');
+    const start = fields => source.call('startFusionWorker', { target: dst.id, workspace: target.workspace,
+      client: session.client, paths: ['allowed.txt'], ...fields });
+    const observe = (id, state, label) => until(async () => {
+      const row = await source.call('fusionWorker', id);
+      return state(row) && row;
+    }, label);
+    try {
+      const { attemptId: invalid } = await start({ paths: ['a'.repeat(321)] });
+      const failed = await observe(invalid, row => row.endedAt || row.status === 'unknown', 'settled invalid native scope');
+      assert.equal(failed.status, 'failed', JSON.stringify(failed));
+      assert.match(failed.operationReceipt.operation_id, /^[0-9a-f-]{36}$/);
+      assert.equal(failed.operationReceipt.state, 'FAILED');
+      assert.equal(failed.remoteTaskId, undefined);
+      assert.equal(native.writes.length, before);
+      const { attemptId: explicit } = await start({ mode: 'core' });
+      const running = await observe(explicit, row => row.native, 'explicit ordinary Core task acknowledged');
+      const thread = native.sessions.get(running.native.threadId);
+      assert.equal(thread.info.permission, undefined, 'ordinary Core submit retains native defaults');
+      execFileSync('/bin/sh', ['-c', "printf 'ordinary native fixture\\n' > ordinary-proof.txt"], { cwd: thread.info.directory });
+      assert.equal(fs.readFileSync(targetFile('ordinary-proof.txt'), 'utf8'), 'ordinary native fixture\n');
+      await target.call('release', { disconnect: true });
+      const offline = await observe(explicit, row => row.remoteObservation?.available === false, 'Fusion notes observation interruption');
+      assert.equal(offline.status, 'running');
+      await delay(3000);
+      assert(!((await source.call('fusionWorker', explicit)).endedAt));
+      await target.stop();
+      target = spawnRelay(targetHome, native.url);
+      assert.equal((await target.event('identity')).id, dst.id);
+      native.complete(running.native.messageId);
+      await connect(target);
+      const recovered = await observe(explicit, row => row.status === 'awaiting_review', 'Fusion rereads the same task after Relay and Core restart');
+      assert.equal(recovered.remoteTaskId, running.remoteTaskId);
+      assert.equal(native.writes.length, before + 1);
+      await assert.rejects(start({ mode: 'core', onDemand: true }), /fusion_hub_worker_target_required/);
+      await assert.rejects(source.call('dispatchUnapprovedWork', explicit), /未授权的远端 Worker 目标/);
+      t.diagnostic(JSON.stringify({ rejected: failed.operationReceipt, observed: offline.remoteObservation, recovered: recovered.remoteTaskId }));
+    } finally { await setNode(src.id, { can_control_peers: false, peer_targets: ['*'] }); }
+  });
+
+  if (native) await t.test('Fusion uses the existing Core capacity and rechecks a queued write after target policy changes', async t => {
+    const started = performance.now(), before = native.writes.length;
+    await setNode(src.id, { can_control_peers: true, peer_targets: [dst.id] });
+    const session = await source.call('receiptListen');
+    const start = () => source.call('startFusionWorker', { target: dst.id, workspace: target.workspace,
+      client: session.client, paths: ['allowed.txt'], access: 'read' });
+    const read = attemptId => source.call('readFusionWorkerReceipt', attemptId);
+    try {
+      const active = await Promise.all([start(), start(), start()]);
+      await until(() => native.writes.length === before + 3, 'Core fills its three native seats');
+      const { attemptId: queued } = await start();
+      const accepted = await until(async () => {
+        const receipt = await read(queued);
+        return receipt.current_task?.state === 'QUEUED' && receipt;
+      }, 'fourth Fusion task is queued in target Core');
+      await setNode(dst.id, { inbound: 'read' });
+      native.complete(native.writes[before]);
+      const denied = await until(async () => {
+        const receipt = await read(queued);
+        return ['FAILED','UNKNOWN','CANCELLED'].includes(receipt.current_task?.state) && receipt;
+      }, 'revoked queued task settles without a native write');
+      assert.equal(denied.operation_id, accepted.operation_id);
+      assert.equal(denied.current_task.task_id, accepted.current_task.task_id);
+      assert.equal(native.writes.length, before + 3);
+      for (const message of native.writes.slice(before + 1)) native.complete(message);
+      await until(async () => (await Promise.all(active.map(row => read(row.attemptId))))
+        .every(row => row.current_task?.state === 'COMPLETED'), 'already accepted turns remain observable');
+      await setNode(dst.id, { inbound: 'control' });
+      await until(async () => (await read(queued)).operation_id === accepted.operation_id, 'policy restoration keeps the original receipt');
+      assert.equal(native.writes.length, before + 3);
+      t.diagnostic(JSON.stringify({ ms: Math.round(performance.now()-started), capacity: 3, queued,
+        operation: accepted.operation_id, task: accepted.current_task.task_id, state: denied.current_task.state }));
+    } finally {
+      await setNode(dst.id, { inbound: 'control' });
+      await setNode(src.id, { can_control_peers: false, peer_targets: ['*'] });
+    }
+  });
+
+  await t.test('Hub manage_transfer cancels an in-flight Hub transfer and retains its original receipt', async () => {
     await source.call('gatePacket', 9);
-    const original = await direct('transfer_file', { ...intent('large.dat', 'portable-resume.dat'),
-      client_request_id: 'portable-resume-original' }, 'ra_control');
-    const transfer_id = original.operation_id;
-    assert(transfer_id, JSON.stringify(original));
-    await source.event('packet-gated');
-    await source.stop();
-    const paused = await until(async () => {
-      const row = await direct('operation_status', { operation_id: transfer_id });
-      return row.current_transfer?.state === 'PAUSED' && row;
-    }, 'original transfer paused');
-    assert.equal(paused.state, 'PAUSED');
-    assert.equal(paused.next_action, 'resume_transfer');
-    assert.equal(paused.result.offset, 8 * MiB);
-    assert.equal(fs.existsSync(targetFile('portable-resume.dat')), false);
-    source = childRelay(t, sourceHome);
-    await connect(source);
-    await until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id
-      && row.peer_access === 'control'), 'source control after restart');
-    const client_request_id = 'portable-transfer-resume', prepare_write = { action: 'resume', transfer_id };
-    const proof = await direct('operation_status', { action: 'manage_transfer', client_request_id, prepare_write });
-    assert(proof.write_ticket, JSON.stringify(proof));
-    const request = { ...prepare_write, client_request_id, write_ticket: proof.write_ticket };
-    const accepted = await invoke(control('manage_transfer', request));
+    const params = { ...intent('large.dat', 'hub-cancel.dat'), client_request_id: randomUUID() };
+    const accepted = await invoke(control('transfer_file', params));
     assert(accepted.operation_id, JSON.stringify(accepted));
-    const complete = await until(async () => {
-      const row = await direct('operation_status', { operation_id: transfer_id });
-      assert.notEqual(row.current_transfer?.state, 'FAILED', JSON.stringify(row));
-      return row.current_transfer?.state === 'COMPLETED' && row.current_transfer;
-    }, 'original transfer completed');
-    assert.equal(complete.sha256, sha(large));
-    readBack('portable-resume.dat', large);
-    const ino = fs.statSync(targetFile('portable-resume.dat'), { bigint: true }).ino;
-    const replay = await direct('manage_transfer', { ...prepare_write, client_request_id }, 'ra_control');
-    assert.equal(replay.operation_id, accepted.operation_id);
-    assert.equal(fs.statSync(targetFile('portable-resume.dat'), { bigint: true }).ino, ino);
+    await source.event('packet-gated');
+    assert.equal((await target.call('status', accepted.operation_id)).offset, 8 * MiB);
+    const cancelled = await invoke(control('manage_transfer', {
+      action: 'cancel', transfer_id: accepted.operation_id, client_request_id: 'hub-cancel-transfer',
+    }));
+    assert(cancelled.operation_id, JSON.stringify(cancelled));
+    assert.equal(cancelled.result.state, 'CANCELLED');
+    assert.equal((await target.call('status', accepted.operation_id)).state, 'CANCELLED');
+    assert.equal(fs.existsSync(targetFile('hub-cancel.dat')), false);
+    assert.deepEqual(temporary(), []);
+    await source.call('releasePacket');
   });
 
   await t.test('normal Hub HTTPS OAuth requires control and publishes the expected digest', async () => {
@@ -734,7 +1341,12 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
       }
       return JSON.parse(result.content[0].text);
     };
-    const request = control('transfer_file', { ...intent('binary.dat', 'oauth.dat'), client_request_id: randomUUID() });
+    await verifyDiscovery(observer, call);
+    const oauthTransfer = { target: dst.id, tool: 'ra_control', action: 'transfer_file', params: {
+      source_computer_id: src.id, source_path: './binary.dat', destination_path: 'oauth.dat',
+      client_request_id: randomUUID(),
+    } };
+    const request = oauthTransfer;
     assert.equal((await call(observer)(request)).error, 'insufficient_scope');
     const accepted = await call(operator)(request);
     assert.ok(accepted.operation_id, JSON.stringify(accepted));
@@ -744,12 +1356,23 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', { skip
     readBack('oauth.dat', small);
 
     await source.call('gatePacket', 9);
-    const pending = await call(operator)(control('transfer_file',
-      { ...intent('large.dat', 'oauth-revoked.dat'), client_request_id: randomUUID() }));
+    const pending = await call(operator)({ target: dst.id, tool: 'ra_control', action: 'transfer_file', params: {
+      source_computer_id: src.id, source_path: './large.dat', destination_path: 'oauth-revoked.dat',
+      client_request_id: randomUUID(),
+    } });
     assert.ok(pending.operation_id, JSON.stringify(pending));
     await source.event('packet-gated');
     assert.equal((await target.call('status', pending.operation_id)).offset, 8 * MiB);
-    assert.equal(store.revoke('oauth', operator.grant), true);
+    const initial = await call(operator)(lookup(pending.operation_id));
+    assert.equal(initial.current_transfer.state, 'RUNNING');
+    const observation = call(operator)({ tool: initial.next_call.name, ...initial.next_call.arguments,
+      params: { ...initial.next_call.arguments.params, wait_ms: 1200 } });
+    await delay(140);
+    assert.equal(await store.revoke('agent', operator.grant), true);
+    const denied = await observation;
+    assert(['authentication_required', 'device_pairing_revoked'].includes(denied.error), JSON.stringify(denied));
+    assert.equal(denied.current_transfer, undefined);
+    assert.equal(denied.next_call, undefined);
     await source.call('releasePacket');
     assert.equal((await state(pending.operation_id, 'FAILED')).error, 'transfer_authorization_lost');
     assert.equal(fs.existsSync(targetFile('oauth-revoked.dat')), false);
@@ -771,149 +1394,21 @@ test('agent block retries preserve the original offset and shrink only a timed-o
   assert.deepEqual(Buffer.concat(buffer), data);
 });
 
-test('signed direct peers use v3 without a phone session and revoke the original pairing', { skip: process.platform !== 'linux' }, async t => {
-  const root = fs.mkdtempSync(path.join(tmpdir(), 'direct-peer-'));
-  const native = process.env.RA_TEST_LINUX_LITE === '1' ? undefined : await startNativeSubmitFixture(t);
-  const a = childRelay(t, path.join(root, 'relay-a'));
-  const b = childRelay(t, path.join(root, 'relay-b'), native?.url);
-  t.after(async () => {
-    await Promise.all([a.stop(), b.stop()]);
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-  const [left, right] = await Promise.all([a.call('directListen'), b.call('directListen')]);
-  const call = (method, params, tool = 'ra_read') => a.call('directInvoke', { tool, action: method, computer_id: right.id, params });
-  assert.equal((await call('list_files', { path: '.' })).error, 'peer_target_unavailable');
-  await Promise.all([a.call('directPair', right), b.call('directPair', left)]);
-  const command = { cwd: b.workspace, command: 'printf "expected output"; exit 7', client_request_id: 'direct-command' };
-  const ran = await call('run_command', command, 'ra_control');
-  assert.equal(ran.result?.exit_code, 7, JSON.stringify(ran));
-  assert.equal(ran.result?.stdout, 'expected output');
-  assert.equal((await call('run_command', command, 'ra_control')).operation_id, ran.operation_id);
-  const original = '中文行和搜寻键\n'.repeat(5000);
-  const file = path.join(b.workspace, 'example.txt');
-  const wrote = await call('create_file', { path: file, content: original, client_request_id: 'direct-create' }, 'ra_control');
-  assert.equal(wrote.state, 'SUCCEEDED', JSON.stringify(wrote));
-  assert.equal(fs.readFileSync(file, 'utf8'), original);
-  const listing = await call('list_files', { path: b.workspace });
-  assert(listing.entries.some(entry => entry.name === 'example.txt'));
-  const slice = await call('read_file', { path: file, start_line: 275, end_line: 277 });
-  assert.match(slice.text, /搜寻键/);
-  assert.equal(slice.sha256, sha(original));
-  const found = await call('grep_files', { path: b.workspace, pattern: '搜寻键', max_matches: 2 });
-  assert.equal(found.matches.length, 2);
-  const escaped = await call('read_file', { path: path.resolve(b.workspace, '..', 'private') });
-  assert.equal(escaped.error, 'workspace_escape');
-  const saved = await call('save_file', { path: file, content: 'changed', expected_sha256: slice.sha256, client_request_id: 'direct-save' }, 'ra_control');
-  assert.equal(saved.state, 'SUCCEEDED', JSON.stringify(saved));
-  const data = randomBytes(2 * MiB + 175);
-  fs.writeFileSync(path.join(a.workspace, 'large.bin'), data);
-  const copy = await call('transfer_file', { source_computer_id: left.id, source_path: 'large.bin',
-    destination_path: 'copied.bin', client_request_id: 'direct-transfer' }, 'ra_control');
-  assert(copy.operation_id, JSON.stringify(copy));
-  await until(async () => {
-    const receipt = await call('operation_status', { operation_id: copy.operation_id });
-    assert(!['FAILED', 'CANCELLED'].includes(receipt.current_transfer?.state ?? receipt.state), JSON.stringify(receipt));
-    return receipt.current_transfer?.state === 'COMPLETED' || fs.existsSync(path.join(b.workspace, 'copied.bin'));
-  }, 'direct large transfer');
-  assert.equal(sha(fs.readFileSync(path.join(b.workspace, 'copied.bin'))), sha(data));
-  await t.test('signed direct Peer reads the same receipt after the caller loses its direct HTTP reply', async () => {
-    const local = await b.call('receiptListen');
-    const requestId = 'cross-route-direct-peer-recovery';
-    const input = { cwd: b.workspace, client_request_id: requestId, command: "printf 'once\\n' >> phase-e-peer.log" };
-    const issued = await directMcp(local.origin, local.token, 'operation_status', { action: 'run_command',
-      client_request_id: requestId, issue_receipt_ticket: true });
-    assert(issued.receipt_ticket, JSON.stringify(issued));
-    const ticket = { receipt_ticket: issued.receipt_ticket };
-    const id = await dropDirectResponse(local, input);
-    const got = await call('operation_status', ticket);
-    assert.equal(got.operation_id, id, JSON.stringify(got));
-    assert.equal(got.state, 'SUCCEEDED');
-    const fallback = await a.call('ticketFallback', { computer_id: right.id, params: ticket, hubError: 'device_disconnected' });
-    assert.equal(fallback.hubCalls, 1);
-    assert.equal(fallback.result.operation_id, id);
-    const denied = await a.call('ticketFallback', { computer_id: right.id, params: ticket, hubError: 'peer_grant_required' });
-    assert.equal(denied.result.error, 'peer_grant_required');
-    const flip = (issued.receipt_ticket[4] === 'A' ? 'B' : 'A') + issued.receipt_ticket.slice(5);
-    assert.equal((await call('operation_status', { receipt_ticket: issued.receipt_ticket.slice(0, 4) + flip })).error, 'operation_not_found');
-    const subdir = path.join(b.workspace, 'narrow');
-    fs.mkdirSync(subdir);
-    await b.call('directPair', { ...left, root: subdir });
-    assert.equal((await call('operation_status', ticket)).error, 'operation_not_found');
-    await b.call('directPair', left);
-    assert.equal((await call('operation_status', ticket)).operation_id, id);
-    assert.equal(fs.readFileSync(path.join(b.workspace, 'phase-e-peer.log'), 'utf8'), 'once\n');
-  });
-  if (process.env.RA_TEST_LINUX_LITE !== '1') {
-    await t.test('signed direct Peer preserves the original cancel operation and rejects a changed request ID', async () => {
-      const local = await b.call('receiptListen');
-      const { task } = await b.call('stagedCancelFixture');
-      const params = { task_id: task, client_request_id: 'stage-e-peer-cancel' };
-      const auth = await directMcp(local.origin, local.token, 'operation_status', { ...params, action: 'cancel_task', issue_cancel_ticket: true });
-      const denied = await call('cancel_task', { ...params, client_request_id: 'different', cancel_ticket: auth.cancel_ticket }, 'ra_control');
-      assert.equal(denied.error, 'invalid_receipt_reference');
-      const first = await call('cancel_task', { ...params, cancel_ticket: auth.cancel_ticket }, 'ra_control');
-      assert.equal(first.state, 'CANCELLED', JSON.stringify(first));
-      const otherRoute = await directMcp(local.origin, local.token, 'cancel_task', params, 'ra_control');
-      assert.equal(otherRoute.operation_id, first.operation_id);
-      assert.equal((await call('operation_status', { receipt_ticket: auth.receipt_ticket })).operation_id, first.operation_id);
-    });
-  }
-  if (native) await t.test('signed direct Peer recovers a lost submit without resending an ambiguous write', async scenario => {
-    const local = await b.call('receiptListen');
-    const prepare = async request => {
-      const { client_request_id, ...prepare_write } = request;
-      const issued = await directMcp(local.origin, local.token, 'operation_status',
-        { action: 'submit_task', client_request_id, prepare_write });
-      assert(issued.write_ticket && issued.receipt_ticket, JSON.stringify(issued));
-      return { ...request, write_ticket: issued.write_ticket, recovery_ticket: issued.receipt_ticket };
-    };
-    const narrow = path.join(b.workspace, 'narrow-submit');
-    fs.mkdirSync(narrow);
-    await b.call('directPair', { ...left, root: narrow });
-    const input = { app: 'opencode', prompt: 'Read only isolated fixture', project_path: narrow, session_policy: 'new',
-      client_request_id: 'portable-submit-after-lost-direct-response' };
-    const portable = await prepare(input);
-    let id;
-    try { id = await dropDirectResponse(local, portable, 'submit_task', 'ACKNOWLEDGED'); }
-    finally { scenario.diagnostic(JSON.stringify(native.requests)); }
-    assert.equal(native.writes.length, 1);
-
-    const recover = (params, hubError, unsent = false) => a.call('submitFallback',
-      { computer_id: right.id, params, hubError, unsent });
-    const recovered = await recover(portable, 'operation_receipt_unconfirmed');
-    assert.equal(recovered.hubCalls, 1);
-    assert.equal(recovered.result.operation_id, id, JSON.stringify(recovered));
-    assert.equal((await call('submit_task', portable, 'ra_control')).operation_id, id);
-    assert.equal(native.writes.length, 1);
-    native.complete(native.writes[0]);
-    await until(async () => {
-      const task = await directMcp(local.origin, local.token, 'get_task', { task_id: recovered.result.task_id });
-      return task.state === 'COMPLETED';
-    }, 'original portable task completion');
-    assert.equal((await directMcp(local.origin, local.token, 'read_task_output', { task_id: recovered.result.task_id })).output,
-      'portable fixture passed');
-
-    const mismatched = await recover({ ...portable, prompt: 'changed input with a valid ticket' }, 'operation_receipt_unconfirmed');
-    assert.equal(mismatched.result.state, 'UNKNOWN');
-    assert.equal(mismatched.result.operation_id, undefined);
-    const outside = await prepare({ ...input, project_path: b.workspace, client_request_id: 'portable-submit-outside-root' });
-    assert.equal((await call('submit_task', outside, 'ra_control')).error, 'operation_not_found');
-    assert.equal(native.writes.length, 1);
-    const untouched = await prepare({ ...input, client_request_id: 'portable-submit-unsent' });
-    const unconfirmed = await recover(untouched, 'operation_receipt_unconfirmed');
-    assert.equal(unconfirmed.result.state, 'UNKNOWN');
-    assert.equal(native.writes.length, 1);
-    const denied = await recover(untouched, 'peer_grant_required');
-    assert.equal(denied.result.error, 'peer_grant_required');
-    assert.equal(native.writes.length, 1);
-    const forwarded = await recover(untouched, 'device_disconnected', true);
-    assert.equal(forwarded.hubCalls, 1);
-    assert.equal(forwarded.result.state, 'ACKNOWLEDGED', JSON.stringify(forwarded));
-    assert.equal((await directMcp(local.origin, local.token, 'submit_task', untouched, 'ra_control')).operation_id,
-      forwarded.result.operation_id);
-    assert.equal(native.writes.length, 2);
-    assert.equal(new Set(native.writes).size, native.writes.length);
-  });
-  await b.call('directRevoke', left.id);
-  assert.equal((await call('list_files', { path: '.' })).error, 'peer_direct_authorization_required');
+test('standalone Relay is single-computer and rejects Hub cross-node target fields', async () => {
+  const { dispatchCompact } = await import('../../server/integrations/ra-mcp/compact.mjs');
+  const access = { device: { id: 'standalone-fixture' }, scope: 'ra:read ra:control', client: 'standalone-client' };
+  const read = JSON.parse((await dispatchCompact(access, 'ra_read', {
+    action: 'list_files', computer_id: 'bbbbbbbbbbbbbbbb', params: { path: '.' },
+  })).content[0].text);
+  assert.equal(read.error, 'invalid_args', JSON.stringify(read));
+  assert.deepEqual(read.fields, ['computer_id']);
+  assert.equal(read.field_scope, 'arguments');
+  const write = JSON.parse((await dispatchCompact(access, 'ra_control', {
+    action: 'transfer_file', computer_id: 'bbbbbbbbbbbbbbbb',
+    params: { source_computer_id: 'aaaaaaaaaaaaaaaa', source_path: 'source.bin',
+      destination_path: 'copy.bin', client_request_id: 'standalone-cross-node' },
+  })).content[0].text);
+  assert.equal(write.error, 'invalid_args', JSON.stringify(write));
+  assert.deepEqual(write.fields, ['computer_id']);
+  assert.equal(write.field_scope, 'arguments');
 });

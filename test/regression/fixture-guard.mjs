@@ -26,7 +26,8 @@ registerHooks({ load(url, context, next) {
       'export function urlKey() { throw new Error("Offline QA forbids URL credentials");');
     source = replaceOnce(source, "crypto.createHash('sha256').update(urlKey()).digest().subarray(0, 8).toString('hex')",
       '"mock-computer"');
-    source = replaceOnce(source, "readJson('devices.json', []).filter(d => d.publicKey)", ref + '.devices.slice()');
+    source = replaceOnce(source, "const readDeviceRecords = () => readJson('devices.json', []);",
+      'const readDeviceRecords = () => ' + ref + '.devices.slice();');
     source = replaceOnce(source, 'export function addDevice(name, group = {}) {',
       `export function addDevice(name) {
   const id = "mock-device-" + (${ref}.devices.length + 1);

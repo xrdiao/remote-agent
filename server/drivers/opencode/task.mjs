@@ -19,6 +19,7 @@ import { normalizeOpenCodeQuestions } from './questions.mjs';
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../agent/task-adapter.mjs';
 import { openCodeSignals } from './task-signals.mjs';
+import { checkScopedApproval, installTaskScope } from './task-scope.mjs';
 
 const modelName = /^[A-Za-z0-9._:-]+\/[A-Za-z0-9._:+-]+$/;
 const transportId = 'opencode:api';
@@ -119,7 +120,8 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
   }
   function receipt(binding, context, nativeRequestId, nativeMessageId, outcome, reason) {
     return { binding, outcome, reason, observedAt: Date.now(), operationId: context.operationId, nativeRequestId,
-      nativeMessageId, proof: evidence('submission', binding, { nativeRequestId, nativeMessageId }) };
+      nativeMessageId, nativeTurnId: nativeMessageId,
+      proof: evidence('submission', binding, { nativeRequestId, nativeMessageId, nativeTurnId: nativeMessageId }) };
   }
 
   async function send(binding, args, context) {
@@ -146,6 +148,10 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     authority(context, true);
     context.auth?.authorizeDispatch?.();
     context.auth?.beforeAction?.();
+    if (args.native_scope) {
+      state.forgetAutomatic(exact.threadId);
+      await installTaskScope(driver, exact, args.native_scope, opts(exact));
+    }
     prepareOpenCodeTaskSettings(state, { ...row, busy, waiting: '' }, args);
     const selected = state.selection(exact.threadId), actual = state.models.get(selected.key);
     if (!actual) throw new TaskAdapterError('temporarily_unavailable', 'native_setting_not_available');
@@ -155,7 +161,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       context.auth?.onApprovalInitialization?.(approvalInitialization);
     }
 
-    const commandMatch = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(args.message);
+    const commandMatch = !args.native_scope && /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(args.message);
     const commands = commandMatch && await readNative(driver.runtime.listCommands, exact);
     const command = commands && commands.find(item => item.name === commandMatch[1]);
     const compact = commandMatch?.[1] === 'compact' && !command;
@@ -294,7 +300,8 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const currentState = !native.available ? 'unknown' : cancellation ? 'cancelled' : completion ? 'completed' : failure ? 'failed'
       : native.waiting ? 'waiting' : native.busy ? 'running' : 'idle';
     const nativeRequestId = task?.native_request_id ?? query.operation_id;
-    return { binding: exact, state: currentState, nativeMessageId: precise ? messageId : undefined, observedAt: Date.now(),
+    const nativeTurnId = precise ? messageId : undefined;
+    return { binding: exact, state: currentState, nativeMessageId: nativeTurnId, nativeTurnId, observedAt: Date.now(),
       activeTurn: precise && native.currentTurn ? { nativeMessageId: messageId } : undefined,
       ...(safePending ? { pendingRequest: { kind: safePending.kind, requestId: safePending.id, native: safePending,
         nativeToolUseId: native.approvalEvidence.toolUseId } } : {}),
@@ -302,7 +309,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       notSubmitted: native.notSubmitted === true, dispatchOccupancy: native.dispatchOccupancy, dispatchLiveness,
       reason: native.reason || (!native.available ? 'native_info_unavailable' : ''),
       proof: evidence('observation', exact, { nativeMessageId: precise ? messageId : undefined,
-        nativeRequestId, requestId: safePending?.id, toolUseId: safePending && native.approvalEvidence.toolUseId,
+        nativeTurnId, nativeRequestId, requestId: safePending?.id, toolUseId: safePending && native.approvalEvidence.toolUseId,
         resultId: native.resultId }) };
   }
 
@@ -315,7 +322,8 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
   };
   const action = (kind, exact, context, nativeMessageId, outcome, requestId, reason, toolUseId) => ({
     action: kind, binding: exact, operationId: context.operationId, observedAt: Date.now(), outcome, requestId, reason,
-    nativeMessageId, proof: evidence(kind, exact, { requestId, nativeMessageId, toolUseId }),
+    nativeMessageId, nativeTurnId: nativeMessageId,
+    proof: evidence(kind, exact, { requestId, nativeMessageId, nativeTurnId: nativeMessageId, toolUseId }),
   });
   async function reply(binding, prepared, context) {
     const { binding: exact } = await verified(binding, context, true);
@@ -325,6 +333,10 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       mismatch('native_request_changed');
     authority(context, true);
     const { kind, request_id: id, decision } = options;
+    if (task.native_scope && kind === 'permission' && decision !== 'reject') {
+      await checkScopedApproval(driver, exact, task.native_scope, latest.request, opts(exact));
+      authority(context, true);
+    }
     const respond = kind === 'question' ? driver.control.answerQuestion : driver.control.approve;
     let ack;
     try { ({ nativeResult: ack } = await respond(exact, { id, decision, answers: latest.body?.answers }, { ...opts(exact), consume: true })); }
@@ -341,11 +353,12 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     const statuses = await readNative(driver.session.readStatus, exact);
     if (!['busy', 'retry'].includes(statuses?.[exact.threadId]?.type)) mismatch('cannot_prove_active_native_turn_for_cancel');
     return { binding: exact, supported: true, native: { native: exact.threadId, transport: transportId,
-      nativeMessageId: turn.receipt, previousMessageId: turn.previousMessageId } };
+      nativeMessageId: turn.receipt, turnId: turn.receipt, previousMessageId: turn.previousMessageId } };
   }
 
   return {
     contractVersion: TASK_ADAPTER_VERSION,
+    scopedExecution: !IS_WIN,
     async probeRuntime(context) {
       const ready = await connect().then(() => true, () => false);
       const entries = ready ? rows(context) : [];

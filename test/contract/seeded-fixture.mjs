@@ -86,13 +86,12 @@ export async function createFixture(external, { extended = false, fixtureHome, h
     async importSnapshot() {
       const { loadRustFusionSnapshot } = await import('../../server/core/fusion-store.mjs');
       const { owners } = await loadRustFusionSnapshot(api);
-      const { loadRustPeerJobs } = await import('../../server/core/peer-ledger.mjs');
-      const peer = await loadRustPeerJobs(api);
+      const archived = await api.request('operation_scan_external', { source: 'peer-native' });
       const { RustWorkspaceJournal } = await import('../../server/core/rust-workspace.mjs');
       const grants = new RustWorkspaceJournal(api);
       const activations = await grants.activations(device.id, legacy.origin);
       const work = await grants.work(device.id, legacy.origin, legacy.work);
-      return { fusion: owners[device.id], peer: peer[legacy.peer.grant + ':' + legacy.peer.id], activations, work };
+      return { fusion: owners[device.id], peer: archived.find(row => row.key === legacy.peer.grant + ':' + legacy.peer.id)?.job, activations, work };
     },
     call(method, params = {}, principal = 'mcp', authorizationRef = 'fixture') {
       if (method === 'hello') return api.request(method, { supported_versions: [1], ...params });

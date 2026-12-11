@@ -1,7 +1,7 @@
 import { toolPayload, toolResult } from '../../lib/mcp-tool-result.mjs';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 
-export const HUB_VERSION = 2;
+export const HUB_VERSION = 3;
 export const MAX_HUB_FRAME = 4 * 1024 * 1024;
 export const HUB_TRANSFER_BLOCK = 1024 * 1024;
 export const HUB_PENDING_LIMIT = 16;
@@ -10,6 +10,7 @@ export const HUB_FRAME_LIFETIME = 15000;
 export const hubSecret = () => randomBytes(24).toString('base64url');
 export const validHubSecret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32}$/.test(value);
 export const hubDigest = value => createHash('sha256').update(value).digest('hex');
+export const hubLocalActor = (deviceId, clientId) => hubDigest(JSON.stringify([deviceId, clientId]));
 export const validComputerId = value => typeof value === 'string' && /^[a-f0-9]{16}$/.test(value);
 export const validOperationId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 export const validHubRequestId = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value);
@@ -36,11 +37,16 @@ export const allowsPeerTool = (scope, tool) => validPeerScope(scope)
   && (tool === 'ra_read' || tool === 'ra_control' && scope === 'ra:read ra:control');
 export const hubObject = value => value && typeof value === 'object' && !Array.isArray(value);
 export const validPeerInvocation = value => hubObject(value)
-  && Object.keys(value).every(key => ['computer_id', 'tool', 'action', 'params'].includes(key))
-  && validComputerId(value.computer_id)
+  && Object.keys(value).every(key => ['computer_id', 'tool', 'action', 'params', 'delegation', 'local_actor', 'task_scope'].includes(key))
+  && (validComputerId(value.computer_id)
+    || value.computer_id === undefined && value.action === 'list_nodes' && value.tool === 'ra_read')
   && (value.tool === 'ra_read' || value.tool === 'ra_control')
   && isDesktopAction(value.action) && value.action.length <= 160
-  && (!Object.hasOwn(value, 'params') || hubObject(value.params));
+  && (!Object.hasOwn(value, 'params') || hubObject(value.params))
+  && (value.delegation === undefined || typeof value.delegation === 'string' && value.delegation.length <= 8192)
+  && (value.local_actor === undefined || /^[a-f0-9]{64}$/.test(value.local_actor))
+  && !(value.delegation && value.local_actor)
+  && (value.task_scope === undefined || validPeerScope(value.task_scope));
 export const hubPacket = value => toolResult(value, Boolean(value.error));
 export function routedSubmitLookup(invocation) {
   const params = invocation?.params;
@@ -49,7 +55,10 @@ export function routedSubmitLookup(invocation) {
       || typeof params.recovery_ticket !== 'string' || !params.recovery_ticket) return;
   const { write_ticket, recovery_ticket, ...receipt_request } = params;
   return { computer_id: invocation.computer_id, tool: 'ra_read', action: 'operation_status',
-    params: { receipt_ticket: recovery_ticket, receipt_request } };
+    params: { receipt_ticket: recovery_ticket, receipt_request },
+    ...(invocation.delegation && { delegation: invocation.delegation }),
+    ...(invocation.local_actor && { local_actor: invocation.local_actor }),
+    task_scope: 'ra:read' };
 }
 
 export function matchRoutedSubmitReceipt(invocation, packet) {

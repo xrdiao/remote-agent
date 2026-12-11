@@ -1,8 +1,11 @@
+import { readBody } from '../http/static.mjs';
+import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createHubAdmin } from './mobile-admin.mjs';
-import { MOBILE_BLOCK, MOBILE_CHANNELS, MOBILE_SOCKET_SIZE, mobilePath, mobileSocketData, mobileRequestHeaders,
+import { createHubAdmin, mobileDigest } from './mobile-admin.mjs';
+import { publicHubEvent } from './events.mjs';
+import { MOBILE_BLOCK, MOBILE_CHANNELS, MOBILE_SOCKET_SIZE, mobilePath, mobileSocketData, mobileDisplayCommand, mobileRequestHeaders,
   mobileResponseHeaders } from './mobile-protocol.mjs';
 import { hubDigest, hubSecret, validComputerId, validHubSecret, validOperationId } from './protocol.mjs';
 
@@ -10,31 +13,37 @@ const computerRoute = /^\/c\/([a-f0-9]{16})(\/api\/[^#]*|\/ws)$/;
 const unconfirmed = () => Object.assign(Error('hub_proxy_unconfirmed'), { status: 502 });
 const denied = (code, status) => Object.assign(Error(code), { status });
 
-export function createMobileGateway({ issuer, store, connection, deviceList, changed }) {
+export function createMobileGateway({ issuer, store, connection, deviceList, changed, authorizeNode, allowPair, events, command }) {
   const channels = new Map();
   const media = new Map();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MOBILE_SOCKET_SIZE });
-  const available = computer => {
+  const eventWss = new WebSocketServer({ noServer: true, maxPayload: 16384 });
+  const eventClients = new Set();
+  const available = (computer, required = 'read') => {
+    const error = authorizeNode(store.cli, store.computer(computer), required);
+    if (error) throw denied(error, error === 'target_offline' ? 503 : 403);
     const peer = connection(computer);
     if (!peer) throw denied('hub_target_offline', 503);
     if (peer.mobile !== 'enabled') throw denied(peer.mobile === 'disabled'
       ? 'hub_target_control_disabled' : 'hub_target_proxy_unsupported', 403);
     return peer;
   };
-  const open = (computer, admin, close) => {
-    const peer = available(computer);
+  const open = (computer, admin, close, required = 'read') => {
+    const peer = available(computer, required);
     if ([...channels.values()].filter(row => row.peer === peer).length >= MOBILE_CHANNELS
         || [...channels.values()].filter(row => row.admin.id === admin.id).length >= 32
         || channels.size >= 128) throw denied('hub_proxy_busy', 429);
     const id = randomUUID();
     const identity = { id: admin.id, public: admin.public, label: admin.label };
-    const row = { id, computer, admin, peer, close };
+    const row = { id, computer, admin, peer, close, required };
     channels.set(id, row);
     row.call = async (op, args) => {
-      if (!channels.has(id) || !authorization.active(admin) || available(computer) !== peer)
+      const access = op === 'socket_send' && !mobileDisplayCommand(args?.data) ? 'control' : required;
+      if (!channels.has(id) || !authorization.active(admin) || available(computer, access) !== peer)
         throw denied('hub_proxy_authorization_revoked', 403);
       const frame = await peer.request({ channel: id, op, admin: identity, ...args }, undefined, 'pwa_proxy');
-      if (!authorization.active(admin) || connection(computer) !== peer || !channels.has(id)) throw unconfirmed();
+      if (!authorization.active(admin) || connection(computer) !== peer || !channels.has(id)
+          || authorizeNode(store.cli, store.computer(computer), access)) throw unconfirmed();
       if (!frame) throw unconfirmed();
       if (frame.error) throw frame.error === 'hub_proxy_busy' ? denied(frame.error, 429)
         : frame.error === 'hub_target_control_disabled' ? denied(frame.error, 403) : unconfirmed();
@@ -50,17 +59,18 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
     for (const [ticket, grant] of media)
       if (grant.expires <= Date.now() || !authorization.active(grant.admin)) media.delete(ticket);
   };
-  const authorization = createHubAdmin({ issuer, store, changed,
-    status: () => ({
+  async function authorizationStatus() {
+    const [pending, enrollment_windows] = await Promise.all([store.pending(), store.enrollment.windows()]);
+    return {
       name: 'RA Hub',
       devices: deviceList().map(device => ({ ...device, pwa: connection(device.computer_id)?.mobile ?? 'unavailable',
         file_transfer: connection(device.computer_id)?.capabilities.file_transfer === true })),
-      pending: store.pending().map(({ public: key, id, kind, subject, label, scope }) => ({
-        id, kind, subject, label, scope, confirmation: key ? hubDigest(key).slice(0, 16) : id.slice(0, 8),
-      })),
-      clients: store.grants().map(({ id, client, scope }) => ({ id, client, scope })),
-      peer_grants: store.listPeerGrants(),
-    }),
+      pending, enrollment_windows,
+      principals: store.principals(),
+      clients: store.grants(),
+    };
+  }
+  const authorization = createHubAdmin({ issuer, store, changed, allowPair, status: authorizationStatus,
     revokeAdmin(id) {
       for (const row of [...channels.values()]) if (row.admin.id === id) { row.close(); row.release(); }
       purgeMedia();
@@ -75,8 +85,98 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
       return { url: '/c/' + computer_id + '/api/hub-media/' + ticket };
     },
   });
+  let publishing = false, publishPending = false;
+  const publishStatus = async () => {
+    if (!eventClients.size) return;
+    publishPending = true;
+    if (publishing) return;
+    publishing = true;
+    try {
+      while (publishPending && eventClients.size) {
+        publishPending = false;
+        const status = await authorizationStatus();
+        const epoch = events.epoch;
+        for (const client of eventClients) {
+          if (!authorization.active(client.admin)) {
+            client.ws.close(4403, 'hub_admin_authorization_revoked');
+            continue;
+          }
+          if (client.ws.readyState !== WebSocket.OPEN) continue;
+          if (client.ws.bufferedAmount > 256 * 1024) {
+            client.ws.close(4408, 'hub_event_backpressure');
+            continue;
+          }
+          try { client.ws.send(JSON.stringify({ type: 'snapshot', status, cursor: client.cursor, epoch })); }
+          catch { client.ws.terminate(); }
+        }
+      }
+    } catch {
+      for (const { ws } of eventClients) ws.close(1011, 'hub_status_unavailable');
+    } finally { publishing = false; }
+  };
+  eventWss.on('connection', (ws, req) => {
+    let client, unsubscribe, authenticating = false;
+    const timer = setTimeout(() => ws.close(4401, 'hub_admin_authentication_required'), 5000);
+    ws.on('error', () => {});
+    ws.once('close', () => {
+      clearTimeout(timer);
+      unsubscribe?.();
+      if (client) eventClients.delete(client);
+    });
+    ws.on('message', async raw => {
+      if (authenticating || raw.length > 16384) return ws.close(4400, 'invalid_hub_event_request');
+      authenticating = true;
+      let message;
+      try { message = JSON.parse(raw.toString()); } catch { return ws.close(4400, 'invalid_hub_event_request'); }
+      const cursor = message?.cursor ?? 0;
+      const epoch = message?.epoch ?? null;
+      if (message?.type !== 'auth' || !Number.isSafeInteger(cursor) || cursor < 0 ||
+          epoch !== null && (typeof epoch !== 'string' || epoch.length > 64))
+        return ws.close(4401, 'hub_admin_authentication_required');
+      const scope = 'WS ' + req.url + '\n' + JSON.stringify([cursor, epoch]);
+      const verified = authorization.proof(req, message.proof, message.token, scope);
+      if (!verified || !authorization.active(verified.admin)) return ws.close(4401, 'hub_admin_authentication_required');
+      clearTimeout(timer);
+      const visible = event => {
+        const actor = store.principal(verified.admin.id);
+        return actor && !authorizeNode(actor, store.computer(event.computer_id), 'read',
+          { historical: true, sourceKey: event.source_key });
+      };
+      const push = event => {
+        if (!authorization.active(client.admin)) return ws.close(4403, 'hub_admin_authorization_revoked');
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (ws.bufferedAmount > 256 * 1024) return ws.close(4408, 'hub_event_backpressure');
+        if (event.event_seq <= client.cursor) return;
+        client.cursor = event.event_seq;
+        try {
+          if (visible(event)) ws.send(JSON.stringify({ type: 'event', event: publicHubEvent(event), epoch: events.epoch }));
+          void publishStatus();
+        } catch { ws.terminate(); }
+      };
+      const live = [];
+      unsubscribe = events.subscribe(event => {
+        if (client) return push(event);
+        if (live.length >= 256) return ws.close(4408, 'hub_event_backpressure');
+        live.push(event);
+      });
+      try {
+        const currentEpoch = events.epoch;
+        const resumed = await events.replay(epoch === currentEpoch ? cursor : 0, visible, 4096);
+        const status = await authorizationStatus();
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (!authorization.active(verified.admin) || currentEpoch !== events.epoch)
+          return ws.close(4403, 'hub_admin_authorization_revoked');
+        client = { ws, admin: verified.admin, cursor: resumed.cursor };
+        eventClients.add(client);
+        ws.send(JSON.stringify({ type: 'snapshot', status, cursor: resumed.cursor,
+          epoch: currentEpoch, reset: epoch !== currentEpoch || Boolean(resumed.truncated),
+          events: resumed.events.filter(visible).slice(-80).map(publicHubEvent) }));
+        for (const event of live) push(event);
+      } catch { ws.terminate(); }
+    });
+  });
   async function handle(req, res, url) {
-    if (url.pathname.startsWith('/api/hub-admin/')) {
+    if (url.pathname.startsWith('/api/hub-window/')) {
       await authorization.handle(req, res, url);
       return true;
     }
@@ -102,6 +202,28 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
       authorization.json(req, res, 401, { error: 'hub_admin_authentication_required' });
       return true;
     }
+    if (req.method === 'POST' && path === '/api/command' && !mediaToken && command) {
+      const stop = new AbortController();
+      res.once('close', () => stop.abort());
+      const authorized = () => !stop.signal.aborted && authorization.active(verified.admin);
+      try {
+        const raw = await readBody(req, 224 * 1024);
+        if (!authorized() || mobileDigest(raw) !== verified.digest)
+          throw Error('hub_admin_authentication_required');
+        const input = JSON.parse(raw);
+        if (input?.target !== undefined && input.target !== computer) {
+          authorization.json(req, res, 400, { error: 'target_mismatch' });
+          return true;
+        }
+        const access = { device: { id: verified.admin.id }, client: 'hub-owner:' + hubDigest(verified.admin.public),
+          scope: 'ra:read ra:control' };
+        const result = await command(access, { ...input, target: computer }, { authorized, signal: stop.signal });
+        if (!res.destroyed) authorization.json(req, res, 200, toolPayload(result));
+      } catch (error) {
+        if (!res.destroyed) authorization.json(req, res, 400, { error: error instanceof SyntaxError ? 'invalid_command' : error.message });
+      }
+      return true;
+    }
     if (!mobilePath(req.method, path, Boolean(mediaToken))) {
       authorization.json(req, res, 403, { error: 'hub_proxy_path_forbidden' });
       return true;
@@ -110,7 +232,7 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
     let row;
     res.once('close', () => { stop.abort(); row?.release(); });
     try {
-      row = open(computer, verified.admin, () => res.destroy());
+      row = open(computer, verified.admin, () => res.destroy(), req.method === 'POST' ? 'control' : 'read');
       await row.call('http_open', { method: req.method, path, digest: verified.digest, headers: mobileRequestHeaders(req.headers) });
       if (req.method === 'POST') for await (const chunk of req) {
         for (let offset = 0; offset < chunk.length; offset += MOBILE_BLOCK) {
@@ -136,6 +258,14 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
     return true;
   }
   const upgrade = (req, socket, head) => {
+    if (req.url === '/api/hub-window/events') {
+      if (req.headers.host !== new URL(issuer).host || !authorization.origin(req) || eventWss.clients.size >= 32) {
+        socket.destroy();
+        return true;
+      }
+      eventWss.handleUpgrade(req, socket, head, ws => eventWss.emit('connection', ws, req));
+      return true;
+    }
     const route = computerRoute.exec(req.url);
     if (route?.[2] !== '/ws') return false;
     if (req.headers.host !== new URL(issuer).host || !authorization.origin(req) || wss.clients.size >= 128) {
@@ -177,10 +307,11 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
   };
   return {
     handle, upgrade,
+    changed: publishStatus,
     receive(peer, frame) {
       const row = channels.get(frame.channel);
       if (!row?.socket || row.peer !== peer) return;
-      if (!authorization.active(row.admin) || connection(row.computer) !== peer) {
+      if (!authorization.active(row.admin) || authorizeNode(store.cli, store.computer(row.computer), row.required) || connection(row.computer) !== peer) {
         row.close();
         row.release();
       } else if (frame.event === 'message' && mobileSocketData(frame.data)
@@ -194,7 +325,9 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
     },
     sweep() {
       purgeMedia();
-      for (const row of [...channels.values()]) if (!authorization.active(row.admin) || connection(row.computer) !== row.peer) {
+      for (const client of eventClients) if (!authorization.active(client.admin))
+        client.ws.close(4403, 'hub_admin_authorization_revoked');
+      for (const row of [...channels.values()]) if (!authorization.active(row.admin) || authorizeNode(store.cli, store.computer(row.computer), row.required) || connection(row.computer) !== row.peer) {
         row.close();
         row.release();
       }
@@ -202,7 +335,10 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
     close() {
       for (const row of [...channels.values()]) { row.close(); row.release(); }
       for (const socket of wss.clients) socket.terminate();
+      for (const socket of eventWss.clients) socket.terminate();
       wss.close();
+      eventWss.close();
+      eventClients.clear();
     },
   };
 }

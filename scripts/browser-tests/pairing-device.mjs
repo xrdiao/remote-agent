@@ -17,7 +17,7 @@ function ownerBatch(c, action, credential = '') {
   const auth = new URL('../../lib/auth.mjs', import.meta.url).href;
   const script = `import fs from 'node:fs';
     import path from 'node:path';
-    import { createPairing, consumePairing, DATA_DIR } from ${JSON.stringify(auth)};
+    import { createPairing, consumePairing, DATA_DIR, readState } from ${JSON.stringify(auth)};
     if (process.argv[1] === 'close') {
       process.stdout.write(JSON.stringify(consumePairing(fs.readFileSync(0, 'utf8'))));
     } else {
@@ -26,7 +26,7 @@ function ownerBatch(c, action, credential = '') {
         const batch = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (batch.expires > Date.now()) process.exit(2);
       }
-      process.stdout.write(JSON.stringify(createPairing(process.argv[2])));
+      process.stdout.write(JSON.stringify({ ...createPairing(process.argv[2]), localUrl: 'http://127.0.0.1:' + (process.env.PORT || new URL(readState().localUrl).port) }));
     }`;
   try {
     return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script, action, appUrl],
@@ -102,13 +102,13 @@ async function pairBrowser(c, chrome, guest, evidence, record, ownership, second
   try {
     approval = await openPage(chrome, c);
     const owner = approval.browser;
-    watchStatuses(owner, evidence, origin, ['/api/approval/decide', '/api/approval/close']);
-    const ownerUrl = new URL('approve.html', appUrl);
+    const ownerUrl = new URL('approve.html', batch.localUrl);
+    watchStatuses(owner, evidence, ownerUrl.origin, ['/api/approval/decide', '/api/approval/close']);
     ownerUrl.hash = batch.approval;
     try { await owner.cdp.send('Page.navigate', { url: ownerUrl.href }); }
     catch { throw new Error('机主配对页面导航失败'); }
-    const code = await owner.wait("document.getElementById('pairingCode')?.value", '机主窗口显示配对码');
-    c.check(code === batch.pairingCode, '机主页面显示本轮配对码');
+    const code = await owner.wait("document.getElementById('enrollmentLink')?.value", '机主窗口显示登记链接');
+    c.check(code === batch.link, '机主页面显示本轮登记链接');
     await guest.cdp.send('Page.bringToFront');
     await guest.cdp.send('Page.navigate', { url: appUrl });
     await guest.wait("document.getElementById('gateInput')?.placeholder && !document.getElementById('gateEntry').hidden", '新浏览器显示配对入口');
@@ -116,22 +116,6 @@ async function pairBrowser(c, chrome, guest, evidence, record, ownership, second
     await guest.fill('#gateInput', code);
     await guest.click('#gateBtn', { settle: false });
 
-    if (secondFactor) {
-      await guest.wait(() => httpStatuses(evidence, '/api/pair').length, '收到首次未附验证码的配对回执');
-      c.equal(httpStatuses(evidence, '/api/pair').join(','), '401', '已启用的 2FA 拒绝未附验证码的申请');
-      await guest.wait(`document.querySelector('#gate.open #gateInput.code:not([hidden])')?.placeholder === '000000'
-        && !authed && !pending?.requestId`, '真实 Authenticator 验证界面');
-      c.check(await owner.read("!document.querySelector('#requests .allow')"), '通过 2FA 前机主窗口没有本轮待批准申请');
-      await record('second-factor-challenge', { http: 401, guestUnpaired: true, approvalPending: false });
-      console.log('请在当前临时配对页面输入 Authenticator 当前有效的 6 位码并提交一次，窗口 90 秒。');
-      await guest.wait(() => httpStatuses(evidence, '/api/pair').length > 1, '机主现场提交 2FA 验证码', 90000,
-        () => Date.now() >= batch.expires ? new Unavailable('本轮机主配对窗口过期') : null).catch(error => {
-        if (error.message.startsWith('机主现场提交 2FA 验证码超时')) throw new Unavailable('未收到机主现场提交的 2FA 验证码');
-        throw error;
-      });
-      c.equal(httpStatuses(evidence, '/api/pair').join(','), '401,202', '真实 2FA 验证成功后中继才建立待批准申请');
-      await record('second-factor-accepted', { http: 202 });
-    }
     const request = await pendingGuest(guest, ownership);
     const selector = `#requests .allow[data-request=${JSON.stringify(request.id)}]`;
     const shown = await owner.wait(`document.querySelector(${JSON.stringify(selector)})?.closest('article')?.querySelector('.code').textContent`,
@@ -142,9 +126,18 @@ async function pairBrowser(c, chrome, guest, evidence, record, ownership, second
     await record('owner-pending', { request: request.id, matchingCode: true, screenshot: await captureOwnerStatus(owner, c.directory) });
     await owner.click(selector);
     await guest.cdp.send('Page.bringToFront');
+    if (secondFactor) {
+      await guest.wait(() => httpStatuses(evidence, '/api/enrollment/token').includes(401), '已批准请求需要 TOTP 兑换');
+      await guest.wait("document.querySelector('#gate.open #gateInput.code:not([hidden])')?.placeholder === '000000' && !authed",
+        '真实 Authenticator 验证界面');
+      await record('second-factor-challenge', { http: 401, guestUnpaired: true, approvalPending: false });
+      console.log('请在临时登记页面输入 Authenticator 的当前验证码，窗口 90 秒。');
+      await guest.wait(() => httpStatuses(evidence, '/api/enrollment/token').includes(200), '机主现场提交 2FA 验证码', 90000);
+      await record('second-factor-accepted', { http: 200 });
+    }
     const paired = await waitPaired(guest);
     await record('paired', paired);
-    if (!secondFactor) c.equal(httpStatuses(evidence, '/api/pair').join(','), '202', '配对码只提交一次且获得机主待批准回执');
+    c.equal(httpStatuses(evidence, '/api/enrollment/request').join(','), '202', '登记申请只提交一次且获得机主待批准回执');
     c.equal(httpStatuses(evidence, '/api/approval/decide').join(','), '200', '机主批准请求实际成功');
     return paired;
   } finally {
@@ -180,10 +173,10 @@ async function checkInvitationConsumed(c, chrome, link, evidence, origin) {
   let replay;
   try {
     ({ browser: replay } = await openPage(chrome, c, browserContextId));
-    watchStatuses(replay, evidence, origin, ['/api/entries/join'], 'replay');
+    watchStatuses(replay, evidence, origin, ['/api/enrollment/request'], 'replay');
     await openInvitation(replay, link);
-    await replay.wait(() => httpStatuses(evidence, '/api/entries/join', 'replay').length, '另一临时上下文收到邀请再次消费回执');
-    c.equal(httpStatuses(evidence, '/api/entries/join', 'replay').join(','), '401', '已消费的同一链接在另一临时上下文被拒绝');
+    await replay.wait(() => httpStatuses(evidence, '/api/enrollment/request', 'replay').length, '另一临时上下文收到邀请再次消费回执');
+    c.equal(httpStatuses(evidence, '/api/enrollment/request', 'replay').join(','), '401', '已消费的同一链接在另一临时上下文被拒绝');
     await replay.wait(`document.querySelector('#gate.open #gateMsg.err')?.textContent
       && !pending && !authed && loadComputers().length === 0`, '再次消费的上下文仍处于未配对状态');
   } finally {
@@ -207,13 +200,13 @@ async function pairOnline(c, chrome, guest, evidence, record, ownership) {
       && document.getElementById('entryInviteLink')?.value`, '设备管理显示新生成的在线邀请链接');
     const link = new URL(invitation, appUrl);
     c.check(link.origin === origin && link.pathname === new URL(appUrl).pathname
-      && /^#entry=[\w-]{43}\.[\w-]{43}$/.test(link.hash), '邀请指向本轮中继页面和一次性入口');
+      && /^#enroll=[\w-]+$/.test(link.hash), '邀请指向本轮中继页面和一次性入口');
     await record('online-invited', { group });
 
     await guest.cdp.send('Page.bringToFront');
     await openInvitation(guest, link.href);
-    await guest.wait(() => httpStatuses(evidence, '/api/entries/join', 'guest').length, '独立临时上下文消费邀请回执');
-    c.equal(httpStatuses(evidence, '/api/entries/join', 'guest').join(','), '200', '独立临时上下文实际消费一次在线邀请');
+    await guest.wait(() => httpStatuses(evidence, '/api/enrollment/request', 'guest').length, '独立临时上下文消费邀请回执');
+    c.equal(httpStatuses(evidence, '/api/enrollment/request', 'guest').join(','), '202', '独立临时上下文实际消费一次在线邀请');
     const request = await pendingGuest(guest, ownership);
     await guest.phoneViewport();
     c.check(await guest.read('!authed && loadComputers().length === 0'), '机主批准前临时上下文保持未配对');
@@ -240,8 +233,8 @@ async function pairOnline(c, chrome, guest, evidence, record, ownership) {
       if (await guest.read("typeof pending !== 'undefined' && pending?.requestId && !document.getElementById('gateRetry')?.hidden")) {
         await guest.cdp.send('Page.bringToFront');
         await guest.click('#gateRetry');
-        await guest.wait(() => httpStatuses(evidence, '/api/entries/cancel', 'guest').length, '本轮未结束的在线申请已取消');
-        c.equal(httpStatuses(evidence, '/api/entries/cancel', 'guest').join(','), '200', '在线未结束申请取消成功');
+        await guest.wait(() => httpStatuses(evidence, '/api/enrollment/cancel', 'guest').length, '本轮未结束的在线申请已取消');
+        c.equal(httpStatuses(evidence, '/api/enrollment/cancel', 'guest').join(','), '200', '在线未结束申请取消成功');
         await record('online-cancelled', { http: 200 });
       }
     } finally {
@@ -312,7 +305,7 @@ export async function runPairingDevice(c, flow = 'pairingDevice') {
   try {
     ({ browserContextId } = await chrome.send('Target.createBrowserContext'));
     ({ browser: guest } = await openPage(chrome, c, browserContextId));
-    watchStatuses(guest, evidence, origin, ['/api/pair', '/api/entries/join', '/api/entries/status', '/api/entries/cancel',
+    watchStatuses(guest, evidence, origin, ['/api/enrollment/request', '/api/enrollment/token', '/api/enrollment/status', '/api/enrollment/cancel',
       '/api/me', '/api/devices'], online ? 'guest' : undefined);
     const paired = online ? await pairOnline(c, chrome, guest, evidence, record, ownership)
       : await pairBrowser(c, chrome, guest, evidence, record, ownership, secondFactor);

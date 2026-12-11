@@ -10,7 +10,7 @@ import { publishTaskEvent } from '../core/driver.mjs';
 import { FusionAgent } from './agent.mjs';
 import { fusionWorkerPeerTools } from './peer-tools.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
-import { remotePeerProject, remotePeerCatalog } from './remote-peer.mjs';
+import { hubWorkerTarget, resolveHubWorkerTarget } from './hub-worker.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
@@ -25,6 +25,7 @@ import { fusionState, stateOfFusionRun, fusionEvent, fusionEffect, commitFusion,
 
 function recordAttemptResult(attempt, result, fields, startedAt) {
   Object.assign(attempt, fields, { result: { text: result.text, completed: result.completed, error: result.error || '' },
+    ...(result.operationReceipt && { operationReceipt: result.operationReceipt }),
     durationMs: (fields.endedAt || Date.now()) - (startedAt || attempt.created) });
   if (attempt.nativeTerminal) delete attempt.nativeTerminal.text;
 }
@@ -139,8 +140,9 @@ export class FusionRunner {
     if (!this.controller.context || this.controller.profileReady === false)
       throw new Error('Fusion 主会话的原生工具尚未就绪，请在当前轮次结束后重试');
   }
-  async submitGoal({ workId, title, prompt, requestId, batch, peerGrants }) {
+  async submitGoal({ workId, title, prompt, requestId, batch, peerGrants, workerTargets }) {
     const run = this.run;
+    const placements = batch && await this.workerPlacements(batch.tasks, { peerGrants });
     const result = this.commit(next => {
       const prior = next.attempts.find(row => row.externalRequestId === requestId);
       if (prior) return { run_id: run.id, work_id: prior.workId, attempt_id: prior.id, status: prior.status };
@@ -157,14 +159,15 @@ export class FusionRunner {
           confirmed: true, requiresConfirmation: false, created: Date.now() };
         work = { id: randomUUID(), title: title || Array.from(prompt.trim().split(/\r?\n/)[0]).slice(0, 80).join(''),
           goal: prompt, project: next.project, created: Date.now(), status: 'running', plans: [plan], planId: plan.id,
-          deliveries: [], candidate: null, ...(peerGrants && { peerGrants }) };
+          deliveries: [], candidate: null, ...(peerGrants && { peerGrants }),
+          ...(workerTargets && { workerTargets }) };
         next.works.push(work);
       } else {
         work.status = 'running';
       }
       delete next.reviewBlock;
       if (batch) {
-        const dispatched = dispatchFusionTasks(next, work, { tasks: batch.tasks }, null, this.agent.providers);
+        const dispatched = dispatchFusionTasks(next, work, { tasks: batch.tasks }, null, this.agent.providers, placements);
         const receipt = { run_id: run.id, work_id: work.id, batch_id: dispatched.batchId,
           attempts: dispatched.tasks, status: 'queued' };
         work.initialBatch = { requestId, receipt };
@@ -176,9 +179,10 @@ export class FusionRunner {
         workExecutions: [{ workId: work.id, planId: work.planId, confirmed: true, at: Date.now() }],
         prompt: '用户目标与授权资源\n'
           + JSON.stringify({ workId: work.id, goal: prompt, requestId: attempt.id, project: next.project.root,
-            ...(work.peerGrants && { peerComputers: work.peerGrants }),
-            remoteTargets: Object.entries(next.workerTargets ?? {}).map(([target, value]) => ({
-              target, computer: remotePeerProject(value.project)?.target, root: value.project.root, app: value.app, model: value.model,
+            ...(work.peerGrants && { authorizedPeers: work.peerGrants }),
+            remoteTargets: Object.entries(work.workerTargets ?? {}).map(([target, value]) => ({
+              target, computer: hubWorkerTarget(value.project), root: value.project.root, app: value.app, model: value.model, effort: value.effort,
+              mode: value.mode,
               collaboration: 'next_turn_inbox',
             })),
             executors: next.capabilities.filter(row => row.available).slice(0, 6).map(row => {
@@ -202,6 +206,10 @@ export class FusionRunner {
     await stateOfFusionRun(run).flush();
     this.wake();
     return result;
+  }
+  workerPlacements(specs, work) {
+    return Promise.all(specs.map(spec => spec?.target && typeof spec.target === 'object'
+      ? resolveHubWorkerTarget(spec.target, this.agent.hubCommands(this.run), undefined, 'scoped', work?.peerGrants ?? []) : null));
   }
   async control(action, native) {
     const run = this.run, key = fusionActor(run, native);
@@ -231,6 +239,8 @@ export class FusionRunner {
         && run.works.some(row => row.id === actor.workId && !['stopped', 'stopping', 'completed'].includes(row.status));
       const channel = fusionWorkerPeerTools({ grants: work.peerGrants, access: 'write', transport,
         deviceId: run.deviceId, clientId: run.externalAuthority.principal_id,
+        delegation:run.externalAuthority.hub_grant,
+        refreshAuthority:()=>this.authorizeDispatch?.(run.externalAuthority,'fusion_submit',true),
         local: { id: 'main:' + work.id, root: work.project.root, scope: plan.scope }, authorized,
         audit: entry => this.commit(next => {
           const attempt = next.attempts.find(row => row.id === actor.attemptId);
@@ -273,22 +283,10 @@ export class FusionRunner {
           this.commit(next => next.capabilities.unshift(...snapshots));
         }
       }
-      if (work && remotePeerProject(work.project)) {
-        const target = await remotePeerCatalog(work.project);
-        const executions = action.action === 'dispatch' ? (Array.isArray(action.tasks) ? action.tasks.map(row => row.execution) : []) : [action.execution];
-        if (executions.some(row => row?.app !== target.app || row?.model !== target.model || row?.effort !== ''))
-          throw new Error(`远端模型须使用目标原生已确认的 ${target.app}/${target.model}，effort 填空字符串；先读取 workId=${work.id} 的 remoteExecution，再派工。`);
-      }
     }
-    let result = applyFusionControl(run, action, native, { providers: this.agent.providers });
-    const remoteWork = ['create_work', 'read_workspace'].includes(action.action)
-      ? run.works.find(row => row.id === (action.workId || result.workId)) : null;
-    if (remoteWork && remotePeerProject(remoteWork.project)) {
-      let remoteExecution;
-      try { remoteExecution = { ...await remotePeerCatalog(remoteWork.project), collaboration: 'next_turn_inbox' }; }
-      catch (error) { remoteExecution = { ready: false, error: error.message }; }
-      result = { ...result, remoteExecution: { ...remoteExecution, read: { action: 'read_workspace', workId: remoteWork.id }, basis: '远端仅使用目标原生已确认的默认模型；本机 list_models 不适用于远端。成本未知。' } };
-    }
+    const placements = !previous && action.action === 'dispatch' && Array.isArray(action.tasks)
+      ? await this.workerPlacements(action.tasks, run.works.find(row => row.id === action.workId)) : undefined;
+    let result = applyFusionControl(run, action, native, { providers: this.agent.providers, placements });
     if (run.projectScoped && ['dispatch', 'continue_task', 'deliver'].includes(action.action)) {
       await stateOfFusionRun(run).flush();
       this.wake();
@@ -535,7 +533,7 @@ export class FusionRunner {
     };
     // A persisted preparing attempt already owns its seat. Continue it under
     // the original attempt and creation IDs even if the app is full.
-    const localWorker = !main && !remotePeerProject(fusionWorkerProject(work(), task()));
+    const localWorker = !main && !fusionWorkerProject(work(), task()).host;
     const dispatch = !recovering && localWorker && row.status !== 'preparing'
       ? { id: attemptId, app: row.app, project: main ? run.project.id : work().project.id, order: row.created, owner: run.deviceId }
       : undefined;
@@ -558,7 +556,7 @@ export class FusionRunner {
       if (run.projectScoped) assertScopedFusionProject(run.project);
     };
     const claim = () => {
-      if (!recovering) assertAuthorized();
+      if (!recovering && run.projectScoped) assertScopedFusionProject(run.project);
       if (dispatch) {
         if (dispatchRecovery(row.app)) return false;
         const binding = run.bindings.find(value => value.id === attempt().bindingId);
@@ -572,6 +570,8 @@ export class FusionRunner {
               const waiting = next.attempts.find(value => value.id === attemptId);
               waiting.capacityWait = { at: Date.now(), inUse, limit,
                 sources: sources.filter(source => source.holderCount).map(({ source, holderCount }) => ({ source, holderCount })) };
+              saveFusionTerminalEvent(next, waiting, { type: 'blocked', state: 'dispatch_capacity_full',
+                occurrence: 'dispatch_capacity_full', at: waiting.capacityWait.at, deliveries: {} });
             });
             capacityChecked = true;
             publishFusionTaskEvent(run, attempt(), 'blocked', 'dispatch_capacity_full', 'dispatch_capacity_full');
@@ -593,6 +593,8 @@ export class FusionRunner {
             throw Object.assign(new Error('工作项等待用户确认'), { awaitingUser: true });
           throw Object.assign(new Error('未提交的 Fusion 任务已取消'), { cancelled: true });
         }
+        if(!recovering&&run.externalAuthority&&await this.authorizeDispatch?.(run.externalAuthority,'fusion_submit',true)!==true)
+          throw Error('durable_dispatch_not_authorized');
         return this.agent.execute(run, attemptId, attempt().prompt, recovering, () => {
           if (this.writeBlocked || this.closed) throw new Error('Fusion 执行已暂停');
           if (!recovering) assertAuthorized();
@@ -648,8 +650,10 @@ export class FusionRunner {
         row.status = next.tasks.find(value => value.id === row.taskId).status = 'queued';
         const effect = next.effects.find(value => value.kind === 'execute' && value.data.attemptId === attemptId);
         if (effect) effect.status = 'pending';
+        saveFusionTerminalEvent(next, row, { type: 'blocked', state: 'awaiting_user',
+          occurrence: 'awaiting_user', at: Date.now(), deliveries: {} });
       });
-      publishFusionTaskEvent(this.run, attempt, 'blocked', 'awaiting_user', 'awaiting_user');
+      publishFusionTaskEvent(this.run, this.run.attempts.find(value => value.id === attemptId), 'blocked', 'awaiting_user', 'awaiting_user');
       return;
     }
     const unknown = !error.cancelled && !error.nativeRejected && attempt.submission !== 'not_submitted';
@@ -669,6 +673,9 @@ export class FusionRunner {
       if (failedEvent) saveFusionTerminalEvent(next, row, {
         type: 'failed', state: 'failed', occurrence: 'failed', at: row.endedAt, deliveries: {},
       });
+      if (!error.cancelled && !unknown && !error.creationUnknown && error.message === 'native_task_approval_initialization_blocked')
+        saveFusionTerminalEvent(next, row, { type: 'blocked', state: 'approval_initialization_blocked',
+          occurrence: 'approval_initialization_blocked', at: Date.now(), deliveries: {} });
       if (main && !error.cancelled) {
         delete next.reviewBlock;
         next.status = next.stopRequested ? 'stopping' : 'blocked';
@@ -677,7 +684,7 @@ export class FusionRunner {
     });
     if (!error.cancelled && !unknown && !error.creationUnknown) {
       if (error.message === 'native_task_approval_initialization_blocked')
-        publishFusionTaskEvent(this.run, attempt, 'blocked', 'approval_initialization_blocked', 'approval_initialization_blocked');
+        publishFusionTaskEvent(this.run, this.run.attempts.find(value => value.id === attemptId), 'blocked', 'approval_initialization_blocked', 'approval_initialization_blocked');
       else {
         const saved = this.run.attempts.find(value => value.id === attemptId);
         const event = fusionOutboxEvent(this.run, saved);
@@ -890,6 +897,7 @@ export class FusionRunner {
   async reconcile() {
     const run = this.run;
     await this.settlePersistedTerminals();
+    await this.agent.reconcileRemoteEffects?.(run);
     const unresolved = run.attempts.filter(row => row.status === 'unknown' && row.bindingId
       && row.submission !== 'not_submitted' && !row.endedAt);
     if (!unresolved.length) return this.reconcileStale();
@@ -1006,6 +1014,7 @@ export class FusionRunner {
     });
     this.recoveringFromDisk = false;
     await this.settlePersistedTerminals();
+    await this.agent.reconcileRemoteEffects?.(run);
     const unfinished = run.attempts.filter(unfinishedFusionAttempt);
     const legacyStops = unfinished.filter(row => row.status === 'stopping' && row.stopRequested === undefined);
     if (legacyStops.length) this.commit(next => {
