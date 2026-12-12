@@ -321,6 +321,9 @@ export function fusionReviewKey(controller, items) {
   return crypto.createHash('sha256').update(JSON.stringify([items.map(row => [row.attemptId, row.waitingFor]),
     controller.events.findLast(row => row.type === 'user_input')?.id])).digest('hex');
 }
+// Older workbenches persisted the first provider's name for the same receipt.
+export const fusionNativeReceipt = data => data.nativeReceipt ?? data.codexReceipt;
+
 export function fusionAttemptWorkIds(controller, attempt) {
   if (attempt.kind !== 'main') return attempt.workId ? [attempt.workId] : [];
   return [...new Set([attempt.workId, ...(attempt.workExecutions || []).map(row => row.workId),
@@ -328,6 +331,13 @@ export function fusionAttemptWorkIds(controller, attempt) {
       .map(row => row.result.workId || controller.tasks.find(task => task.id === row.result.taskId)?.workId),
     ...controller.events.filter(row => attempt.eventIds?.includes(row.id)).map(row => row.data.workId),
   ].filter(Boolean))];
+}
+// A later attempt supersedes a refusal only for the work it actually covers.
+export function fusionUnsentMainFailure(run, workId) {
+  const attempt = run.attempts.findLast(row => row.kind === 'main'
+    && fusionAttemptWorkIds(run, row).includes(workId));
+  if (attempt?.status === 'failed' && attempt.endedAt && attempt.submission === 'not_submitted'
+      && !attempt.acceptedAt && !attempt.native?.turnId && !attempt.native?.messageId && attempt.error) return attempt;
 }
 export function fusionSummary(controller) {
   // The overview response is available to paired clients. Never publish the

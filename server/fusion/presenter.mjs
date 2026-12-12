@@ -1,7 +1,8 @@
 import { getFusionProvider } from '../agents/registry-access.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
-import { fusionSummary, fusionAttemptWorkIds, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
-import { collaborationMessages } from './collaboration.mjs';
+import { fusionSummary, fusionAttemptWorkIds, fusionUnsentMainFailure, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
+import { collaborationMessages, collaborationReceipt } from './collaboration.mjs';
+import { fusionRouteCapabilities, fusionWorkerCollaboration } from './provider-contract.mjs';
 import { fusionPendingReviews } from './control.mjs';
 import { fusionAttention } from './attention.mjs';
 import { indexFusionRun } from './run-index.mjs';
@@ -72,7 +73,7 @@ function fusionWorkPhase(run, work, tasks, attention) {
       || run.attempts.some(attempt => attempt.kind === 'main' && attempt.status === 'unknown' && !attempt.endedAt && fusionAttemptWorkIds(run, attempt).includes(work.id)))
     return 'blocked';
   if (tasks.some(task => ['queued', 'preparing', 'submitting', 'running', 'stopping'].includes(task.status))) return 'executing';
-  if (run.status === 'blocked') return 'blocked';
+  if (run.status === 'blocked' || work.status === 'running' && fusionUnsentMainFailure(run, work.id)) return 'blocked';
   if (tasks.length) return 'verifying';
   return 'planning';
 }
@@ -104,11 +105,13 @@ function controllerView(run, tasks, index, runner, attention) {
       : unknown ? 'err' : executing.length || preparing ? 'run' : failedReview ? 'err'
         : run.works.length && run.works.every(row => row.status === 'completed') ? 'done' : pending.length ? 'run' : 'idle';
   const binding = run.bindings.find(row => row.id === bindingId);
-  const target = binding && getFusionProvider(binding.app)?.windowId === binding.windowId ? {
+  const provider = getFusionProvider(app);
+  const target = binding && provider?.windowId === binding.windowId ? {
     computer: run.computer, win: binding.app, windowId: binding.windowId, threadId: binding.threadId,
     project: { root: binding.project.root, host: binding.host || '' },
   } : null;
-  return { ...fusionSummary(run), ...(failure || runner?.writeBlocked ? { blockedReason: 'Fusion 状态写入失败，请检查 Relay 日志并继续核对' } : {}), main: { app, model, effort, bindingId, windowId, preparing, error, target },
+  return { ...fusionSummary(run), ...(failure || runner?.writeBlocked ? { blockedReason: 'Fusion 状态写入失败，请检查 Relay 日志并继续核对' } : {}), main: { app, model, effort, bindingId, windowId, preparing, error, target,
+      ...(provider && { capabilities: fusionRouteCapabilities(provider) }) },
     overview: { state, counts, apps: [...new Set([app, ...tasks.map(row => row.app)].filter(Boolean))], attention,
       current } };
 }
@@ -122,6 +125,53 @@ export function fusionWorkflowAttention(run, workId, runner = fusionRuntime.runn
   const workIds = new Set(works.map(work => work.id));
   return { works, workIds, attention: fusionAttention(run).filter(row => !row.workId || workIds.has(row.workId)),
     nativeInteractions: nativeInteractions(run, runner, workIds) };
+}
+
+function fusionNativeAgentGroups(run, workIds, providers) {
+  const bindings = new Map(run.bindings.filter(row => row.role === 'main' && !row.remote && !row.host && !row.project?.host)
+    .map(binding => [binding.id, binding]));
+  const groups = new Map();
+  for (const attempt of run.attempts.filter(row => row.kind === 'main' && row.native?.turnId).reverse()) {
+    const binding = bindings.get(attempt.bindingId);
+    if (!binding || attempt.native.threadId !== binding.threadId) continue;
+    const works = fusionAttemptWorkIds(run, attempt);
+    if (!works.some(id => workIds.has(id))) continue;
+    const provider = providers(binding.app);
+    if (!provider?.observeNativeAgents || provider.windowId !== binding.windowId) continue;
+    const group = groups.get(binding.id) ?? { binding, provider, turns: new Map() };
+    groups.set(binding.id, group);
+    const { turnId } = attempt.native;
+    const entry = group.turns.get(turnId) ?? new Set();
+    for (const work of works) entry.add(work);
+    group.turns.set(turnId, entry);
+  }
+  return [...groups.values()];
+}
+
+function nativeAgentRows({ binding, turns }, observed) {
+  return [...turns].flatMap(([turnId, works]) => {
+    const agents = observed.get(turnId);
+    if (agents && !agents.length) return [];
+    return [{ app: binding.app, thread_id: binding.threadId, turn_id: turnId, work_ids: [...works],
+      status: agents ? 'observed' : 'unknown', agents: agents ?? [] }];
+  });
+}
+
+export async function fusionNativeAgentObservations(run, workIds, { providers = getFusionProvider, cachedOnly = false } = {}) {
+  const groups = fusionNativeAgentGroups(run, workIds, providers);
+  const rows = await Promise.all(groups.map(async group => nativeAgentRows(group,
+    await group.provider.observeNativeAgents(group.binding, [...group.turns.keys()], { cachedOnly }))));
+  return rows.flat();
+}
+
+export function fusionNativeCollaboration(run, runner = fusionRuntime.runners.get(run)) {
+  return runner?.controller?.context?.nativeCollaboration;
+}
+
+function cachedNativeAgentObservations(run, works) {
+  return fusionNativeAgentGroups(run, new Set(works.map(row => row.id)), getFusionProvider)
+    .flatMap(group => nativeAgentRows(group,
+      group.provider.observeNativeAgents(group.binding, [...group.turns.keys()], { cachedOnly: true })));
 }
 
 export function fusionWorkflowView(run, { workId, detail = false } = {}, runner = fusionRuntime.runners.get(run)) {
@@ -139,8 +189,12 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
   const tasks = (detail ? selected : selected.slice(-24)).map(task => {
     const attempt = latest.get(task.id), text = attempt?.result?.text;
     const error = attempt?.error || attempt?.result?.error;
-    return { id: task.id, work_id: task.workId, worker_id: task.workerId, goal: task.goal, status: task.status,
-      app: assignments.get(task.id)?.app, attempt_id: attempt?.id,
+    const app = assignments.get(task.id)?.app;
+    const route = getFusionProvider(app);
+    return { id: task.id, work_id: task.workId, worker_id: task.workerId, role: 'worker', goal: task.goal, status: task.status,
+      app, attempt_id: attempt?.id,
+      transport: task.workerProject ? 'hub_task' : route?.transport,
+      worker_collaboration: fusionWorkerCollaboration(task, attempt, route),
       ...(text && { result: text.slice(0, 800), ...(text.length > 800 && { result_truncated: true }) }),
       ...(error && { error: error.slice(0, 300) }),
       ...(error === 'fusion_permission_update_original_session_unavailable' && { requires_original_session: true }),
@@ -151,19 +205,37 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
   return {
     works: works.map(work => ({ id: work.id, title: work.title, goal: work.goal?.slice(0, 800), status: work.status,
       phase: fusionWorkPhase(run, work, selected.filter(task => task.workId === work.id), blockers),
+      ...(detail && work.peerGrants?.length && { peer_grants: work.peerGrants.map(({ computer_id, access }) => ({ computer_id, access })) }),
       ...(work.deliveries.length > 0 && { delivery: detail ? work.deliveries.at(-1) : {
         summary: work.deliveries.at(-1).summary, main_attempt_id: work.deliveries.at(-1).mainAttemptId,
       } }),
     })),
     tasks, attention, nativeInteractions: interactions,
     messages: collaborationMessages(run, workId).filter(row => workIds.has(row.data.workId)).slice(-24)
-      .map(({ id, at, data, deliveredTo, receivedAt }) => ({ id, at, ...data, kind: data.kind ?? 'info', state: deliveredTo ? 'received' : 'queued',
-        ...(receivedAt && { received_at: receivedAt, received_turn_id: deliveredTo }) })),
+      .map(event => {
+        const { id, at, data, deliveredTo, receivedAt, receiptSource } = event;
+        return { id, at, ...data, kind: data.kind ?? 'info', state: deliveredTo ? 'received' : 'queued',
+          receipt: collaborationReceipt(event), ...(receivedAt && { received_at: receivedAt, received_turn_id: deliveredTo }),
+          ...(receiptSource && { receipt_source: receiptSource }) };
+      }),
     ...(detail && {
       questions: run.questions, approval_initialization: run.bindings.find(row => row.id === run.main.bindingId)?.approval_initialization,
       main_attempts: run.attempts.filter(row => row.kind === 'main').slice(-20).map(attemptView),
       control_calls: run.commands.map(row => ({ action: row.action, at: row.appliedAt })),
       control_errors: run.events.filter(row => row.type === 'control_error').map(row => row.data.reason),
+      peer_diagnostics: run.events.filter(row => row.type === 'control_error'
+        && ['peerGrants', 'target'].includes(row.data.details?.field))
+        .filter(({ data }) => !workId || run.attempts.some(attempt => data.native?.turnId
+          && attempt.native?.turnId === data.native.turnId && fusionAttemptWorkIds(run, attempt).includes(workId)))
+        .slice(-12).map(({ data }) => {
+          const { field, expected } = data.details;
+          return { reason: data.reason, action: data.action, field,
+            ...(expected?.cause && { cause: expected.cause }),
+            ...(expected?.requested && { requested: expected.requested }),
+            ...(expected?.computer_id && { computer_id: expected.computer_id }),
+            ...(expected?.allowed && { allowed: expected.allowed }),
+          };
+        }),
     }),
   };
 }
@@ -171,7 +243,8 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
 export function fusionObservationView(run, runner = fusionRuntime.runners.get(run)) {
   const { works, tasks, messages, attention, nativeInteractions } = fusionWorkflowView(run, {}, runner);
   return { ...fusionControllerView(run, runner), revision: run.revision, workflow: {
-    works, tasks, messages,
+    works, tasks, messages, native_agents: cachedNativeAgentObservations(run, works),
+    native_collaboration: fusionNativeCollaboration(run, runner),
     attention: [...attention.map(({ workId, taskId, kind, text }) => ({ workId, taskId, kind, text })),
       ...nativeInteractions.map(({ workId, taskId, requests, remoteWaiting, questions, openCodeQuestions }) => ({
         workId, taskId, kind: 'native', text: requests[0]?.text || remoteWaiting?.detail

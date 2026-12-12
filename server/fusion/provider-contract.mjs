@@ -2,6 +2,23 @@
 const operations = ['create', 'submit', 'stop', 'status', 'subscribe', 'interaction', 'models',
   'open', 'info', 'readTurn', 'content', 'cleanupState', 'cleanup', 'connected'];
 const controllerOperations = ['bindController', 'unbindController', 'toolRequests', 'replyTool', 'toolReplyReceipt'];
+// A native collaboration provider reads observations keyed by exact turn ID.
+// An empty list means the turn has no agent evidence. A missing key means unknown.
+// cachedOnly returns a Map synchronously. Other reads may query the native transport.
+
+export function fusionRouteCapabilities(provider) {
+  return { controller: provider.controller, worker: provider.worker, transport: provider.transport,
+    worker_collaboration: provider.worker ? provider.workerTools || provider.peerTools ? 'live' : 'next_turn_inbox' : 'unsupported',
+    live_steering: typeof provider.steerCollaboration === 'function',
+    native_agents: typeof provider.observeNativeAgents === 'function' };
+}
+
+export function fusionWorkerCollaboration(task, attempt, provider) {
+  if (task.workerProject) return 'next_turn_inbox';
+  if (attempt?.workerCollaboration) return attempt.workerCollaboration;
+  if (provider && fusionRouteCapabilities(provider).worker_collaboration === 'next_turn_inbox') return 'next_turn_inbox';
+  return attempt?.acceptedAt ? 'unknown' : 'pending';
+}
 
 export function confirmedFusionClose(receipt) {
   return receipt?.confirmed === true && receipt.action === 'close' && (receipt.historyPreserved === true
@@ -17,6 +34,7 @@ export function defineFusionProvider(definition, kind, provider) {
       || provider.transport !== route.transport
       || typeof route.controller !== 'boolean' || typeof route.worker !== 'boolean'
       || provider.controller !== route.controller || provider.worker !== route.worker
+      || (route.nativeCollaboration ? typeof provider.observeNativeAgents !== 'function' : provider.observeNativeAgents != null)
       || !provider.controller && !provider.worker || required.some(name => typeof provider[name] !== 'function'))
     throw new Error(`Invalid Fusion provider: ${definition?.id || provider?.app}/${kind}`);
   return Object.freeze(provider);

@@ -387,3 +387,28 @@ test('an unverified cancellation expires after restart and the original key neve
     assert.equal(interrupts, 1);
   } finally { await fixture.close(); }
 });
+
+test('the bound Codex pre-send refusal remains failed without a native message', async () => {
+  let fixture, executions = 0;
+  fixture = await createRustFixture({ phaseFences: true, transport: 'stdio', async driverRequest({ method, params }) {
+    if (method !== 'driver_execute') return {};
+    executions++;
+    const { operation_id, task_id, attempt_id, task } = params;
+    const address = { operation_id, task_id, attempt_id, app: task.app, project_path: task.project,
+      native_request_id: task_id, window_id: 'backend', thread_id: 'codex-fenced-thread', transport: 'codex:app-server' };
+    await fixture.call('driver_checkpoint', address);
+    return { ...address, state: 'FAILED', rejected_before_send: true, error: 'native_turn_changed' };
+  } });
+  try {
+    const request = { app: 'codex', project_path: fixture.project, prompt: 'No active turn', client_request_id: 'known-codex-refusal' };
+    const first = await fixture.call('submit_task', request);
+    assert.equal(first.task.state, 'FAILED');
+    const raw = (await fixture.call('get_task', { task_id: first.task.task_id, mcp_v3: true, observe: false })).task;
+    assert.equal(raw.error, 'native_turn_changed');
+    assert.equal(raw.thread_id, 'codex-fenced-thread');
+    const replay = await fixture.call('submit_task', request);
+    assert.equal(replay.task.task_id, first.task.task_id);
+    assert.equal(replay.task.state, 'FAILED');
+    assert.equal(executions, 1);
+  } finally { await fixture.close(); }
+});

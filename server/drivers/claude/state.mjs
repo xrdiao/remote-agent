@@ -114,6 +114,28 @@ export async function ordinaryProjectEdit(root, name, input, options) {
   } catch { return false; }
 }
 
+export function observeClaudeNativeAgentFrame(agents, spawnTools, frame, parentAssistant) {
+  if (parentAssistant) {
+    for (const block of frame.message?.content ?? [])
+      if (block.type === 'tool_use' && ['Agent', 'Task'].includes(block.name)) spawnTools.add(block.id);
+    return false;
+  }
+  if (frame.type !== 'system' || !frame.task_id) return false;
+  const previous = agents.get(frame.task_id);
+  if (frame.subtype === 'task_started' && !frame.skip_transcript
+      && (frame.task_type === 'local_agent' || !frame.task_type && frame.subagent_type)
+      && (spawnTools.has(frame.tool_use_id) || agents.has(frame.parent_task_id))) {
+    if (previous && (!frame.run_id || previous.run_id && frame.run_id <= previous.run_id)) return false;
+    agents.set(frame.task_id, { task_id: frame.task_id, item_id: frame.tool_use_id,
+      parent_task_id: frame.parent_task_id, agent_type: frame.subagent_type, run_id: frame.run_id, status: 'running' });
+    return true;
+  }
+  if (frame.subtype !== 'task_notification' || !previous || previous.run_id !== frame.run_id
+      || !['completed', 'failed', 'stopped'].includes(frame.status)) return false;
+  previous.status = frame.status;
+  return true;
+}
+
 class ClaudeTurn {
   constructor(binding, { requestId, messageId, taskId, prompt, content, model, effort, mode, fast, sessionDefaultModel, changed, viewed }) {
     Object.assign(this, { binding, requestId, messageId, taskId, prompt, fast, changed, viewed });
@@ -193,6 +215,11 @@ class ClaudeTurn {
       && Array.isArray(ids) && ids.length === 2 && ids.includes(this.messageId) && ids.includes(tail.id)
       && (!frame.user_message_uuid || ids.includes(frame.user_message_uuid));
     const exact = joined || matchesPrompt(frame, this.binding.threadId, this.messageId);
+    if (this.nativeAgents && this.yielded) {
+      const parentAssistant = frame.type === 'assistant' && !frame.parent_tool_use_id && !frame.parent_agent_id && !frame.agent_id
+        && (exact || this.firstAssistantId && frame.user_message_uuid === undefined && frame.user_message_uuids === undefined);
+      if (observeClaudeNativeAgentFrame(this.nativeAgents, this.nativeAgentTools, frame, parentAssistant)) this.changed(this);
+    }
     const failedResult = frame.type === 'result' && (terminalState(frame) === 'failed' || frame.startup_failure_reason);
     const unstamped = frame.user_message_uuid == null && (ids == null || Array.isArray(ids) && !ids.length);
     if (!frame.parent_tool_use_id && !frame.parent_agent_id && !frame.agent_id
@@ -805,6 +832,10 @@ export class ClaudeState {
     const collaboration = worker?.collaboration;
     turn.fusion = Boolean(controller || worker);
     turn.fusionController = Boolean(controller);
+    if (controller) {
+      turn.nativeAgents = new Map();
+      turn.nativeAgentTools = new Set();
+    }
     this.#active.set(binding.threadId, turn);
     const ready = controller && Promise.withResolvers();
     const input = ready ? (async function* () {

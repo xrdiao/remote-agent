@@ -90,6 +90,7 @@ impl Store {
                 s.db.execute_batch("ALTER TABLE receipts ADD COLUMN target_key TEXT")?;
             }
             s.initialize_retention()?;
+            s.initialize_agent_mailboxes()?;
             s.prune_tasks(now())?;
             let present=!s.key()?.is_null();
             if initialize {
@@ -142,6 +143,7 @@ impl Store {
                 "decide"=>self.decide(field(intent,"id")?,intent["approve"].as_bool().ok_or(Error::Code("invalid_hub_args"))?),
                 "set-node"=>self.set_node(field(intent,"target")?,&intent["fields"]),
                 "set-principal"=>self.set_principal(field(intent,"id")?,&intent["fields"]),
+                "set-channel-route"=>self.set_channel_route(intent),
                 "revoke"=>Ok(json!(self.revoke(field(intent,"kind")?,field(intent,"id")?)?)),
                 "recover" if owner=="local-cli"=>Ok(json!(self.recover(field(intent,"code")?)?)),
                 _=>Err(Error::Code("unknown_hub_command")),

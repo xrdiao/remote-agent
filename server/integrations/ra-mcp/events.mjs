@@ -60,7 +60,7 @@ const object = value => value && typeof value === 'object' && !Array.isArray(val
 const validFields = (value, fields) => object(value) && Object.keys(value).every(key => fields.includes(key));
 const ref = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
 const invalid = () => { throw new McpError(-32602, 'Invalid event parameters'); };
-const forbidden = () => { throw new McpError(-32024, 'Event access denied'); };
+const forbidden = data => { throw new McpError(-32024, 'Event access denied', data); };
 const quota = () => { throw new McpError(-32025, 'Event subscription limit reached'); };
 const backoff = [1000, 5000, 30000, 120000];
 const ttlMax = 7 * 86400000;
@@ -811,7 +811,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       throw new McpError(-32023, 'Unknown event', { kind: 'event' });
     const filters = filtersFor(params.arguments, params.name);
     const owner = { device: access.device.id, client: access.client };
-    if (!allowed(owner) || !allowedTarget(owner, filters, params.name)) forbidden();
+    if (!allowed(owner) || !allowedTarget(owner, filters, params.name))
+      forbidden(params.name === FUSION_MAIN_TERMINAL ? { stage: 'target_access', reason: 'same_principal_target_read_required' } : undefined);
     if (eventFeed && params.name === 'feedback.resolved' && !filters.task_id) invalid();
     if (!validFields(params.delivery, subscribing ? ['mode', 'url', 'secret'] : ['mode', 'url'])) invalid();
     const { mode } = params.delivery;
@@ -845,7 +846,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       ? await taskEventPort.resolveTaskScopes(owner.device, filters.task_id, filters.target) : [];
     const fusionMain = params.name === FUSION_MAIN_TERMINAL;
     const authorizedWork = fusionMain && await eventFeed?.authorizeFusionWork(access, filters, { authorized, signal });
-    const taskAllowed = () => fusionMain ? authorizedWork
+    const taskAllowed = () => fusionMain ? authorizedWork === true
       : !filters.task_id || [...rustScopes, ...taskScopes(owner.device, filters.task_id)]
       .some(task => {
         const scope = checkedProject(task);
@@ -853,7 +854,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
           && (!project || samePath(filters.project_match === 'directory' ? task.project : scope, project))
           && (!filters.app || task.app === filters.app);
       });
-    if (!taskAllowed()) forbidden();
+    if (!taskAllowed()) forbidden(fusionMain ? authorizedWork?.data ?? { stage: 'fusion_work_lookup', reason: 'work_not_confirmed' } : undefined);
     prune();
     if (requests.size >= 16 || !subscriptions.has(id) && (subscriptions.size >= 128 ||
         [...subscriptions.values()].filter(row => row.owner.device === owner.device && row.owner.client === owner.client).length >= 16)) quota();
@@ -868,7 +869,10 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       if (!pull) {
         try { await verify(requested, url, stillAllowed, note); }
         catch (error) {
-          if (error instanceof McpError && error.code === -32015) note?.('verification_failed');
+          if (error instanceof McpError && error.code === -32015) {
+            note?.('verification_failed');
+            if (fusionMain) throw new McpError(error.code, error.message, { stage: 'webhook_challenge', reason: 'callback_not_verified' });
+          }
           throw error;
         }
         note?.('verification_passed');

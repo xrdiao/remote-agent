@@ -214,3 +214,37 @@ test('vertical and diagonal hierarchy edges use one curve with vertical tangents
     assert.equal(path, `M120,104C120,130.5 ${x},130.5 ${x},157`);
   }
 });
+
+test('Hub mailbox agents are linked to devices and exact native sessions, with directed message details', () => {
+  const active = session('open thread', 'run', { threadId: 'native', windowId: 'owned', workspace: '/actual' });
+  const otherWindow = session('same thread on another window', 'run', { threadId: 'native', windowId: 'other', workspace: '/actual' });
+  const otherWorkspace = session('same thread on another project', 'run', { threadId: 'native', windowId: 'owned', workspace: '/other' });
+  const hub = { id: 'hub', name: 'Hub', computers: [computer('left'), computer('right', [], false)],
+    mailbox: {
+      agents: [
+        { agent_id: 'alice', computer_id: 'left', app: 'codex', name: 'Alice', native_thread_id: 'native', native_window_id: 'owned', native_workspace: '/actual' },
+        { agent_id: 'bob', computer_id: 'right', app: 'claude', name: 'Bob' },
+      ],
+      messages: [
+        { message_id: 'reply', from_agent_id: 'bob', to_agent_id: 'alice', state: 'stored', reply_to_message_id: 'first' },
+        { message_id: 'first', from_agent_id: 'alice', to_agent_id: 'bob', state: 'read' },
+        { message_id: 'earlier', from_agent_id: 'alice', to_agent_id: 'bob', state: 'delivered' },
+      ],
+    } };
+  const model = buildOverviewGraph([], [active, otherWindow, otherWorkspace], '', hub);
+  const alice = model.nodes.find(node => node.mailbox?.agent_id === 'alice');
+  const bob = model.nodes.find(node => node.mailbox?.agent_id === 'bob');
+  const offline = model.nodes.find(node => node.kind === 'computer' && node.comp === 'right');
+  assert.equal(offline.online, false);
+  assert.deepEqual(alice.targets, [active]);
+  assert.equal(bob.targets.length, 0);
+  assert(model.links.some(link => link.source === offline.id && link.target === bob.id));
+  assert(model.links.some(link => link.source === alice.id && link.target === JSON.stringify(['session', active.key])));
+  assert.deepEqual(model.links.filter(link => link.message).map(link => [link.source, link.target]),
+    [[alice.id, bob.id], [bob.id, alice.id]]);
+  assert.deepEqual(alice.messages.map(row => [row.from, row.to, row.state, row.reply_to_message_id]),
+    [['Bob', 'Alice', 'stored', 'first'], ['Alice', 'Bob', 'read', undefined], ['Alice', 'Bob', 'delivered', undefined]]);
+  const scoped = buildOverviewGraph([], [active, otherWindow, otherWorkspace], 'left', hub);
+  assert.equal(scoped.links.filter(link => link.message).length, 0);
+  assert.equal(scoped.nodes.find(node => node.id === alice.id).messages.length, 3);
+});

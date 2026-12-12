@@ -1,5 +1,5 @@
-import { Component, h, render } from '../vendor/preact.mjs?v=623';
-import htm from '../vendor/htm.mjs?v=623';
+import { Component, h, render } from '../vendor/preact.mjs?v=624';
+import htm from '../vendor/htm.mjs?v=624';
 
 const html = htm.bind(h);
 const bridge = globalThis.RaBridge;

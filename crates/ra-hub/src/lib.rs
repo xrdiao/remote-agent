@@ -4,6 +4,8 @@ pub mod policy;
 mod store;
 mod enrollment;
 mod events;
+mod agent_mailbox;
+mod channel_notices;
 mod receipt;
 pub mod authority;
 pub use store::Store;

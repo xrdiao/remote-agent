@@ -1,28 +1,60 @@
 # Remote Agent 当前交接
 
-## 2026-12-12 · v621 会话状态与工作项观察（dev 候选）
+## 2026-12-12 · 通用 Channel 与微信统一通知（dev 候选）
 
-- **用户指定下次正式切版时一起清理**。lihe v619 仍保留 Cursor 任务 `53396379-05ea-4151-b5b3-7ae8346098cb`，本次不单独停服或发布。开发树已加入精确队列取消结清，当前源码指纹 `5f842ad54972`。旧 `70e33c37d00e` 补丁不含这项修复。下次带上配套 Rust Core 和驱动，在切版窗口核对这条同 ID 的持久队列取消记录及在途任务，新版启动后核验该 ID 已退出占位、原任务为 `CANCELLED`、原发送回执保留。
-- 隔离脱敏回放通过，相关回归 40/0、Rust 2/0、静态检查通过。证据和相对 v619 的完整候选补丁在 `_shots/release-queue-53396379/`。现场执行及核验见 [切版清理项](docs/repair/v621-state-feedback.md#切版清理项)。
+- lihe dev 基线 `9e624dd4`，源码指纹 `afd9480c7c8c`。单一 Channel 运行器接收普通文字及自然切换，先保存微信入站，再按原请求键和节点核对任务。截断、重启或订阅失效从原任务账本恢复。任务终态投递后清理渠道关联。
+- Hub 在现有机主管理入口配置来源主体、电脑、任务范围及收件 Mailbox。原生任务、Fusion 和外部程序共享通知流，通知正文与结构化产物按专用授权投递。文件沿现有 Hub 传输并核对 SHA-256。Fusion 自动选主控跳过离线软件，显式工作项续接沿用原绑定。
+- 本轮 135 项相关回归、166 项 Core 契约、7 项 Rust 单测和静态检查通过。隔离真实 HTTPS Hub 验证三类通知，原生和 Fusion 采用签名 Relay 事件夹具。候选制品快照离线安装微信依赖并验证状态入口。现行微信 POC 和正式 RA 继续运行原配置，本轮无真实微信收发或媒体上传验收。运行、升级及剩余前置见 [通用 Channel](docs/repair/channel-gateway.md)，证据在 `_shots/channel-convergence/`。同期改动保留。
 
-- lihe `dev` 基于 `167f6476`，首轮运行源码指纹 `70e33c37d00e`。已合并 [v620 工作空间与角色图](docs/repair/v620-liquid-workspace.md) 和同期 [原生设置预检、分页提示及反馈修复](docs/repair/v620-feedback-model-overview.md)。固定 Hub 仍为 v619，本轮未发布。
-- 概览按目标会话可见性确认已读，按电脑范围统计。侧栏、Fusion 工作台与角标共享快照和增量，空闲时降低轮询频率。设备页改读 Hub 当前权限，保留手机控制及历史回执。
-- Fusion 按具体工作项显示主控活动，提交与原回执查询返回精确订阅参数。维护端可用 `feedback_batch(op=status)` 找回未完批次。线上两条界面反馈已结案，批次接手与回调两条仍等出批。
-- 首轮候选全量回归发现两处测试未适配现有协议。单独修正测试后复测两组，合并 730 项通过、0 失败、3 跳过。三种宽度操作检查、71 个离线浏览器场景及六类静态检查通过。切版前重新确认 Fusion 主控和普通任务均空闲。待上线后验收手机和真实唤醒。见 [本轮实现与证据](docs/repair/v621-state-feedback.md)。
+## 2026-12-12 · Hub 通用 Agent 通信审查收口（dev 候选）
 
-## 2026-12-12 · v619 Work 批次进度、寻址与事件保留（dev 候选）
+- lihe dev 基线 `9e624dd4`，候选源码指纹 `fd9019519495`。会话可离线、退役及恢复，退役停止新投递，原消息和回执保留。发现走索引及游标，现有图形页按方向聚合近期关系并支持按需查历史。已有签名 WebSocket 推送状态，正文仍仅消息参与会话可读。
+- Hub 和 Fusion 共用存储、投递与已读回执语义。Fusion 省略 `app` 时按原绑定、软偏好和可用设置选择。真实隔离双 Relay 的 Codex 用例 `03fe82e9-07ec-4115-9a84-506a0337eba6` 复验了主控选择、原线程续接及投递回执，测试会话已归档。
+- 本轮 147 项定向回归、5 项 Rust Hub 单测和静态检查通过。6,000 会话与 25,137 消息的规模验收找回 97 个近期方向。原 744 项全量结果对应上一轮 `3c5e33e8d6a5`。使用契约、归档方式、接入依赖与未验收平台见 [通用 Agent 通信](docs/repair/agent-mailbox.md)，证据位于 `_shots/agent-mailbox-audit/`。候选留在 dev。
 
-- Hub 按已索引的 Fusion 工作项或 run ID 寻址，精确查询回传业务状态、工作阶段及主控终态订阅参数。会话和任务的项目筛选在快速签名分别明确。设置参数错误的示例沿用原 Session ID。
-- 原生 webhook 的内存投影服从持久保留窗口，按订阅范围重放，入队结果跨裁剪重试。短命令详细回执补充 Hub 本次请求和转发计时。线上原两条 Relay 回执为 35/48 ms，Work 端差额未归因。
-- 批次 `be0a54bd` 已按原 ID 结案，4 条 candidate，1 条 explained。补修首次读取进度与从空索引连续发现工作台和工作项。读取记录不代表会话存活。
-- 静态检查通过，5 个相关套件合计 65/0，补验后候选指纹 `3ccbab5cd7b7`。生产仍为 v619。见 [Work 寻址与事件保留](docs/repair/v619-work-routing-retention.md)、`_shots/feedback-be0a54bd/` 及 `_shots/feedback-be0a54bd-progress/`。
+## 2026-12-12 · Fusion 通用异构协作（dev 候选）
 
-## 2026-12-11 · v619 四条反馈复核（dev 候选）
+- lihe dev 以能力及用户显式选择确定主控，保留匹配的会话复用。外部批次可逐项选择本机 Worker。原生工具回执统一读取，MCP 与 PWA 共用 Worker 能力投影并展示按原生轮次关联的子 Agent。
+- 本机协作统一为队友发现、进展／求助／建议、收件箱及确认。AGY 接入会话级 MCP，Claude 增加 SDK 子 Agent 观察。普通 Hub Worker 通过后续原生轮次接收 inbox。lihe 同机隔离双 Relay 实测两个工作项均交付 46，第二个工作项 `60021621-bee1-4634-9370-2c6c298c1352` 验证了同一原生会话的 inbox 续接。
+- 本轮定向回归 55/0，静态检查通过。源码指纹 `a49aa262a9e4`，候选未发布。Grok、Devin 的隔离原生认证仍阻塞完整异构验收，双物理机与浏览器实机待验。见[执行器矩阵与证据](docs/repair/fusion-heterogeneous-collaboration.md)。
+- 第一阶段已验证的 Codex V2 双原生子 Agent 与独立 Worker 交付 59 保留。阶段证据和回归 79/0 见 [Native-First 第一阶段](docs/repair/fusion-native-first-phase-1.md)。
 
-- 历史反馈按原 ID 复核。回执候选保留处理阶段并投影结果 disposition、摘要与时间。v619 的稳定会话 ID、在线出批与凑批进度已上线，补充证据关联两条原历史反馈。
-- 签名 Hub 候选协商二进制分块及双块预取，兼容旧 Relay。隔离 20 ms 注入、16 MiB 中位数 684→329 ms，Hub 应用出站字节减少约 25%。真实 LAN 直传待验证。
-- OCE 三次后台启动原生工具记录均有超时。在原命令回执投影上增加 shell 终态、信号、超时前退出与续查提示。已有物理停机按应用证据验收。
-- 定向回归 46/0，静态检查通过，候选指纹 `57ed34750253`。生产 v619。证据见 [v619 反馈复核](docs/repair/v619-feedback-followup.md) 与 `_shots/feedback-01a27cfe/`。
+## 2026-12-12 · v623 首页、额度与会话界面已发布至 Pages
+
+- main 与 v623 为 cfc11c4d，仅 15 个 app 文件。dev 单独更新布局回归 9e624dd4。Pages 5c7c293b，保留 url.json，公网 117 项及三个 SW 入口逐字节匹配。隔离回归 731 通过、0 失败、3 跳过。见 [记录](docs/repair/ui-615-review.md)。
+- lihe 运行 v622，有一条 RUNNING；sysu 上轮因终端占用未从 v621 切换，仍有 OCE 进程。两机均已启用 ra-cut-v623-on-idle.service；sysu 等 lihe 公网 v623 及终端和实验退出后直接切换。勿重复启动。核对 lihe _shots/rel623 和 sysu /home/sysu/atest/ra-v623 下 ship.log、ship.exit、relay.log、pwa.log 及运行目录。固定 Hub 无改动。
+
+## 2026-12-12 · Feedback fe5e7301 诊断与恢复（dev 候选）
+
+- 核实 lihe 到 rong 的节点委派缺口、原跨机传输取消和 Codex 精确路径隔离不支持。候选细化 peer 拒绝、协作消息、glob 超时和传输阶段，沿用现有权限。
+- 源码指纹 `bede2d600ab6`，76 项定向回归和静态检查通过。候选待发布，B3/CWM 原生 Work 回调仍未确认恢复。见 [批次记录](docs/repair/feedback-fe5e7301.md)。
+
+## 2026-12-12 · Feedback c09e20e2 Fusion 调用契约与恢复指引（dev 候选）
+
+- 核对 B1、B2、B3 的初始回执。Fusion 原生 peer 声明和错误回执明确 `action/target/params`，路径限定只用于读。批任务授权在创建前校验，后续失败按原回执查回已建工作台及只读核对调用。
+- 绑定模型明确不可用时在排队前返回原生候选，冲突可查当前原生设置。停止参数和事件校验阶段可诊断，B3 原回调尚未确认。简版命令描述显示 8192 字符上限。
+- 当前源码指纹 `4851cc714107`，58 项定向回归和静态检查通过。候选待发布。见 [批次记录](docs/repair/feedback-c09e20e2.md)。
+
+## 2026-12-12 · Feedback 86a063e0 重启状态、Codex 首轮与跨机派工
+
+- dev 保留明确未派发的 Fusion 主控失败，并在指定工作项报告恢复原因。全新 Codex 会话的 `when=now` 按原生空闲校验启动首轮，已证实的提交前拒绝有精确 FAILED 回执。Worker 的既有授权与被拒原因分别可查。
+- rong 运行 v623 压缩包修正版。Fusion stdio 入口打包修复已在原安装形态验收，主 Agent 和 Worker 的 sysu 原回执均成功。lihe Relay 复核为 v623。
+- 本批开发指纹 `425c2a3f6625`，定向回归 64/0、静态检查通过，新增候选待发布。证据与历史回执见 [批次记录](docs/repair/feedback-86a063e0.md)。
+
+## 2026-12-12 · Feedback 332823e6 观测与授权恢复（dev 候选）
+
+- 已上线的 v621 批次接手、回调指引与 Cursor 历史占位按原记录复核。dev 给 `get_host_resources` 增加普通、Fusion 主控、Worker、历史占位与完整性视图。
+- R04 原尝试在 v619 的授权复核中失败，原生未提交。v621 查回同一工作项已有后续原生接收。dev 补充安全授权诊断及精确工作项恢复说明。候选指纹 `6ffbb579dd03`，匹配内核定向回归 51/0。见 [证据与发布状态](docs/repair/feedback-332823e6.md)。
+
+## 2026-12-12 · v621 固定 Work 正式上线
+
+- 经用户授权补发手机固定入口 https://xrdiao.github.io/remote-agent/ ，gh-pages 提交 `d67cbdc4`。保留远端 url.json，仅同步 v621:app。Pages 构建成功，117 项网页资源及 3 个 sw.js 请求均与正式版逐字节一致，旧 v617 更新请求已返回 v621。证据 `_shots/cut-v621/pages/results.json`。后续前端发布需区分 Relay 网页和独立 Pages 入口。
+
+- lihe main 已快进到 `85abdafb8df9d19c86e9d7abf3f5b0b132b9ba81`，轻量标签 `v621`，正式包 SHA-256 `7cfb0042b4d8315c9ff7b5d7c6604e88de50fa2e61b4c390840abb909013cdc7`。正式包清单与 Git 一致。固定 Hub 的公开 MCP 版本 `1.0.0+sha256.588df32d12f5`，原 OAuth 主体授权前后一致。原 Work 授权已读回两节点、既有反馈回执和 3 条订阅。
+- lihe Relay PID 2118900、sysu Relay PID 372185、sysu Hub PID 372288，均运行 `v621-85abdafb`，NRestarts=0。两台 Relay 各 117 项网页资源全部实读通过。本轮没有部署其余节点。
+- Cursor 历史任务 `53396379-05ea-4151-b5b3-7ae8346098cb` 已按队列原始取消证据由 Rust 内核结清。最终任务 CANCELLED、native_queued=false、native_queue_cancelled，原发送操作 ACKNOWLEDGED，两机占位为空。反馈 `d4e80256-1e44-40c0-94c8-f4dfb1a88212` 对应修复已上线，不用重复清理。
+- 含工作空间和会话 UI、Fusion 工作项状态与回执、反馈维护改进。全量 731 通过、0 失败、3 跳过。首包因页面样式 404 已自动回退；正式包补齐工作台和 Fusion 样式路由，补测入口及制品各 5/0。见 [版本记录](docs/repair/v621-state-feedback.md)。证据位于 lihe `_shots/cut-v621/retry/`、sysu `/home/sysu/atest/ra-v621/retry/`，前一层保留首轮回退与备份。
+- OCE R04 首次主控尝试在 v619 未派发，错误 durable_dispatch_not_authorized。恢复后工作项状态与尝试回执不一致，已反馈 `86a063e0-2ffc-4595-9b61-07349a99072c`，切版未重发。手机实机外观及真实 Work 事件唤醒未在本轮验证。
 
 ## 2026-12-11 · v619 固定 Work 正式切换
 
@@ -108,7 +140,7 @@
 - 旧 Fusion 回执现在补齐 `next_call.target`。真实 Work 新建隔离 Fusion 任务后，原样执行回执的 `next_call` 即可观察状态。Hub 将条件等待限制为 25 秒，实测一次工具往返 34.4 秒后返回运行中，未误报撤权。验收任务已停止并清理。
 - NUC 与 Windows DXR 已上线同一版本并以只读权限接回 Hub。真实 Work 已确认两台可读，Windows 仅开放 `D:\jupyter\remote-agent`。NUC 网络保护、账号、原直连配置保持原样。
 - Linux 冻结包 SHA-256 为 `7fb82aa6ba497497ca9a184ede80386dbdcfd2d013a84ba96776990f54bff00a`。Windows Core SHA-256 为 `0936cbb09339bdcc665a771c582ecba7ee6e6738b14e18f65c07bfca4c73b448`。静态检查通过。发布回归 706 通过、0 失败、3 条条件跳过，Rust Core 164 通过，差分回归 148 通过。
-- 已撤销临时验收节点并停掉临时进程。废弃 v2 Hub 存储退出运行路径，归档保留 184 条历史回执。旧 Cursor 占位的后续处置见顶部 v621 交接。
+- 已撤销临时验收节点并停掉临时进程。废弃 v2 Hub 存储退出运行路径，归档保留 184 条历史回执。旧 Cursor 占位已在 v621 结清。
 - 冻结包、校验值及 [Work 和部署回执](_shots/fusion-release-20261211/validated/live-rollout.jsonl) 位于 `_shots/fusion-release-20261211/validated/`。
 
 ## 正式 sysu 与 lihe Relay 接回 Hub v3（2026-12-11）

@@ -9,7 +9,8 @@ test('Fusion renders an Agent result and delivery as escaped, read-only content'
   const source = read('js/fusion.js');
   const run = { title: 'workbench', project: { root: '/fixture' }, main: { app: 'codex' }, workflow: {
     works: [{ id: 'work-id', title: 'goal', goal: '<distinct-goal>', phase: 'delivered', delivery: { summary: '<verified>' } }],
-    tasks: [{ work_id: 'work-id', app: 'codex', goal: 'worker task', status: 'accepted', result: '<actual>' }],
+    tasks: [{ work_id: 'work-id', app: 'codex', goal: 'worker task', status: 'accepted', result: '<actual>', worker_collaboration: 'next_turn_inbox' }],
+    native_agents: [{ app: 'codex', work_ids: ['work-id'], status: 'observed', agents: [{ path: '<native-child>', status: 'completed' }] }],
     attention: [],
   } };
   const context = vm.createContext({ run, I18N: { tr: String }, OV_AGENT: { codex: 'Codex' },
@@ -20,6 +21,10 @@ test('Fusion renders an Agent result and delivery as escaped, read-only content'
   assert.match(html, /已交付/);
   assert.match(html, /待验收|已验收/);
   assert.match(html, /worker task/);
+  assert.match(html, /续接收件箱/);
+  assert.match(html, /原生子 Agent/);
+  assert.match(html, /&lt;native-child&gt;/);
+  assert.equal((html.match(/已验收/g) || []).length, 1);
   assert.match(html, /&lt;distinct-goal&gt;/);
   assert.doesNotMatch(html, /\bnull\b/);
   assert.match(html, /&lt;actual&gt;/);

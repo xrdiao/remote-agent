@@ -38,8 +38,9 @@ async function openToolServer(config) {
   const discover = await call(1,'server/discover',{ _meta:{ 'io.modelcontextprotocol/protocolVersion':'2026-07-28' } });
   if (!discover.result?.supportedVersions?.includes('2026-07-28')) process.exit(28);
   const catalog = await call(2,'tools/list');
-  if (!catalog.result?.tools.some(tool => tool.name === 'ra_fusion_read')) process.exit(29);
-  return { call, close:() => child.stdin.end() };
+  const names = catalog.result?.tools.map(tool => tool.name);
+  if (!names?.includes('ra_fusion_read') && !names?.includes('ra_fusion_collaborate')) process.exit(29);
+  return { call, names, close:() => child.stdin.end() };
 }
 function complete(sessionId, request, reason = 'end_turn') {
   const { id, prompt } = request;
@@ -104,6 +105,14 @@ for await (const line of readline.createInterface({ input: process.stdin, crlfDe
           update(params.sessionId,'tool_call',{ ...tool, status:'completed', rawOutput:reply.result.content[0].text,
             content:reply.result.content.map(content => ({type:'content',content})) });
         } else if (reply.error?.code !== -32603) process.exit(31);
+        complete(params.sessionId,request);
+      } else if (first === 'worker collaboration fixture') {
+        const name = 'ra_fusion_collaborate', args = { op: 'read', ack: ['sample-message'] };
+        if (row.mcp.names.length !== 1 || row.mcp.names[0] !== name) process.exit(34);
+        update(params.sessionId,'tool_call',{ toolCallId:'worker-read', name:'mcp_ra-fusion_' + name,
+          kind:'other', args, status:'in_progress' });
+        const reply = await row.mcp.call(4,'tools/call',{ name, arguments:args });
+        if (reply.result?.content[0]?.text !== 'isolated inbox') process.exit(35);
         complete(params.sessionId,request);
       } else if (first === 'permission fixture') {
         cursors.set(42, params.sessionId);

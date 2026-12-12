@@ -175,7 +175,10 @@ export async function sendNativeMessage(device, args, auth, deps) {
             view.mcpCodexBackendSubmit = auth.beforeBackendSubmit;
             view.mcpCodexBackendReceipt = auth.onBackendReceipt;
           }
-          await executeAgentControl(view, { action: 'send', text: args.message, when, requestId });
+          // A verified fresh session has no turn to steer. Immediate first
+          // submission starts its turn, subject to the native idle check.
+          const sendWhen = args.created_session && verdict.backend && when === 'now' ? 'idle' : when;
+          await executeAgentControl(view, { action: 'send', text: args.message, when: sendWhen, requestId });
           if (typeof env.waitForAck === 'function') await env.waitForAck(events, requestId);
         } catch (error) { throw Object.assign(error, { outcomeUnknown: error.outcomeUnknown ?? true }); }
         const backendTask = (args.task_dispatch === true || args.capture_native_submission === true) && verdict.backend

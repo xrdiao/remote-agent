@@ -22,8 +22,8 @@ const tools = forwardedToolDefinitions.map(tool => {
   } } };
 });
 const publicActions = new Map(tools.map(tool => [tool.name, new Set(tool.inputSchema.properties.action.enum)]));
-const pairedTargets = (transport, device) => transport.describe(device).devices?.filter(row =>
-  !row.local && ['read', 'control'].includes(row.peer_access)) ?? [];
+const accessiblePeers = devices => devices?.filter(row => !row.local && ['read', 'control'].includes(row.peer_access)) ?? [];
+const pairedTargets = (transport, device) => accessiblePeers(transport.describe(device).devices);
 
 export function resolveFusionPeerGrants(requested, transport, device) {
   if (!requested || typeof requested !== 'object' || Array.isArray(requested)) throw Error('fusion_invalid_peer_grant');
@@ -31,10 +31,19 @@ export function resolveFusionPeerGrants(requested, transport, device) {
   if (!entries.length || entries.length > 12 || entries.some(([id, access]) =>
     !/^[a-f0-9]{16}$/.test(id) || !['read', 'write'].includes(access))) throw Error('fusion_invalid_peer_grant');
   if (!transport) throw Error('fusion_peer_transport_unavailable');
-  const targets = new Map(pairedTargets(transport, device).map(row => [row.computer_id, row]));
+  const view = transport.describe(device);
+  const targets = new Map(accessiblePeers(view.devices).map(row => [row.computer_id, row]));
   return entries.map(([id, access]) => {
     const target = targets.get(id);
-    if (!target || access === 'write' && target.peer_access !== 'control') throw Error('fusion_peer_not_authorized');
+    if (!target || access === 'write' && target.peer_access !== 'control') {
+      const cause = view.state && view.state !== 'online' ? 'source_hub_view_unavailable'
+        : access === 'write' && view.can_control_peers === false ? 'source_peer_control_disabled'
+        : !target ? 'target_not_delegated_to_source' : 'effective_peer_read_only';
+      throw Object.assign(Error('fusion_peer_not_authorized'), { peerGrantDenial: {
+        computer_id: id, requested: access, cause,
+        ...(target && { effective_access: target.peer_access }),
+      } });
+    }
     return { computer_id: id, name: target.name, access };
   });
 }
@@ -127,7 +136,20 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
   return { tools, instructions, async invoke({ tool, arguments: args }, signal) {
     const startedAt = Date.now();
     if(refreshAuthority && await refreshAuthority()!==true)return toolResult({error:'fusion_peer_not_authorized'},true);
-    if (!args || Object.hasOwn(args,'computer_id')) return toolResult({error:'invalid_peer_invocation'},true);
+    const invalidInvocation = (field, cause) => toolResult({ error: 'invalid_peer_invocation',
+      diagnostic: { field, cause }, hint: 'Use arguments={action,target,params}. Put path and other action inputs inside params. Discover an authorized target with ra_read list_nodes.' }, true);
+    const rejectEnvelope = (field, cause) => {
+      audit?.({ tool, action: typeof args?.action === 'string' ? args.action.slice(0, 160) : undefined,
+        state: 'REJECTED', error: 'invalid_peer_invocation', diagnostic: { field, cause }, duration_ms: Date.now() - startedAt });
+      return invalidInvocation(field, cause);
+    };
+    if (!args || typeof args !== 'object' || Array.isArray(args))
+      return rejectEnvelope('arguments', 'object_required');
+    if (Object.hasOwn(args, 'computer_id')) return rejectEnvelope('arguments.target', 'use_target');
+    if (Object.keys(args).some(key => !['action', 'target', 'params'].includes(key)))
+      return rejectEnvelope('arguments.params', 'unexpected_argument');
+    if (args.params !== undefined && (!args.params || typeof args.params !== 'object' || Array.isArray(args.params)))
+      return rejectEnvelope('arguments.params', 'object_required');
     const { target: selectedTarget, ...actionArgs } = args;
     const device = clientId && authorized() && listDevices().find(row => row.id === deviceId);
     const targets = device ? pairedTargets(transport, device).filter(row => permitted.has(row.computer_id)) : [];
@@ -187,8 +209,10 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
             && (!supported || supported.ra_control.includes(action)))||
           (local&&(targetId===undefined||targetId===localId)&&transferActions.has(action)));
       }
-      if (invocation.delegation!==undefined||invocation.local_actor!==undefined||invocation.task_scope!==undefined||!validPeerInvocation(invocation) || !publicActions.get(tool)?.has(invocation.action))
-        return fail('invalid_peer_invocation');
+      if (!publicActions.get(tool)?.has(invocation.action))
+        return invalidInvocation('arguments.action', 'unsupported_action');
+      if (!validPeerInvocation(invocation))
+        return invalidInvocation('arguments.target', targetId === undefined ? 'target_required' : 'invalid_target');
       const params = invocation.params ?? {};
       if (local && invocation.computer_id === localId) {
         if (!localActions.has(invocation.action) || (tool === 'ra_read') !== (invocation.action === 'operation_status'))

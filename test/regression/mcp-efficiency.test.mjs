@@ -96,6 +96,7 @@ test('read_file retains legacy metadata and slices inclusive lines with a UTF-8 
 test('grep_files applies regex, glob and match caps without traversing forbidden paths or links', { skip: process.platform === 'win32' }, async () => {
   write('grep/nested/search.js', 'skip\nneedle.+\nneedle123\n');
   write('grep/notes.md', 'needle.+\n');
+  write('grep/.hidden.md', 'needle.+\n');
   write('grep/.git/hidden.js', 'needle.+\n');
   write('grep/node_modules/hidden.js', 'needle.+\n');
   write('grep/blob.js', Buffer.from([0, 255, 78]));
@@ -109,6 +110,8 @@ test('grep_files applies regex, glob and match caps without traversing forbidden
   const regex = await good('read', 'grep_files', { ...base, regex: true, glob: '*.js', max_matches: 1 });
   assert.deepEqual(regex.matches, literal.matches);
   assert.equal(regex.truncated, true);
+  const suffix = await good('read', 'grep_files', { ...base, glob: '*.md' });
+  assert.deepEqual(suffix.matches, [{ file: dir + '/grep/notes.md', line: 1, text: 'needle.+' }]);
   for (const invalid of ['../', dir + '/grep/../', dir + '/grep/linked-dir', dir + '/grep/.git'])
     assert((await rpc('read', 'grep_files', { ...base, path: invalid })).error, invalid);
   assert.equal((await rpc('read', 'grep_files', { ...base, regex: true, pattern: '(' })).result.error, 'invalid_pattern');

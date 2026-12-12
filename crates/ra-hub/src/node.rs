@@ -195,6 +195,12 @@ fn call(s:&Store,m:&str,a:&Value)->Result<Value>{
         "subscription"=>s.subscription(opt(0).unwrap_or("")),
         "mutateSubscription"=>s.mutate_subscription(st(0)?,st(1)?,&a[2]),
         "manage"=>s.manage(st(0)?,st(1)?,&a[2]),
+        "agentMailbox"=>s.agent_mailbox(st(0)?,st(1)?,&a[2]),
+        "agentGraph"=>s.agent_graph(a[0].as_i64()),
+        "agentGraphHistory"=>s.agent_graph_history(st(0)?,a[1].as_i64()),
+        "channelRoutes"=>s.channel_routes(),
+        "channelRecipient"=>Ok(json!(s.channel_recipient(st(0)?,st(1)?,st(2)?)?)),
+        "publishChannelNotice"=>s.publish_channel_notice(st(0)?,&a[1]),
         _=>Err(Error::Code("unsupported_hub_method"))
     }
 }

@@ -173,7 +173,8 @@
         "transport": "codex:app-server",
         "windowId": "backend",
         "controller": true,
-        "worker": true
+        "worker": true,
+        "nativeCollaboration": true
       }
     },
     "referenceSources": [

@@ -46,7 +46,9 @@ export async function* readPeerBlocks(read, offset, end, invalid = '源电脑分
     const { length, outcome } = pending.shift();
     const { data, error } = await outcome;
     if (error) {
-      if (!window || error.message !== 'transfer_source_unavailable' || length <= 32 * 1024) throw error;
+      const unavailable = ['source_offline', 'source_transfer_unsupported', 'source_connection_changed',
+        'receiver_hub_disconnected'].includes(error.diagnostic?.cause);
+      if (!window || unavailable || error.message !== 'transfer_source_unavailable' || length <= 32 * 1024) throw error;
       await Promise.all(pending.map(block => block.outcome));
       pending.length = 0;
       next = offset;

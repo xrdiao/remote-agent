@@ -522,3 +522,41 @@ test('v3 Relay enrolls through signed PKCE handshake without a PIN or preinstall
   assert.equal(binding.publicKey,hub.store.computer(id).public);
   assert.equal(binding.hubKey,hub.store.key().public);
 });
+
+test('signed Hub status projects mailbox metadata for the existing graph', async t => {
+  const hub = await fixture(t);
+  const admin = await phone(hub);
+  await admin.authorize();
+  const computer = 'aaaaaaaaaaaaaaaa';
+  await enrollFixture(hub.store, 'node', computer, { alias: 'mail-host', inbound: 'read' },
+    { key: hubKeyPair().publicKey, label: 'Mail host' });
+  const { id } = await enrollFixture(hub.store, 'agent', 'mail-client', { scope: 'control' },
+    { label: 'Mailbox client', scope: 'ra:read ra:control' });
+  const register = async (name, app) => {
+    const session_digest = crypto.randomBytes(32).toString('hex');
+    const { result } = await hub.store.agentMailbox(id, 'register_agent',
+      { session_digest, computer_id: computer, name, app, client_request_id: 'register' });
+    return { agent_id: result.agent_id, session_digest };
+  };
+  const left = await register('Analysis', 'codex'), right = await register('Review', 'claude');
+  const { result: message } = await hub.store.agentMailbox(id, 'send_agent_message', {
+    ...left, to_agent_id: right.agent_id, client_request_id: 'message', body: 'private fixture text',
+  });
+  const status = await admin.admin('status');
+  assert.equal(status.code, 200);
+  const graph = status.json().agent_graph;
+  assert.deepEqual(graph.agents.map(agent => agent.name).sort(), ['Analysis', 'Review']);
+  assert.deepEqual(graph.messages, [message]);
+  assert(!status.bytes.includes('private fixture text'));
+  assert(!status.bytes.includes(left.session_digest));
+  const history = await admin.admin('agent-history?agent_id=' + right.agent_id);
+  assert.equal(history.code, 200);
+  assert.deepEqual(history.json().messages, [{ ...message, from_name: 'Analysis', to_name: 'Review' }]);
+  assert(!history.bytes.includes('private fixture text'));
+  const empty = await admin.admin('agent-history?agent_id=' + right.agent_id + '&before_cursor=' + message.cursor);
+  assert.deepEqual(empty.json().messages, []);
+  assert.equal((await admin.admin('agent-graph?before_cursor=' + message.cursor)).json().messages.length, 0);
+  const unsigned = await hub.call('/api/hub-window/status');
+  assert.equal(unsigned.code, 401);
+  assert.equal((await hub.call('/api/hub-window/agent-history?agent_id=' + right.agent_id)).code, 401);
+});

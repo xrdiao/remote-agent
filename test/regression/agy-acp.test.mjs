@@ -23,6 +23,7 @@ import { agy } from '../../server/drivers/agy/state.mjs';
 import { agyChat } from '../../server/drivers/agy/ui.mjs';
 import { addDevice } from '../../lib/auth.mjs';
 import { fusionState } from '../../server/fusion/state.mjs';
+import { collaborationTool } from '../../server/fusion/collaboration.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
 import { readOperationRecord } from '../../server/core/operation-archive.mjs';
 import { agyHub } from './fixtures/agy-hub.mjs';
@@ -422,6 +423,36 @@ test('agy registered PWA and Fusion reuse ACP for a send, permissions and a work
   } finally { agy.close(); }
 });
 
+test('agy Fusion Worker sends a native MCP call through the session-bound collaboration channel', async () => {
+  Object.assign(process.env, env);
+  const provider = getFusionProvider('agy');
+  const { threadId } = await provider.create(null, null, { root });
+  const context = await provider.open({ id: 'fixture-worker-tools', threadId, role: 'worker', project: { root } });
+  const requestId = randomUUID();
+  let release, calls = 0;
+  try {
+    release = await provider.workerTools(context, {}, requestId, {
+      tools: [collaborationTool], instructions: 'Isolated Worker inbox fixture',
+      invoke(native) {
+        calls++;
+        assert.deepEqual(native, { threadId, turnId: requestId, callId: 'worker-read',
+          tool: collaborationTool.name, arguments: { op: 'read', ack: ['sample-message'] } });
+        return { content: [{ type: 'text', text: 'isolated inbox' }] };
+      },
+    });
+    assert.equal(typeof release, 'function');
+    await provider.prepareTask(context, { id: requestId }, { access: 'write' });
+    await provider.submit(null, context, { requestId, text: 'worker collaboration fixture' });
+    const turn = agy.find(context.ref, requestId);
+    await turn.completion.promise;
+    assert.equal(turn.state, 'completed');
+    assert.equal(calls, 1);
+  } finally {
+    await release?.();
+    agy.close();
+  }
+});
+
 test('agy Fusion Main injects a modern stdio MCP server before prompt and confirms the exact consumed result', async () => {
   Object.assign(process.env, env);
   const provider = getFusionProvider('agy');
@@ -446,12 +477,12 @@ test('agy Fusion Main injects a modern stdio MCP server before prompt and confir
     assert.deepEqual(request.params, { threadId:native.threadId,turnId:id,callId:'call_13383432806311205799',
       tool:'ra_fusion',arguments:{action:'create_work',input:'{}'} });
     assert.equal(await provider.toolReplyReceipt(null,context,{
-      native:request.params,codexReceipt:{transport:'mcp',tool:'ra_fusion'},
+      native:request.params,nativeReceipt:{transport:'mcp',tool:'ra_fusion'},
     }),null);
     const result = { success:true,contentItems:[{type:'inputText',text:'isolated workbench tool result'}] };
     provider.replyTool(null,context,request,result);
     const receipt = await until(() => provider.toolReplyReceipt(null,context,{
-      native:request.params,codexReceipt:{transport:'mcp',tool:'ra_fusion'},
+      native:request.params,nativeReceipt:{transport:'mcp',tool:'ra_fusion'},
     }));
     assert.deepEqual(receipt.result,result);
     assert.deepEqual(receipt.arguments,request.params.arguments);

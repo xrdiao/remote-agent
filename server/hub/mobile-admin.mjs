@@ -1,6 +1,6 @@
 import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { hubDigest, signHubFrame, validHubSecret } from './protocol.mjs';
+import { hubDigest, signHubFrame, validHubSecret, validOperationId } from './protocol.mjs';
 
 const authWindow = 60000;
 const noncePattern = /^[A-Za-z0-9_-]{22}$/;
@@ -86,6 +86,26 @@ export function createHubAdmin({ issuer, store, status, changed, allowPair, revo
       return verified && active(verified.admin) ? json(req, res, 200, snapshot)
         : json(req, res, 401, { error: 'hub_admin_authentication_required' });
     }
+    if (req.method === 'GET' && ['agent-graph', 'agent-history'].includes(action)) {
+      const verified = verifyHttp(req, false);
+      if (!verified || !active(verified.admin))
+        return json(req, res, 401, { error: 'hub_admin_authentication_required' });
+      const raw = url.searchParams.get('before_cursor');
+      const before = raw === null ? undefined : Number(raw);
+      const agent = url.searchParams.get('agent_id');
+      if (raw !== null && (!/^\d+$/.test(raw) || !Number.isSafeInteger(before))
+          || action === 'agent-history' && !validOperationId(agent))
+        return json(req, res, 400, { error: 'invalid_args' });
+      let page;
+      try {
+        page = action === 'agent-history' ? await store.agentGraphHistory(agent, before) : await store.agentGraph(before);
+      } catch (error) {
+        if (error.message !== 'agent_session_not_found') throw error;
+        return json(req, res, 404, { error: error.message });
+      }
+      return active(verified.admin) ? json(req, res, 200, page)
+        : json(req, res, 401, { error: 'hub_admin_authentication_required' });
+    }
     if (req.method !== 'POST') return json(req, res, 405, { error: 'method_not_allowed' });
     try {
       const { data, digest } = await jsonBody(req);
@@ -145,6 +165,12 @@ export function createHubAdmin({ issuer, store, status, changed, allowPair, revo
           changed();
           break;
         }
+        case 'channel-routes':
+          result = await store.channelRoutes();
+          break;
+        case 'set-channel-route':
+          result = await write('set-channel-route', data);
+          break;
         case 'set-principal': {
           result = await write('set-principal', { id: data.id, fields: data.fields });
           changed();

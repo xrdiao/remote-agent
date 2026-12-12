@@ -32,12 +32,10 @@
 - 证据在 `_shots/ready-v621-70e33c37d00e/`。首轮为 `full.log` 和 `first-tap/`，两组最终结果为同名 TAP。测试改动独立保存在 `fixture-update.patch`，开发树相对正式 main 的完整差异保存在 `v619-to-v621.patch`，校验和见同名 .sha256。
 - 本次检查时普通任务列表显示 0，Fusion 的 OCE P3 R03 主控仍在执行。现场判定应同时查看两者。相关反馈 `bb595404-75b7-41b6-a9b8-1f6909c24c2a`。旧版保留的 Cursor 占位已找到原队列取消证据，处置见下节。
 
-## 切版清理项
+## 正式发布结果
 
-用户指定等下次正式切版时一起清理。当前 v619 未重启，原库未人工改写。反馈 `d4e80256-1e44-40c0-94c8-f4dfb1a88212`。dev 补入修复后的运行源码指纹为 `5f842ad54972d65a541b407f963b9af76325184e6d85b94693b8124677d9b4e3`。
+v621 正式标签 `85abdafb`，MCP `1.0.0+sha256.588df32d12f5`。前文为开发期快照。切版使用 `_shots/cut-v621/retry/v621.tgz`，SHA-256 `7cfb0042b4d8315c9ff7b5d7c6604e88de50fa2e61b4c390840abb909013cdc7`。生产基线 v619，最终差异见同目录 `v619-to-v621.patch`。旧候选 67fda339 因静态文件清单缺失触发回退，禁止用它覆盖正式版本。
 
-1. 切版前检查普通任务、Fusion 主控与直连 lihe 的 `list_task_occupancy`。仅对任务 `53396379-05ea-4151-b5b3-7ae8346098cb` 复核原操作、请求、队列 ID、设备、项目、窗口、会话及传输绑定。该任务在生成消息前取消，原生持久队列记录为 `CANCELLED`，账本仍为 `ACKNOWLEDGED`。按实际证据区分在途任务与这一条已取消的历史占位，不能按应用名或时长批量忽略。
-2. 随下次授权正式版本构建和部署匹配的 Rust 内核及 JS 驱动。新内核正常巡检用精确取消证据完成转态，不重发任务，不需要单独停机清库。旧版失败操作 `5ae0169c-4dbc-44e4-9024-0d54a30b38ca` 的幂等键只会查回旧结果。
-3. 启动后核实该 ID 不再出现在占位列表，原任务为 `CANCELLED`、`native_queued=false`、`occupancy_release.reason=native_queue_cancelled`，原操作回执仍在。如待核实，按原 ID 查占位及原生证据，必要时通过 lihe 直连 `settle_task_occupancy` 用新稳定请求键 `lihe-queue-53396379-release-check` 核对，禁止手工改库。核验后更新交接。
+全量回归 731/0、3 跳过，首包回放和 MCP 合约 14/0。随后仅修正 HTTP 静态资源清单并让回归用例逐项校验首页 CSS，开发与最终制品各 5/0。lihe、sysu 各自从正式端口读取缓存清单全部 117 个资源，并比对首页、核心 JS、liquid.css 和 fusion-session.css。固定 Hub 通过生产入口初始化、授权一致性及原 Work 凭据回读。未在实体手机上验收。
 
-`_shots/release-queue-53396379/` 保存增量 `queue-cancelled.patch`、完整候选 `v619-to-v621.patch` 及各自校验和。完整候选已含增量。脱敏回放 `projection.tap` 使用原任务、队列、请求、操作和尝试 ID，替换设备、路径与会话，无原文。验证自动释放、人工按键回查、原回执保留、无重发和单次取消事件。仍排队、记录缺失、绑定不符、会话活跃、请求不符均未结清。定向回归 40 项、Rust 2 项和静态检查通过。首轮全量结果对应旧指纹，本增量未单独发布，正式库清理待验。
+历史 Cursor 任务 `53396379-05ea-4151-b5b3-7ae8346098cb` 切版前核对原操作、请求、队列、设备、会话及项目。原生队列在消息创建前取消。新版巡检结清后经最终正式版再读，任务 CANCELLED、native_queued=false、occupancy_release.reason=native_queue_cancelled，原发送操作仍为 ACKNOWLEDGED，直连占位清单为空。未手改账本、未重发。隔离证据见 `_shots/release-queue-53396379/projection.tap`。

@@ -48,12 +48,12 @@ export function fusionModelView(controller, app, query = {}) {
     ...(end < models.length && { read: { action: 'list_models', app, query: { snapshotIds, offset: end, limit } } }),
   };
 }
-export function validateExecution(controller, execution, providers = fusionProviders) {
+export function validateExecution(controller, execution, providers = fusionProviders, role = 'worker') {
   const provider = providers.get(execution?.app);
-  if (!provider?.worker) throw new Error('请选择实际执行软件');
+  if (!provider?.[role]) throw new Error('请选择实际执行软件');
   const snapshot = controller.capabilities.find(row => row.app === execution.app);
   const implicit = provider.nativeDefaultSettings && execution.explicitSettings;
-  if (implicit && !implicit.model && !implicit.effort && !snapshot?.available)
+  if (implicit && !implicit.model && !implicit.effort && (!execution.model || !snapshot?.available))
     return { ...execution, model: '', effort: '' };
   if (!snapshot?.available) throw new Error(`尚无 ${execution.app} 的可用原生候选：${snapshot?.error || '请先 list_models'}`);
   const model = snapshot.models.find(row => row.model === execution.model);

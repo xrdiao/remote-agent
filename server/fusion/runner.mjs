@@ -16,12 +16,12 @@ import { FusionScheduler } from './scheduler.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
 import { COLLABORATION_MESSAGE, collaborateWithActiveTurns, communicate, mainCollaborationActor,
   collaborationEnvelope, collaborationKind, collaborationState, collaborationTasks, goalSummary } from './collaboration.mjs';
-import { FUSION_READ_ACTIONS, normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from './contract.mjs';
+import { FUSION_READ_ACTIONS, FusionControlError, normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from './contract.mjs';
 import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
 import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
 import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionWorkerProject, dispatchFusionTasks, currentPlan, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
 import { fusionState, stateOfFusionRun, fusionEvent, fusionEffect, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
-  fusionReviewBatch, fusionReviewKey, recordFusionReceipt, recordFusionEventDelivery, NATIVE_UNSETTLED } from './state.mjs';
+  fusionReviewBatch, fusionReviewKey, recordFusionReceipt, recordFusionEventDelivery, fusionUnsentMainFailure, NATIVE_UNSETTLED } from './state.mjs';
 
 function recordAttemptResult(attempt, result, fields, startedAt) {
   Object.assign(attempt, fields, { result: { text: result.text, completed: result.completed, error: result.error || '' },
@@ -144,9 +144,18 @@ export class FusionRunner {
     if (!this.controller.context || this.controller.profileReady === false)
       throw new Error('Fusion 主会话的原生工具尚未就绪，请在当前轮次结束后重试');
   }
+  async refreshWorkerModels(specs) {
+    const apps = new Set(specs.filter(row => !row.target).map(row => row.execution?.app).filter(Boolean));
+    const missing = [...apps].filter(app => !this.run.capabilities.some(snapshot => snapshot.app === app && snapshot.available));
+    if (!missing.length) return;
+    const snapshots = await Promise.all(missing.map(app => this.agent.capabilities(this.run, app, { worker: true })));
+    this.commit(next => next.capabilities.unshift(...snapshots));
+  }
   async submitGoal({ workId, title, prompt, requestId, batch, peerGrants, workerTargets }) {
     const run = this.run;
     const placements = batch && await this.workerPlacements(batch.tasks, { peerGrants });
+    if (batch && !run.works.some(row => row.initialBatch?.requestId === requestId))
+      await this.refreshWorkerModels(batch.tasks);
     const result = this.commit(next => {
       const prior = next.attempts.find(row => row.externalRequestId === requestId);
       if (prior) return { run_id: run.id, work_id: prior.workId, attempt_id: prior.id, status: prior.status };
@@ -187,7 +196,7 @@ export class FusionRunner {
             remoteTargets: Object.entries(work.workerTargets ?? {}).map(([target, value]) => ({
               target, computer: hubWorkerTarget(value.project), root: value.project.root, app: value.app, model: value.model, effort: value.effort,
               mode: value.mode,
-              collaboration: 'next_turn_inbox',
+              worker_collaboration: value.worker_collaboration ?? 'next_turn_inbox',
             })),
             executors: next.capabilities.filter(row => row.available).slice(0, 6).map(row => {
               const model = row.models.find(value => value.model === next.main.model)
@@ -256,7 +265,12 @@ export class FusionRunner {
       return { peer: toolPayload(result), events: this.pendingEvents() };
     }
     if (action.action === 'communicate') {
-      const value = await communicate(run, mainCollaborationActor(run, native, action.workId), action.message, () => this.wake());
+      const value = await communicate(run, mainCollaborationActor(run, native, action.workId), action.message, () => this.wake())
+        .catch(error => {
+          if (!error.collaborationFeedback) throw error;
+          const { field, expected } = error.collaborationFeedback;
+          throw new FusionControlError(error.message, 'message.' + field, expected, { action: 'read_workspace', workId: action.workId });
+        });
       return { ...value, events: this.pendingEvents().filter(event => event.type !== COLLABORATION_MESSAGE) };
     }
     if (action?.action === 'list_models' && !previous) {
@@ -279,13 +293,7 @@ export class FusionRunner {
       if (work && !work.project.host) {
         const specs = action.action === 'dispatch' ? action.tasks : [action];
         const task = run.tasks.find(row => row.id === action.taskId);
-        const local = (Array.isArray(specs) ? specs : []).filter(row => !row.target && !task?.workerProject);
-        const apps = new Set(local.map(row => row.execution?.app).filter(Boolean));
-        const missing = [...apps].filter(app => !run.capabilities.some(snapshot => snapshot.app === app && snapshot.available));
-        if (missing.length) {
-          const snapshots = await Promise.all(missing.map(app => this.agent.capabilities(run, app, { worker: true })));
-          this.commit(next => next.capabilities.unshift(...snapshots));
-        }
+        if (Array.isArray(specs) && !task?.workerProject) await this.refreshWorkerModels(specs);
       }
     }
     const placements = !previous && action.action === 'dispatch' && Array.isArray(action.tasks)
@@ -1059,8 +1067,13 @@ export class FusionRunner {
     }
     if (run.status === 'recovering' && !run.attempts.some(row => row.kind === 'main' && row.status === 'unknown') && !run.reviewBlock)
       this.commit(next => {
-        next.status = next.attempts.some(row => row.kind === 'main' && row.status === 'running') ? 'running' : 'waiting';
-        next.blockedReason = '';
+        const works = next.works.filter(work => !fusionWorkClosed(work));
+        const refusals = works.map(work => work.status === 'running' && fusionUnsentMainFailure(next, work.id));
+        const refusal = !next.attempts.some(unfinishedFusionAttempt) && refusals.length && refusals.every(Boolean)
+          ? refusals.at(-1) : null;
+        next.status = refusal ? 'blocked'
+          : next.attempts.some(row => row.kind === 'main' && row.status === 'running') ? 'running' : 'waiting';
+        next.blockedReason = refusal?.error || '';
       });
     this.wake();
   }

@@ -4,12 +4,12 @@ import { answerCodexNative, cancelCodexNative, submitCodexNative } from '../oper
 import { readCodexRoutingSettings } from '../task/task-settings.mjs';
 import { codexApprovalSignal } from '../task/task-signals.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { IS_WIN, samePath } from '../../../../lib/platform.mjs';
+import { IS_WIN, localFilePath, samePath } from '../../../../lib/platform.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codexPages } from '../app-server/directory.mjs';
 import { asyncQuestionIdentity } from '../app-server/questions.mjs';
 import { fusionMcp } from '../../../fusion/mcp.mjs';
-import { CODEX_BACKEND, codexBackend } from '../app-server/state.mjs';
+import { CODEX_BACKEND, codexBackend, codexTurnNativeAgents } from '../app-server/state.mjs';
 import { FUSION_READ_TOOL } from '../../../fusion/contract.mjs';
 
 const codexThread = id => {
@@ -17,6 +17,16 @@ const codexThread = id => {
   return cached && !cached.disconnected ? cached : codexBackend.read(id);
 };
 const codexIdentity = thread => ({ app: 'codex', threadId: thread.id, host: '', cwd: thread.cwd, roots: [{ root: thread.cwd, host: '' }] });
+async function nativeCollaboration(client, threadId) {
+  const rows = await codexPages(client, 'experimentalFeature/list', { threadId },
+    AbortSignal.timeout(timing('codex_native_directory_rpc'))).catch(() => []);
+  const state = name => rows.find(row => row.name === name)?.enabled;
+  const v2 = state('multi_agent_v2'), legacy = state('multi_agent');
+  if (v2 === true) return { status: 'available', mode: 'v2' };
+  if (legacy === true) return { status: 'available', ...(v2 === false && { mode: 'v1' }) };
+  return { status: v2 === false && legacy === false ? 'disabled' : 'unknown' };
+}
+
 async function confirmFusionCatalog(client, threadId, channel, tools, serverName = 'ra-fusion') {
   const generation = client.generation;
   const deadline = Date.now() + timing('codex_rpc');
@@ -249,6 +259,18 @@ export const backgroundCodex = {
       turnId: turn?.id, generationId: turn?.id, accepted: !!user, current: turn === turns.at(-1),
       ended, completed: turn?.status === 'completed', stopped: turn?.status === 'interrupted', text, error: turn?.error?.message };
   },
+  observeNativeAgents(binding, turnIds, { cachedOnly } = {}) {
+    const { threadId } = binding;
+    const cached = codexBackend.threads.get(threadId);
+    const thread = cached?.disconnected ? null : cached;
+    const project = value => value?.id === threadId && samePath(localFilePath(value.cwd), binding.project.root)
+      ? new Map(value.turns.filter(turn => turnIds.includes(turn.id)).map(turn => [turn.id, codexTurnNativeAgents(value, turn)]))
+      : new Map();
+    if (cachedOnly || !codexBackend.client.ready || thread && turnIds.every(id => thread.turns.some(turn => turn.id === id)))
+      return project(thread);
+    const signal = AbortSignal.timeout(timing('codex_native_directory_rpc'));
+    return codexBackend.readNativeThread(threadId, signal).then(project, () => project(thread));
+  },
   action(_agent, { native: { threadId } }, action, value) {
     if (action === 'send') return codexBackend.runCommand(threadId, () => submitCodexNative({ state: codexBackend, backend: [threadId,
       [{ type: 'text', text: value.text, text_elements: [] }], 'idle', value.requestId] }));
@@ -397,6 +419,7 @@ export const backgroundCodex = {
     const internalTools = run.projectScoped === true && run.main.approvalMode !== 'ask'
       ? { ra_fusion: { approval_mode: 'approve' }, ra_fusion_read: { approval_mode: 'approve' } }
       : undefined;
+    let collaboration;
     try {
       context.releaseFusionProfile = codexBackend.bindFusionProfile(threadId, { developerInstructions,
         config: { 'mcp_servers.ra-fusion': { ...config, ...(internalTools && { tools: internalTools }) } } }, run.deviceId, 'main');
@@ -408,13 +431,14 @@ export const backgroundCodex = {
           });
           if (approval.state === 'blocked') throw Error('native_task_approval_initialization_blocked');
         }
-        return confirmFusionCatalog(codexBackend.client, threadId, channel, tools);
+        await confirmFusionCatalog(codexBackend.client, threadId, channel, tools);
+        collaboration = await nativeCollaboration(codexBackend.client, threadId);
       }, { resumeProject: context.native.cwd });
     } catch (error) {
       await this.unbindController(agent, context);
       throw error;
     }
-    return { profileReady: true };
+    return { profileReady: true, nativeCollaboration: collaboration };
   },
   async unbindController(_agent, context) {
     context.releaseFusionProfile?.();
@@ -426,8 +450,8 @@ export const backgroundCodex = {
   subscribe(context, changed) { return codexBackend.subscribe(context.native.threadId, changed); },
   toolRequests(_agent, context) { return context.fusionMcp.requests(); },
   replyTool(_agent, context, request, result) { return context.fusionMcp.reply(request.id, result); },
-  async toolReplyReceipt(_agent, { native: { threadId, cwd } }, { native, codexReceipt }) {
-    if (codexReceipt.transport !== 'mcp') return null;
+  async toolReplyReceipt(_agent, { native: { threadId, cwd } }, { native, nativeReceipt }) {
+    if (nativeReceipt.transport !== 'mcp') return null;
     const thread = await codexBackend.readNativeThread(threadId);
     if (thread.id !== threadId || !samePath(thread.cwd, cwd)) return null;
     const item = thread.turns.find(turn => turn.id === native.turnId)?.items.find(row =>

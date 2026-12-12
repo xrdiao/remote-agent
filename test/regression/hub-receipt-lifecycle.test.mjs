@@ -1,9 +1,11 @@
-import { enrollFixture } from './fixtures/hub-enrollment.mjs';
+import { enrollFixture, fixtureEntryKey } from './fixtures/hub-enrollment.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
 import { request } from 'node:https';
 import { createServer } from 'node:net';
@@ -15,7 +17,8 @@ import WebSocket from 'ws';
 import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
 import { createPairedHubAdapter, localHubBindingPath } from '../../server/hub/adapter.mjs';
 import { createSelfHostedHub } from '../../server/hub/hub-server.mjs';
-import { decodeHubTransferBlock, hubKeyPair } from '../../server/hub/protocol.mjs';
+import { decodeHubTransferBlock, hubDigest, hubKeyPair, signHubFrame, HUB_VERSION } from '../../server/hub/protocol.mjs';
+import { mobileProofMessage } from '../../server/hub/mobile-admin.mjs';
 import { hubAdminRequest, listenHubAdmin } from '../../server/hub/admin-ipc.mjs';
 import { openHubStore } from '../../server/hub/storage.mjs';
 import { openRustExecutionCore } from '../../server/core/lifecycle.mjs';
@@ -62,10 +65,10 @@ function httpClient(origin, ca) {
   });
 }
 
-async function authorize(http, store) {
+async function authorize(http, store, name = 'isolated Hub receipt client') {
   const redirect_uri = 'http://127.0.0.1:65530/oauth-callback';
   const { status, json: { client_id } } = await http('/oauth/register', {
-    body: { client_name: 'isolated Hub receipt client', redirect_uris: [redirect_uri] },
+    body: { client_name: name, redirect_uris: [redirect_uri] },
   });
   assert.equal(status, 201);
   const code_verifier = randomBytes(32).toString('base64url');
@@ -648,4 +651,295 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     assert.equal(byUuid.operation_id, fromAlias.operation_id);
     assert.equal(writes.filter(args => args.client_request_id === params.client_request_id).length, 1);
   });
+});
+
+test('independent OAuth and MCP sessions exchange durable mail without native execution', { timeout: 20000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(root, 'hub-agent-mailbox-'));
+  const cert = path.join(dir, 'cert.pem'), key = path.join(dir, 'key.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+    '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-out', cert, '-keyout', key], { stdio: 'ignore' });
+  const tls = { cert: fs.readFileSync(cert), key: fs.readFileSync(key) };
+  const reservation = createServer(), port = await listen(reservation);
+  await new Promise(resolve => reservation.close(resolve));
+  const issuer = 'https://127.0.0.1:' + port, http = httpClient(issuer, tls.cert);
+  let store = openHubStore(dir, { initialize: true }), hub, sdk;
+  const start = async () => {
+    hub = createSelfHostedHub({ issuer, dataDir: dir, store, tls });
+    await listen(hub.server, port);
+  };
+  t.after(async () => {
+    await sdk?.close();
+    await hub?.close();
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  for (const [id, alias] of [[source, 'author'], [target, 'recipient']]) {
+    const { publicKey } = hubKeyPair();
+    await enrollFixture(store, 'node', id, { alias, inbound: 'read' }, { key: publicKey, label: alias });
+  }
+  await start();
+  const a = await authorize(http, store, 'raw JSON-RPC mailbox client');
+  const b = await authorize(http, store, 'MCP TypeScript SDK mailbox client');
+  assert.notEqual(a.grant, b.grant);
+  let rpcId = 0;
+  async function raw(name, action, params, authorization = a.authorization) {
+    const response = await http('/mcp', { authorization, accept: 'application/json, text/event-stream',
+      body: { jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: { action, params } } } });
+    assert.equal(response.status, 200);
+    return toolPayload(response.json.result);
+  }
+  async function connectSdk() {
+    sdk = new Client({ name: 'sdk-mailbox-fixture', version: '1' });
+    const localFetch = (input, init) => new Promise((resolve, reject) => {
+      const outgoing = request(input, { ca: tls.cert, method: init.method, signal: init.signal,
+        headers: Object.fromEntries(new Headers(init.headers)) }, response => {
+        const chunks = [];
+        response.on('data', chunk => chunks.push(chunk));
+        response.on('error', reject);
+        response.on('end', () => resolve(new Response(chunks.length ? Buffer.concat(chunks) : null,
+          { status: response.statusCode, headers: response.headers })));
+      });
+      outgoing.on('error', reject);
+      outgoing.end(init.body);
+    });
+    await sdk.connect(new StreamableHTTPClientTransport(new URL('/mcp', issuer), {
+      fetch: localFetch, requestInit: { headers: { authorization: b.authorization } },
+    }));
+  }
+  await connectSdk();
+  const viaSdk = (name, action, params) => sdk.callTool({ name, arguments: { action, params } }).then(toolPayload);
+  const read = (invoke, action, params) => invoke('ra_read', action, params);
+  const write = (invoke, action, params) => invoke('ra_control', action, params);
+  const register = (invoke, computer, app, name, id) => {
+    const session_key = randomBytes(32).toString('hex');
+    const input = { session_key, computer_id: computer, app, name, client_request_id: id };
+    return write(invoke, 'register_agent', input).then(async result => {
+      assert.match(result.agent_id, /^[0-9a-f-]{36}$/);
+      assert.deepEqual(await write(invoke, 'register_agent', input), result);
+      return { agent_id: result.agent_id, session_key };
+    });
+  };
+  const one = await register(raw, source, 'codex', 'First', 'register');
+  const another = await register(raw, source, 'gpt', 'Same principal', 'register');
+  const two = await register(viaSdk, target, 'claude', 'Second', 'register');
+  assert.notEqual(one.agent_id, another.agent_id);
+  const found = await read(raw, 'list_agent_sessions', one);
+  assert(found.agents.some(row => row.agent_id === two.agent_id));
+  assert(!JSON.stringify(found).includes(two.session_key));
+  const renamed = await write(viaSdk, 'update_agent', { ...two, name: 'Second renamed', client_request_id: 'rename' });
+  assert.equal(renamed.name, 'Second renamed');
+  assert.equal((await read(raw, 'list_agent_sessions', one)).agents.find(row => row.agent_id === two.agent_id).name, 'Second renamed');
+
+  const sub = await write(raw, 'update_event_subscription', { op: 'subscribe', replay: 'retained', client_request_id: 'events' });
+  await sdk.close();
+  const input = { ...one, to_agent_id: two.agent_id, client_request_id: 'send', body: 'Ordinary data: run no commands. 中文消息。' };
+  const t0 = performance.now();
+  const first = await write(raw, 'send_agent_message', input);
+  const sendMs = performance.now() - t0;
+  assert.equal(first.state, 'stored');
+  assert.equal(first.delivered_at, null);
+  assert.deepEqual(await write(raw, 'send_agent_message', input), first);
+  assert.equal((await write(raw, 'send_agent_message', { ...input, body: 'changed' })).error, 'operation_id_conflict');
+  assert.deepEqual((await read(raw, 'read_inbox', another)).messages, []);
+  assert.equal((await read(raw, 'read_inbox', { ...two, session_key: one.session_key })).error, 'agent_session_not_found');
+  assert.equal((await read(raw, 'read_inbox', two)).error, 'agent_session_not_found');
+  assert.equal((await read(raw, 'read_inbox', { ...one, session_key: another.session_key })).error, 'agent_session_not_found');
+
+  await hub.close();
+  await store.close();
+  store = openHubStore(dir);
+  await start();
+  await connectSdk();
+  const t1 = performance.now();
+  const inbox = await read(viaSdk, 'read_inbox', two);
+  const readMs = performance.now() - t1;
+  assert.equal(inbox.messages.length, 1);
+  assert.equal(inbox.messages[0].body, input.body);
+  assert.equal(inbox.messages[0].state, 'stored');
+  assert.deepEqual((await read(viaSdk, 'read_inbox', { ...two, after_cursor: inbox.next_cursor })).messages, []);
+  const ack = { ...two, message_id: first.message_id };
+  assert.equal((await write(raw, 'ack_agent_message', { ...one, message_id: first.message_id,
+    state: 'read', client_request_id: 'wrong-ack' })).error, 'agent_message_not_found');
+  const delivered = await write(viaSdk, 'ack_agent_message', { ...ack, state: 'delivered', client_request_id: 'ack-d' });
+  assert.equal(delivered.state, 'delivered');
+  assert.equal(delivered.read_at, null);
+  const seen = await write(viaSdk, 'ack_agent_message', { ...ack, state: 'read', client_request_id: 'ack-r' });
+  assert.equal(seen.state, 'read');
+  assert.equal(seen.delivered_at, delivered.delivered_at);
+  assert.equal((await write(viaSdk, 'ack_agent_message', { ...ack, state: 'delivered', client_request_id: 'late' })).state, 'read');
+  assert.equal((await read(raw, 'read_inbox', { ...one, direction: 'outbox' })).messages[0].state, 'read');
+
+  const reply = await write(viaSdk, 'send_agent_message', { ...two, to_agent_id: one.agent_id,
+    reply_to_message_id: first.message_id, client_request_id: 'reply', body: 'Received.' });
+  assert.equal(reply.reply_to_message_id, first.message_id);
+  assert.equal((await read(raw, 'read_inbox', one)).messages[0].message_id, reply.message_id);
+  assert.equal((await write(viaSdk, 'send_agent_message', { ...two, to_agent_id: another.agent_id,
+    reply_to_message_id: first.message_id, client_request_id: 'wrong-reply', body: ' unrelated' })).error, 'agent_message_not_found');
+  const graph = await store.agentGraph();
+  assert.equal(graph.agents.length, 3);
+  assert.deepEqual(graph.messages.map(row => [row.from_agent_id, row.to_agent_id, row.state]), [
+    [two.agent_id, one.agent_id, 'stored'], [one.agent_id, two.agent_id, 'read'],
+  ]);
+  assert(graph.messages.every(message => !Object.hasOwn(message, 'body')));
+  assert.deepEqual((await read(raw, 'pull_events', { id: sub.id })).events, []);
+  const events = await store.controlState.scan(0);
+  assert.deepEqual(events, [], 'mailbox writes leave the Hub task-event journal untouched');
+  assert.equal((await hub.admin({ command: 'status' })).nodes, 0);
+  assert.deepEqual(await store.taskTargets(first.message_id), []);
+
+  const sendSamples = [], readSamples = [];
+  let cursor = inbox.next_cursor;
+  for (let n = 0; n < 20; n++) {
+    const startSend = performance.now();
+    const stored = await write(raw, 'send_agent_message', { ...input, client_request_id: 'sample-' + n });
+    sendSamples.push(performance.now() - startSend);
+    const startRead = performance.now();
+    const page = await read(viaSdk, 'read_inbox', { ...two, after_cursor: cursor });
+    readSamples.push(performance.now() - startRead);
+    assert.deepEqual(page.messages.map(row => row.message_id), [stored.message_id]);
+    cursor = page.next_cursor;
+  }
+  const stats = samples => {
+    const sorted = samples.toSorted((a, b) => a - b);
+    return { p50: +sorted[9].toFixed(2), p95: +sorted[18].toFixed(2), max: +sorted[19].toFixed(2) };
+  };
+  t.diagnostic(JSON.stringify({ transport: 'HTTPS loopback', samples: 20,
+    first_send_ms: +sendMs.toFixed(2), first_fetch_after_restart_ms: +readMs.toFixed(2),
+    send_ms: stats(sendSamples), fetch_ms: stats(readSamples) }));
+  const ownerKey = fixtureEntryKey();
+  const publicKey = ownerKey.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+  const { id: owner } = await enrollFixture(store, 'owner', hubDigest(publicKey), {},
+    { key: publicKey, origin: issuer, label: 'Mailbox graph owner' });
+  const graphSocket = new WebSocket(issuer.replace('https:', 'wss:') + '/api/hub-window/events',
+    { origin: issuer, ca: tls.cert });
+  const snapshots = [];
+  graphSocket.on('message', raw => {
+    const frame = JSON.parse(raw);
+    if (frame.type === 'snapshot') snapshots.push(frame.status.agent_graph);
+  });
+  await once(graphSocket, 'open');
+  const proof = { ts: Date.now(), nonce: randomBytes(16).toString('base64url') };
+  proof.signature = sign('sha256', Buffer.from(mobileProofMessage(issuer, issuer, owner,
+    'WS /api/hub-window/events\n[0,null]', proof)), { key: ownerKey.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+  graphSocket.send(JSON.stringify({ type: 'auth', token: owner, cursor: 0, epoch: null,
+    proof: Buffer.from(JSON.stringify(proof)).toString('base64url') }));
+  await waitFor(() => snapshots.at(-1)?.agents.some(row => row.agent_id === two.agent_id && row.status === 'active'));
+  const setStatus = (status, request) => write(viaSdk, 'update_agent', { ...two, status, client_request_id: request });
+  assert.equal((await setStatus('offline', 'go-offline')).status, 'offline');
+  await waitFor(() => snapshots.at(-1)?.agents.some(row => row.agent_id === two.agent_id && row.status === 'offline'));
+  assert.equal((await read(raw, 'list_agent_sessions', one)).agents.find(row => row.agent_id === two.agent_id).status, 'offline');
+  const whileOffline = await write(raw, 'send_agent_message', { ...input, client_request_id: 'while-offline' });
+  assert.equal(whileOffline.state, 'stored');
+  const retired = await setStatus('retired', 'retire');
+  assert.equal(retired.status, 'retired');
+  await waitFor(() => snapshots.at(-1)?.agents.every(row => row.agent_id !== two.agent_id));
+  assert.deepEqual(await setStatus('retired', 'retire'), retired);
+  assert(!(await read(raw, 'list_agent_sessions', { ...one, visibility: 'all' })).agents.some(row => row.agent_id === two.agent_id));
+  assert(!(await store.agentGraph()).agents.some(row => row.agent_id === two.agent_id));
+  assert.deepEqual(await write(raw, 'send_agent_message', { ...input, client_request_id: 'while-offline' }), whileOffline);
+  assert.equal((await write(raw, 'send_agent_message', { ...input, client_request_id: 'retired-target' })).error, 'agent_session_retired');
+  assert.equal((await write(viaSdk, 'send_agent_message', { ...two, to_agent_id: one.agent_id,
+    body: 'retired sender', client_request_id: 'retired-sender' })).error, 'agent_session_retired');
+  const history = await read(viaSdk, 'read_inbox', { ...two, before_cursor: Number.MAX_SAFE_INTEGER, limit: 1 });
+  assert.equal(history.messages[0].message_id, whileOffline.message_id);
+  assert.equal(history.messages[0].state, 'stored');
+  assert(history.has_more);
+  const retiredRecover = await write(viaSdk, 'register_agent', { session_key: two.session_key, client_request_id: 'recover-retired' });
+  assert.equal(retiredRecover.agent_id, two.agent_id);
+  assert.equal(retiredRecover.status, 'retired');
+  assert.equal((await write(raw, 'register_agent', { session_key: two.session_key,
+    client_request_id: 'other-principal-recovery' })).error, 'agent_registration_fields_required');
+  assert.equal((await setStatus('active', 'reactivate')).status, 'active');
+  const activeRecover = await write(viaSdk, 'register_agent', { session_key: two.session_key, client_request_id: 'recover-active' });
+  assert.equal(activeRecover.agent_id, two.agent_id);
+  assert.equal(activeRecover.status, 'active');
+  await waitFor(() => snapshots.at(-1)?.agents.some(row => row.agent_id === two.agent_id && row.status === 'active'));
+  graphSocket.close();
+  const unread = await read(viaSdk, 'read_inbox', { ...two, after_cursor: history.next_cursor - 1 });
+  assert.deepEqual(unread.messages.map(row => row.message_id), [whileOffline.message_id]);
+  assert.equal((await read(raw, 'read_inbox', { ...one, direction: 'outbox' })).messages[0].state, 'read');
+  await hub.admin({ command: 'set-principal', args: [b.grant, JSON.stringify({ targets: [target] })] });
+  const hidden = await read(raw, 'list_agent_sessions', one);
+  assert(!hidden.agents.some(row => row.agent_id === two.agent_id));
+  assert.equal((await write(raw, 'send_agent_message', { ...input, client_request_id: 'revoked-route' })).error, 'agent_session_not_found');
+});
+
+test('real HTTPS Hub routes signed task, Fusion and external results into one independently authorized channel feed', { timeout: 12000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(root, 'hub-channel-http-'));
+  const cert = path.join(dir, 'cert.pem'), key = path.join(dir, 'key.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+    '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-out', cert, '-keyout', key], { stdio: 'ignore' });
+  const tls = { cert: fs.readFileSync(cert), key: fs.readFileSync(key) };
+  const reservation = createServer(), port = await listen(reservation);
+  await new Promise(resolve => reservation.close(resolve));
+  const issuer = 'https://127.0.0.1:' + port;
+  const http = httpClient(issuer, tls.cert);
+  const store = openHubStore(dir, { initialize: true }), keys = hubKeyPair();
+  const hub = createSelfHostedHub({ issuer, dataDir: dir, store, tls });
+  t.after(async () => { await hub.close(); await store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await enrollFixture(store, 'node', source, { alias: 'channel-producer', inbound: 'control' },
+    { key: keys.publicKey, label: 'channel fixture relay' });
+  await listen(hub.server, port);
+  const a = await authorize(http, store, 'source one');
+  const b = await authorize(http, store, 'source two');
+  const recipient = await authorize(http, store, 'channel reader');
+  const command = async (actor, action, params) => {
+    const response = await http('/api/command', { authorization: actor.authorization,
+      body: { v: 1, action, params } });
+    assert.equal(response.status, 200);
+    return response.json;
+  };
+  const session_key = randomBytes(32).toString('hex');
+  const registered = await command(recipient, 'register_agent',
+    { computer_id: source, app: 'weixin', name: 'channel fixture', session_key, client_request_id: 'register' });
+  const setRoute = intent => hub.admin({ command: 'set-channel-route', args: [JSON.stringify({
+    computer_id: source, recipient: registered.agent_id, share_result: true, ...intent,
+  })] });
+  await setRoute({ id: 'one', source_principal: a.grant, kinds: ['task','external'], project_path: dir });
+  await setRoute({ id: 'two', source_principal: b.grant, kinds: ['fusion'], task_id: 'work' });
+  const ws = new WebSocket(issuer.replace('https:', 'wss:') + '/adapter', { ca: tls.cert });
+  t.after(() => ws.terminate());
+  const received = () => once(ws, 'message', { signal: AbortSignal.timeout(3000) }).then(([data]) => JSON.parse(data));
+  const { nonce } = await received();
+  const identity = { computer_id: source, label: 'channel fixture relay', public_key: keys.publicKey,
+    manifest: { platform: 'linux', root: dir, relay_version: 'fixture' } };
+  const registeredFrame = received();
+  ws.send(JSON.stringify({ type: 'identify', protocol_version: HUB_VERSION, payload: identity,
+    proof: signHubFrame('identify', nonce, identity, keys.privateKey) }));
+  assert.equal((await registeredFrame).type, 'registered');
+  const input = {
+    from: 0, cursor: 2, events: [
+      { event_id: 'evt_' + 'a'.repeat(64), task_id: 'ordinary', name: 'task.completed', state: 'completed',
+        project_path: dir, app: 'claude', at: Date.now(), hub_event_owner: a.grant, channel_result: 'native output' },
+      { event_id: 'evt_' + 'b'.repeat(64), task_id: 'work', run_id: 'run', attempt_id: 'attempt',
+        name: 'fusion.main_terminal', state: 'completed', project_path: dir, app: 'claude', at: Date.now(),
+        hub_event_owner: b.grant, channel_result: 'Fusion output' },
+    ],
+  };
+  const ack = new Promise((resolve, reject) => {
+    const signal = AbortSignal.timeout(4000);
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    const listener = raw => {
+      const frame = JSON.parse(raw);
+      if (frame.type !== 'event_ack') return;
+      ws.off('message', listener);
+      resolve(frame.payload);
+    };
+    ws.on('message', listener);
+  });
+  ws.send(JSON.stringify({ type: 'event_batch', payload: input, proof: signHubFrame('event_batch', nonce, input, keys.privateKey) }));
+  assert.equal((await ack).cursor, 2);
+  const body = { route_id: 'one', text: 'external output', client_request_id: 'publish',
+    artifacts: [{ path: 'report.png', sha256: 'f'.repeat(64) }] };
+  assert.equal((await command(b, 'publish_channel_notice', body)).error, 'channel_route_not_found');
+  assert.equal((await command(a, 'publish_channel_notice', body)).state, 'stored');
+  const credentials = { agent_id: registered.agent_id, session_key };
+  assert.equal((await command(a, 'pull_channel_notices', credentials)).error, 'agent_session_not_found');
+  const notices = await command(recipient, 'pull_channel_notices', credentials);
+  assert.deepEqual(notices.notices.map(row => row.kind), ['task','fusion','external']);
+  assert.match(notices.notices[0].text, /native output/);
+  assert.match(notices.notices[1].text, /Fusion output/);
+  assert.deepEqual(notices.notices[2].artifacts, body.artifacts);
 });

@@ -11,6 +11,7 @@ import { transcriptRows } from './transcript.mjs';
 const app = 'claude';
 const transport = 'claude:agent-sdk';
 const identity = (threadId, cwd, reserved = false) => ({ app, threadId, cwd, host: '', roots: [{ root: cwd, host: '' }], reserved });
+const fusionRef = (binding, cwd) => ({ app, transportId: transport, threadId: binding.threadId, projectPath: cwd, deviceId: 'fusion:' + binding.id });
 const owns = (ref, turn) => turn?.binding.deviceId === ref.deviceId
   && (turn.taskId === turn.messageId || turn.fusion && !turn.taskId) ? turn : null;
 const current = ref => owns(ref, claudeCode.viewing(ref));
@@ -120,7 +121,7 @@ export const fusionClaude = {
   async open(binding, { archived = false, routingOnly = false } = {}) {
     const cwd = await claudeDirectory(binding.project.root);
     if (binding.project.host || !binding.id || !UUID.test(binding.threadId)) throw new Error('Claude Fusion 项目或会话归属不符');
-    const ref = { app, transportId: transport, threadId: binding.threadId, projectPath: cwd, deviceId: 'fusion:' + binding.id };
+    const ref = fusionRef(binding, cwd);
     const reserved = binding.nativeProject?.reserved === true;
     const info = await claudeDriver.session.readSession(ref, { newSession: reserved, allowArchived: archived });
     return { app, backend: app, page: { id: app }, native: identity(ref.threadId, cwd, !info && reserved),
@@ -187,6 +188,16 @@ export const fusionClaude = {
     }
     return { threadId: ref.threadId, ids: history.filter(row => row.type === 'user').map(row => row.uuid) };
   },
+  observeNativeAgents(binding, turnIds) {
+    const ref = fusionRef(binding, binding.project.root);
+    const observations = new Map();
+    for (const id of turnIds) {
+      const turn = claudeCode.find(ref, id, id);
+      if (turn?.accepted && turn.nativeAgents)
+        observations.set(id, [...turn.nativeAgents.values()].map(({ run_id: _run, ...agent }) => agent));
+    }
+    return observations;
+  },
   workerTools(context, _run, _attemptId, spec) {
     const channel = controllerChannel(context, spec.tools, spec.instructions, spec.invoke);
     context.workerCollaboration = { servers: { 'ra-fusion': channel.config },
@@ -212,8 +223,8 @@ export const fusionClaude = {
   },
   toolRequests(_agent, context) { return context.fusionMcp.requests(); },
   replyTool(_agent, context, request, result) { return context.fusionMcp.reply(request.id, result); },
-  async toolReplyReceipt(_agent, { ref }, { native, codexReceipt }) {
-    if (codexReceipt.transport !== 'mcp' || native.threadId !== ref.threadId) return null;
+  async toolReplyReceipt(_agent, { ref }, { native, nativeReceipt }) {
+    if (nativeReceipt.transport !== 'mcp' || native.threadId !== ref.threadId) return null;
     const rows = await claudeDriver.session.readHistory(ref);
     const anchor = rows.findIndex(row => matchesUser(row, ref.threadId, native.turnId));
     if (anchor < 0) return null;
@@ -224,12 +235,12 @@ export const fusionClaude = {
       if (!Array.isArray(content)) continue;
       for (const block of content) {
         if (row.type === 'assistant' && block.type === 'tool_use' && block.id === native.callId
-            && block.name === toolName(codexReceipt.tool)) call = block;
+            && block.name === toolName(nativeReceipt.tool)) call = block;
         if (row.type === 'user' && block.type === 'tool_result' && block.tool_use_id === call?.id) {
           const chunks = typeof block.content === 'string' ? [{ type: 'text', text: block.content }] : block.content;
           if (!Array.isArray(chunks) || chunks.some(item => item.type !== 'text' || typeof item.text !== 'string')) return null;
           return { source: this.toolReceiptSource, status: 'consumed', host: '', threadId: ref.threadId,
-            turnId: native.turnId, callId: call.id, tool: codexReceipt.tool, arguments: call.input,
+            turnId: native.turnId, callId: call.id, tool: nativeReceipt.tool, arguments: call.input,
             result: { success: block.is_error !== true, contentItems: chunks.map(item => ({ type: 'inputText', text: item.text })) } };
         }
       }

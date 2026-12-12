@@ -7,6 +7,7 @@ import { taskAgentIds, taskSessionKey } from '../../agents/definitions.mjs';
 import { getFusionProvider } from '../../agents/registry.mjs';
 import { dispatchCapacity } from '../../core/driver.mjs';
 import { overviewSnapshot } from '../../overview.mjs';
+import { assertFusionReady, fusionState } from '../../fusion/state.mjs';
 import { discoverNativeApps } from '../../core/mcp.mjs';
 import { workspaceAllowsSession } from './workspace.mjs';
 
@@ -99,8 +100,22 @@ async function applicationSnapshot(id) {
   for (const app of Object.values(catalog.apps)) for (const row of app.sessions || [])
     accept({ ...row, threadId: row.thread_id, windowId: row.window_id });
   const rows = [...visible.values()];
+  const occupancy = { ordinary: { occupied: 0, complete: true },
+    fusion_main: { occupied: 0, complete: true }, fusion_workers: { occupied: 0, complete: true },
+    historical: { stale_held: 0, expired_unconfirmed: 0 } };
+  try { assertFusionReady(); }
+  catch { occupancy.fusion_main.complete = false; }
+  if ([...fusionState.failures.values()].some(row => row.stage === 'load')) occupancy.fusion_main.complete = false;
   const agents = taskAgentIds.map(app => {
     const capacity = dispatchCapacity(app, { details: true });
+    const main = dispatchCapacity(app, { details: true, pool: 'main' });
+    const workers = dispatchCapacity(app, { details: true, pool: 'fusion' });
+    for (const [summary, result] of [[occupancy.ordinary, capacity], [occupancy.fusion_main, main], [occupancy.fusion_workers, workers]]) {
+      summary.occupied += result.inUse;
+      summary.complete &&= result.complete;
+    }
+    occupancy.historical.stale_held += capacity.holders.filter(group => group.some(row => row.source === 'mcp' && row.stale)).length;
+    occupancy.historical.expired_unconfirmed += capacity.isolated.filter(row => row.source === 'mcp' && row.expired).length;
     const entry = catalog.apps[app];
     const readiness = entry ? agentReadiness(entry) : { app, ready: null, can_create_task: null };
     const dispatchable = readiness.can_create_task === false || readiness.ready === false ? false
@@ -110,7 +125,7 @@ async function applicationSnapshot(id) {
       in_use: capacity.inUse, available: capacity.available, active_tasks: new Set(capacity.holders.flat()
         .filter(row => row.taskId || row.attemptId).map(row => row.taskId || row.attemptId)).size, complete: capacity.complete };
   });
-  return { observed_at: Date.now(), agents, sessions: { active: rows.filter(row => row.busy || row.waiting).length,
+  return { observed_at: Date.now(), agents, occupancy, sessions: { active: rows.filter(row => row.busy || row.waiting).length,
     waiting: rows.filter(row => row.waiting).length, source: 'native_overview', partial: catalog.partial || !overview } };
 }
 
@@ -146,7 +161,21 @@ export function createHostResourceReader({ hardware = readHardware, applications
           ? counts.remaining_slots > 0 : null;
       return { ...agent, ...counts, available: counts.remaining_slots, dispatchable };
     });
-    return { ...identity(), hardware, ...software, agents,
+    const { occupancy: snapshot, ...observed } = software;
+    const occupancy = snapshot && { ...snapshot };
+    if (occupancy && slots?.length) {
+      const aggregate = selector => {
+        const rows = slots.map(selector);
+        return { occupied: rows.reduce((sum, row) => sum + (row?.in_use ?? 0), 0),
+          complete: rows.length === taskAgentIds.length && rows.every(row => row?.complete === true) };
+      };
+      occupancy.ordinary = aggregate(row => row);
+      occupancy.fusion_workers = aggregate(row => row.fusion_workers);
+    }
+    const dispatch_activity = occupancy && { scope: 'local_host', observed_at: software.observed_at, ...occupancy,
+      historical: { ...occupancy.historical, source: 'cached_task_ledger', verification_required: true },
+      partial: [occupancy.ordinary, occupancy.fusion_main, occupancy.fusion_workers].some(row => !row.complete) };
+    return { ...identity(), hardware, ...observed, agents, ...(dispatch_activity && { dispatch_activity }),
       ...(!summary && { models, skills }) };
   };
 }

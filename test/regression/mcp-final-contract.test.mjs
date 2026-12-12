@@ -549,3 +549,23 @@ test('Fusion update uses its advertised operations and canonicalizes the legacy 
   const conflict = await update({ op: 'stop', action: 'resume', client_request_id: 'fusion-conflicting-aliases' });
   assert.equal(conflict.error, 'fusion_invalid_update');
 });
+
+test('concise run_command describe includes the schema command length', async () => {
+  const contract = await read('describe', { action: 'run_command' });
+  assert.equal(contract.fields.command.maxLength, 8192);
+});
+
+test('Fusion batch structural failure keeps the failed field in the original public receipt', async () => {
+  const action = 'fusion_submit';
+  const args = { prompt: 'fixture', project_path: home, client_request_id: 'invalid-batch-peer-grant-fixture',
+    batch: { tasks: [{ goal: 'fixture', peerGrants: { '9c2edc937b8afeb7': { access: 'write', paths: ['/input'] } } }] } };
+  const taskPort = { handles: () => false, fusionAuthority: () => ({ principal_id: access.client }) };
+  const first = toolPayload(await local('ra_control', action, args, { taskPort }));
+  assert.equal(first.state, 'FAILED', JSON.stringify(first));
+  assert.equal(first.error, 'fusion_invalid_peer_grant');
+  assert.equal(first.result.validation.field, 'batch.tasks[0].peerGrants');
+  assert.equal(first.result.run_id, undefined);
+  const saved = await read('operation_status', { operation_id: first.operation_id });
+  assert.equal(saved.error, first.error);
+  assert.deepEqual(saved.result, first.result);
+});

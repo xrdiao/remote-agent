@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { insidePath, localFilePath, pathKey } from '../../lib/platform.mjs';
 import { workspaces } from '../../lib/files.mjs';
-import { commitFusion, fusionProject, fusionEffect, newFusionAttempt, fusionAttemptWorkIds, NATIVE_UNSETTLED } from './state.mjs';
+import { commitFusion, fusionProject, fusionEffect, newFusionAttempt, fusionAttemptWorkIds, fusionNativeReceipt, NATIVE_UNSETTLED } from './state.mjs';
 import { FUSION_TIERS, validateExecution, validateCost, fusionModelView } from './cost.mjs';
 import { hubWorkerTarget, verifyHubWorkerProject } from './hub-worker.mjs';
 import { peerFileScopePath, peerGrantAccess } from './peer-tools.mjs';
@@ -20,7 +20,7 @@ const FUSION_SCHEDULING = 'dependsOn 指定须先验收的前置任务。同一 
 export function unconfirmedControlDiagnostic(run, event) {
   return event.type === 'control_error' && !event.data.workId && run.effects.some(effect =>
     effect.kind === 'tool-reply' && effect.status === 'outcomeUnknown'
-    && effect.data.codexReceipt?.value === null && effect.data.eventIds.includes(event.id));
+    && fusionNativeReceipt(effect.data)?.value === null && effect.data.eventIds.includes(event.id));
 }
 
 function text(value, label) {
@@ -561,7 +561,9 @@ export function boundedFusionPeerGrants(work, requested) {
         || paths !== undefined && (access !== 'read' || !Array.isArray(paths) || !paths.length
           || paths.length > 24 || paths.some(value => !peerFileScopePath(value))))
       throw new FusionControlError('无效的 Worker 电脑权限', 'peerGrants',
-        { computer_id: id, example: { access: 'read', paths: ['/absolute/path'] } });
+        { computer_id: id, cause: 'invalid_peer_grant_format',
+          example: { access: 'read', paths: ['/absolute/path'] }, write_example: 'write',
+          instructions: 'Use the computer ID as the key. Write uses "write" or {access:"write"}. Only read grants accept paths.' });
     const grant = work.peerGrants?.find(row => row.computer_id === id);
     if (!grant || access === 'write' && grant.access !== 'write')
       throw new FusionControlError('fusion_peer_not_authorized', 'peerGrants', { requested: id,
@@ -848,9 +850,10 @@ export function applyFusionControl(controller, action, native, { providers = fus
   });
 }
 
-export function fusionControllerPrompt(controller) {
+export function fusionControllerPrompt(controller, nativeCollaboration = false) {
   const principles = fusionExecutionPrinciples(controller?.main?.app);
   return (principles ? principles + '\n\n' : '') + '你是 Fusion 主 Agent，负责用户目标和交付。按任务独立性、预期收益、关键路径耗时和协调成本自主决定是否并行。'
+    + (nativeCollaboration ? '可直接执行、使用当前会话提供的原生协作、派发 Fusion Worker，或组合使用。原生协作由宿主管理，Fusion Worker 适合跨机、异构或需要独立长期会话的工作。' : '')
     + '派工只交代目标、必要输入和验收标准。可用 communicate 交换进展、处理求助和等待结果。'
     + 'scope 属于 Worker 执行工作区；本机 Worker 的远端文件用 peerGrants 指定电脑和实际路径。核对授权范围和实际结果，完成时用 deliver 登记交付。';
 }
@@ -875,8 +878,9 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
   const binding = controller.bindings.find(row => row.id === attempt.bindingId);
   const previous = binding && controller.attempts.findLast(row => row.id !== attempt.id && row.bindingId === binding.id
     && row.native?.threadId === binding.threadId && row.submission === 'accepted' && row.acceptedAt && row.endedAt);
-  const collaboration = binding?.remote ? '本远端会话通过后续轮次的 inbox 接收协作消息。'
-    : '挂载 ra_fusion_collaborate 时，可查看队友分工、读取收件箱、共享中间成果、求助或向主 Agent 建议新任务及协作调整，按需使用。';
+  const collaboration = attempt.workerCollaboration === 'live'
+    ? '用 ra_fusion_collaborate 的 read 查看队友和收件箱，用 ack 确认接收。可发送进展、求助或建议。'
+    : '队友和收件箱随任务输入提供。运行中协作工具未挂载，进展和结果经本轮输出回报，后续消息随续接输入送达。';
   const principles = fusionExecutionPrinciples(attempt.app, { worker: true, remote: Boolean(binding?.remote) });
   const rules = WORKER_RULES + collaboration + '\n' + (principles ? principles + '\n\n' : '');
   const policy = contextHash(rules), known = previous?.promptContext?.version === 1 && previous.promptContext.policy === policy;
@@ -884,6 +888,7 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
   const changed = Object.fromEntries(Object.entries(fields).filter(([key]) => !sameTask || previous.promptContext.fields[key] !== hashes[key]));
   const inputs = task.inputs.filter(input => attempt.inputIds?.includes(input.id)).map(({ id, text }) => ({ id, text }));
   const payload = { taskId: task.id, attemptId: attempt.id, self: { workerId: task.workerId, taskId: task.id },
+    worker_collaboration: attempt.workerCollaboration ?? 'next_turn_inbox',
     ...(known ? { basedOn: previous.id } : {}), ...changed,
     teammates: collaborationTasks(controller, task.workId).filter(row => row.id !== task.id)
       .map(({ id, ...row }) => ({ ...row, status: collaborationState(row.status) })),

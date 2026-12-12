@@ -62,6 +62,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
     broadcast();
   };
   const router = createHubRouter(store, connection, changed, {
+    mailboxChanged: () => mobile.changed(),
     oauthAllowed:(subject,required)=> {
       if (subject.client?.startsWith('hub-owner:')) {
         const owner = store.admin(subject.id);
@@ -232,7 +233,10 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
                   || ![item.run_id, item.attempt_id].every(id => typeof id === 'string' && id.length > 0 && id.length <= 100))) continue;
               rows.push({source_id:item.event_id,type:['task.approval_required','task.question_required'].includes(item.name)?'approval_needed':'task_event',
                 data:{task_id:item.task_id,name:item.name,state:item.state,
-                  ...((feedback || fusionMain) && {project_path:item.project_path, app:item.app, at:item.at}),
+                  ...(scopedEvent && {project_path:item.project_path, app:item.app, at:item.at}),
+                  ...(scopedEvent && typeof item.channel_result === 'string' &&
+                    (fusionMain || ['task.completed','task.failed','task.cancelled'].includes(item.name))
+                    && {channel_result:item.channel_result.slice(0, 3200)}),
                   ...(feedback && item.name === 'feedback.batch_ready' && {batch_id:item.task_id}),
                   ...(item.name === 'feedback.resolved' && typeof item.summary === 'string' && item.hub_event_owner
                     && { feedback_id: item.task_id, summary: item.summary.slice(0, 1200) }),
@@ -361,21 +365,25 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
               actorRef = actor ? hubDigest(JSON.stringify([peer.key,actor.event_owner??actor.client]))
                 : frame.delegation ? hubDigest(JSON.stringify([peer.key,router.authority.decode(frame.delegation)?.subject.id])) : hubDigest(peer.key);
             }
-            if (!source?.capabilities.file_transfer || read.agent && !source.capabilities.agent_transfer || peer.transferReads >= 8)
-              return reply({ error: read.agent ? 'transfer_source_unavailable' : '源电脑离线、未授权传输或正忙' });
+            const unavailable = cause => reply(read.agent ? { error: 'transfer_source_unavailable', cause }
+              : { error: '源电脑离线、未授权传输或正忙' });
+            if (!source) return unavailable('source_offline');
+            if (!source.capabilities.file_transfer || read.agent && !source.capabilities.agent_transfer)
+              return unavailable('source_transfer_unsupported');
+            if (peer.transferReads >= 8) return unavailable('receiver_transfer_busy');
             const binary = peer.capabilities.agent_transfer_binary && source.capabilities.agent_transfer_binary
               && read.agent === 'data' && Number.isInteger(read.offset);
             peer.transferReads++;
             try {
               const result = await source.request({ destination: peer.id, read, ...(actorRef && { actorRef }),
                 ...(binary && { binary: true }) }, undefined, 'transfer_read');
-              if (!result || connection(computer_id) !== source)
-                return reply({ error: read.agent ? 'transfer_source_unavailable' : '未收到源电脑传输回执' });
+              if (connection(computer_id) !== source) return unavailable('source_connection_changed');
+              if (!result) return unavailable('source_reply_missing');
               if (read.agent && !agentAuthorized()) return reply({ error: 'transfer_authorization_lost' });
               const { data, error } = result;
-              if (error) return reply({ error });
+              if (error) return reply({ error, ...(result.cause === 'source_read_timeout' && { cause: result.cause }) });
               if (!binary) return reply({ data });
-              if (!Buffer.isBuffer(data?.bytes)) return reply({ error: 'transfer_source_unavailable' });
+              if (!Buffer.isBuffer(data?.bytes)) return unavailable('source_invalid_binary_reply');
               return ws.send(encodeHubTransferBlock(request_id, data));
             } finally { peer.transferReads--; }
           }
@@ -572,6 +580,8 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
           result = { computer_id: node.id, alias: node.alias }; break;
         }
         case 'set-principal': result = await store.setPrincipal(kind, JSON.parse(id)); break;
+        case 'channel-routes': return store.channelRoutes();
+        case 'set-channel-route': return store.administer({ kind: 'local-cli' }, 'set-channel-route', JSON.parse(kind));
         case 'revoke': result = { revoked: await store.revoke(kind, id) }; break;
         case 'recover': result = { recovery: await store.recover(kind) }; break;
         default: throw Error('unknown_hub_command');

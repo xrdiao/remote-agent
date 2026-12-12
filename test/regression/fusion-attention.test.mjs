@@ -12,7 +12,7 @@ import { agyOverview } from '../../server/drivers/agy/overview.mjs';
 import { claudeOverviewHooks } from '../../server/drivers/claude/overview.mjs';
 import { claudeCode } from '../../server/drivers/claude/state.mjs';
 import { fusionState, fusionProject, newFusionRun } from '../../server/fusion/state.mjs';
-import { readFusion } from '../../server/fusion/mcp-host.mjs';
+import { readFusion, submitFusion, updateFusion } from '../../server/fusion/mcp-host.mjs';
 import { fusionControllerView } from '../../server/fusion/presenter.mjs';
 import { FusionRunner } from '../../server/fusion/runner.mjs';
 import { fusionTargets } from '../../server/project-windows.mjs';
@@ -166,4 +166,75 @@ test('a different main attempt in the same run cannot turn a delivered work into
     assert.equal(pending.main_activity[0].work_id, id);
     assert.equal(pending.next_call.arguments.params.op, 'reconcile');
   }
+});
+
+test('a pre-submission authorization failure identifies the same work and expires after a new attempt', async () => {
+  const reason = 'durable_dispatch_not_authorized';
+  const eligible = { ...work('auth-blocked'), status: 'running' };
+  const other = { ...work('other'), status: 'running' };
+  const { run, runner } = workspace({ projectScoped: true, status: 'blocked', blockedReason: reason,
+    works: [eligible, other] }, 'agy', 'auth-fixture-controller');
+  runner.commit(next => next.attempts.push({ id: 'pre-submit', kind: 'main', app: 'agy', status: 'failed',
+    submission: 'not_submitted', endedAt: Date.now(), error: reason, workId: eligible.id,
+    bindingId: next.main.bindingId }));
+  const observe = work_id => readFusion({ id: 'fixture-owner' }, { run_id: run.id, work_id });
+  const blocked = await observe(eligible.id);
+  assert.equal(blocked.recovery.work_id, eligible.id);
+  assert.equal(blocked.recovery.attempt_id, 'pre-submit');
+  assert.equal(blocked.recovery.action, 'fusion_submit');
+  assert.equal(blocked.recovery.requires_new_authorized_request, true);
+  assert.equal(blocked.next_call, undefined);
+  assert.equal((await observe(other.id)).recovery, undefined);
+  runner.commit(next => next.attempts.push({ id: 'later', kind: 'main', app: 'agy', status: 'queued',
+    submission: 'not_submitted', workId: eligible.id, bindingId: next.main.bindingId }));
+  assert.equal((await observe(eligible.id)).recovery, undefined);
+});
+
+test('restart and work projection preserve a definitive unsent main refusal', async () => {
+  const reason = 'durable_dispatch_not_authorized';
+  const w = { ...work('restart-refusal'), status: 'running',
+    plans: [{ id: 'restart-refusal-plan', confirmed: true, requiresConfirmation: false }] };
+  const { run, runner } = workspace({ projectScoped: true, status: 'recovering', works: [w] }, 'agy', 'restart-auth-fixture');
+  runner.controller.start = async () => {};
+  runner.commit(next => next.attempts.push({ id: 'original-refusal', kind: 'main', app: 'agy', status: 'failed',
+    submission: 'not_submitted', endedAt: Date.now(), error: reason, workId: w.id, bindingId: next.main.bindingId }));
+  await runner.restore();
+  assert.equal(run.status, 'blocked');
+  assert.equal(run.blockedReason, reason);
+  const read = () => readFusion({ id: 'fixture-owner' }, { run_id: run.id, work_id: w.id });
+  runner.commit(next => Object.assign(next, { status: 'waiting', blockedReason: '' }));
+  const legacy = await read();
+  assert.equal(legacy.work_phase, 'blocked');
+  assert.equal(legacy.work_blocked_reason, reason);
+  assert.equal(legacy.recovery.attempt_id, 'original-refusal');
+  runner.commit(next => next.attempts.push({ id: 'accepted-followup', kind: 'main', app: 'agy', status: 'running',
+    submission: 'accepted', acceptedAt: Date.now(), workId: w.id, bindingId: next.main.bindingId }));
+  assert.equal((await read()).recovery, undefined);
+  assert.equal((await read()).work_blocked_reason, undefined);
+});
+
+test('batch rejects the exact peer grant before allocating a run', async () => {
+  const device = { id: 'fixture-owner' };
+  const before = fusionState.owner(device.id).runs.length;
+  await assert.rejects(submitFusion(device, { project_path: root, prompt: 'fixture', operation_id: randomUUID(),
+    batch: { tasks: [{ goal: 'fixture', peerGrants: { '9c2edc937b8afeb7': { access: 'write', paths: ['/tmp'] } } }] } },
+  { fusionAuthority: () => ({ principal_id: 'fixture-controller' }) }), error =>
+    error.message === 'fusion_invalid_peer_grant' && error.fusionReceipt.validation.field === 'batch.tasks[0].peerGrants');
+  assert.equal(fusionState.owner(device.id).runs.length, before);
+});
+
+test('bound model mismatch and stop text report exact recovery without a mutation', async () => {
+  const device = { id: 'fixture-owner' };
+  const authority = { principal_id: 'fixture-controller' };
+  const { run } = workspace({ projectScoped: true, externalAuthority: authority }, 'agy', 'model-contract-fixture');
+  const revision = run.revision;
+  await assert.rejects(submitFusion(device, { run_id: run.id, prompt: 'fixture', model: 'different-model' },
+    { fusionAuthority: () => authority, authorized: () => true }), error =>
+    error.message === 'fusion_target_conflict' && error.fusionReceipt.run_id === run.id
+    && error.fusionReceipt.validation.expected.configured === run.main.model
+    && error.fusionReceipt.next_call.arguments.params.thread_id === 'model-contract-fixture');
+  await assert.rejects(updateFusion(device, { run_id: run.id, op: 'stop', text: 'wrong field' }, {}), error =>
+    error.message === 'fusion_invalid_update' && error.fusionReceipt.validation.field === 'text'
+    && error.fusionReceipt.next_call.arguments.params.run_id === run.id);
+  assert.equal(run.revision, revision);
 });

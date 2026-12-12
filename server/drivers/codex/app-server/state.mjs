@@ -82,6 +82,28 @@ export const codexChildThreadIds = item => {
   if (item?.type === 'subAgentActivity' && item.agentThreadId) return [item.agentThreadId];
   return [];
 };
+
+// A V2 activity reports an observed execution, not the lifetime of the child.
+// In particular, interaction and the parent turn ending do not settle it.
+export function codexTurnNativeAgents(thread, turn) {
+  const children = new Map();
+  for (const item of turn.items) {
+    if (item.type === 'subAgentActivity') {
+      const [id] = codexChildThreadIds(item);
+      if (!id || id === thread.id || item.kind === 'interacted') continue;
+      children.set(id, { thread_id: id, path: item.agentPath, item_id: item.id, activity: item.kind,
+        status: ['completed', 'interrupted'].includes(item.kind) ? item.kind : 'unknown' });
+    } else if (item.type === 'collabAgentToolCall' && item.senderThreadId === thread.id) {
+      for (const id of codexChildThreadIds(item)) {
+        const previous = children.get(id), reported = item.agentsStates?.[id]?.status;
+        if (!id || id === thread.id || previous?.activity || (!previous && item.tool !== 'spawnAgent' && !reported)) continue;
+        if (!previous || reported) children.set(id, { thread_id: id, item_id: item.id, status: reported || 'unknown' });
+      }
+    }
+  }
+  return [...children.values()];
+}
+
 const chatTypes = new Set(['userMessage', 'todo-list', 'imageGeneration', 'imageView', 'contextCompaction',
   'commandExecution', 'fileChange', 'collabAgentToolCall', 'subAgentActivity', 'mcpToolCall', 'dynamicToolCall']);
 

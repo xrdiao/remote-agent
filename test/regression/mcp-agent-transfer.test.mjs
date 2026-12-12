@@ -686,7 +686,10 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert.equal((await target.call('status', id)).offset, 8 * MiB);
     assert.equal(fs.existsSync(targetFile('resumed.dat')), false);
     await target.call('release', { disconnect: true });
-    assert.equal((await state(id, 'PAUSED')).offset, 8 * MiB);
+    const disconnected = await state(id, 'PAUSED');
+    assert.equal(disconnected.offset, 8 * MiB);
+    assert.equal(disconnected.diagnostic.stage, 'source_block');
+    assert.equal(disconnected.diagnostic.source_offset, 8 * MiB);
     await target.stop();
     target = spawnRelay(targetHome, native?.url);
     assert.equal((await target.event('identity')).id, dst.id);
@@ -1541,6 +1544,13 @@ test('agent block retries preserve the original offset and shrink only a timed-o
   for await (const bytes of readPeerBlocks(read, 0, data.length, 'bad digest', {})) buffer.push(bytes);
   assert.deepEqual(calls, [[0, data.length], [0, data.length / 2], [data.length / 2, data.length / 2]]);
   assert.deepEqual(Buffer.concat(buffer), data);
+  let unavailableReads = 0;
+  const offline = async () => {
+    unavailableReads++;
+    throw Object.assign(Error('transfer_source_unavailable'), { diagnostic: { cause: 'source_offline' } });
+  };
+  await assert.rejects(readPeerBlocks(offline, 0, data.length, 'bad digest', {}).next(), /transfer_source_unavailable/);
+  assert.equal(unavailableReads, 1);
 });
 
 test('prefetched Agent blocks retain ordered digests and retry from the first unread offset', async () => {

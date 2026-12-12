@@ -118,6 +118,7 @@ export async function createAgyFusionChannel(tools, instructions) {
         requests.set(id, controller);
         const native = await identify(context.ref, params.name, params.arguments || {}, controller.signal, claims);
         if (context !== attached || controller.signal.aborted) throw Error('原生 MCP 请求已结束');
+        if (context.workerToolInvoke) return await result(await context.workerToolInvoke(native.params, controller.signal));
         const reply = Promise.withResolvers();
         const abort = () => reply.reject(Error('原生 MCP 请求已结束'));
         controller.signal.addEventListener('abort', abort, { once: true });

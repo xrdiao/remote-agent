@@ -20,7 +20,7 @@ import { agentDefinitions } from '../agents/definitions.mjs';
 import { chatForWire } from '../chat-images.mjs';
 import { publishSessionCleanup } from '../../lib/session-library.mjs';
 import { markFusionSubmitting, nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
-import { confirmedFusionClose } from './provider-contract.mjs';
+import { confirmedFusionClose, fusionRouteCapabilities } from './provider-contract.mjs';
 import { acknowledgeCollaboration, collaborationInbox, workerCollaborationTools } from './collaboration.mjs';
 import { fusionWorkerPeerTools } from './peer-tools.mjs';
 import { hubDigest } from '../hub/protocol.mjs';
@@ -90,14 +90,15 @@ export class FusionAgent {
   commit(run, edit) { return commitFusion(run, edit); }
   async softwareCapabilities() {
     const providers = this.providers.list().filter(({ app }) => !this.adapterRegistry || this.adapterRegistry[app]?.discover);
-    return Promise.all(providers.map(async ({ app, name, controller, worker }) => {
+    return Promise.all(providers.map(async provider => {
+      const { app, name, controller, worker } = provider;
+      const capabilities = fusionRouteCapabilities(provider);
       try {
-        const provider = this.providers.forProject(app, {}, worker ? 'worker' : 'main');
         const connected = await provider.connected(this);
-        return { app, name, controller, worker, connected,
+        return { app, name, ...capabilities, connected,
           effectiveCapabilities: resolveAgentCapabilities({ controller, worker }, { ready: connected }) };
       }
-      catch (error) { return { app, name, controller, worker, connected: false, reason: error.message }; }
+      catch (error) { return { app, name, ...capabilities, connected: false, reason: error.message }; }
     }));
   }
   async close(context) {
@@ -116,10 +117,10 @@ export class FusionAgent {
     this.contextProviders.set(context, provider);
     return context;
   }
-  async prepareProject(controller) {
+  async prepareProject(controller, preparedWindowId) {
     const { main, project } = controller;
     const provider = this.providers.forProject(main.app, project, 'main', main.windowId);
-    await provider.prepareProject?.(project);
+    if (preparedWindowId !== provider.windowId) await provider.prepareProject?.(project);
     if (main.windowId !== provider.windowId) this.commit(controller, next => { next.main.windowId = provider.windowId; });
     return { windowId: provider.windowId };
   }
@@ -320,6 +321,7 @@ export class FusionAgent {
           inbox.push(message);
           input = expanded;
         }
+        attempt.workerCollaboration = 'next_turn_inbox';
         attempt.collaborationMessageIds = inbox.map(message => message.id);
         attempt.prompt = input.prompt;
         attempt.promptContext = input.context;
@@ -395,7 +397,11 @@ export class FusionAgent {
             submission: 'accepted', acceptedAt: row.acceptedAt || Date.now(),
             native: { threadId, turnId, messageId } });
           const target = next.tasks.find(value => value.id === row.taskId);
-          acknowledgeCollaboration(next, target.workId, { id: target.workerId, turnId: messageId }, row.collaborationMessageIds || []);
+          target.status = row.status;
+          const worker = next.agents.find(value => value.id === target.workerId);
+          if (worker) worker.status = row.status;
+          acknowledgeCollaboration(next, target.workId, { id: target.workerId, turnId: turnId || messageId },
+            row.collaborationMessageIds || [], 'native_submission');
           for (const input of target.inputs.filter(value => !value.deliveredAt && row.inputIds?.includes(value.id)))
             Object.assign(input, { deliveredAt: row.acceptedAt, attemptId, nativeTurnId: messageId });
           delete row.error; delete row.outcomeUnknown;
@@ -542,6 +548,7 @@ export class FusionAgent {
             if (task) {
               attempt.inputIds = task.inputs.filter(input => !input.deliveredAt).map(input => input.id);
               const inbox = collaborationInbox(next, task.workId, task.workerId);
+              attempt.workerCollaboration = runtime.releasePeerTools ? 'live' : 'next_turn_inbox';
               attempt.collaborationMessageIds = inbox.map(row => row.id);
               const input = fusionTaskInput(next, task, attempt, inbox);
               prompt = input.prompt;
@@ -718,7 +725,8 @@ export class FusionAgent {
                 Object.assign(input, { deliveredAt: row.acceptedAt, attemptId, nativeTurnId: native.turnId });
               if (task) {
                 task.status = row.status;
-                acknowledgeCollaboration(next, task.workId, { id: task.workerId, turnId: native.turnId }, row.collaborationMessageIds || []);
+                acknowledgeCollaboration(next, task.workId, { id: task.workerId, turnId: native.turnId },
+                  row.collaborationMessageIds || [], 'native_submission');
               }
               const worker = task && next.agents.find(value => value.id === task.workerId);
               if (worker) worker.status = row.status;

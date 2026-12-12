@@ -87,6 +87,7 @@ async function mutating(device,name,args,action,semantics,options) {
           && { setting_feedback: e.setting_feedback || settingFailureDetails(args.kind) }),
         ...(sessionMutations.has(name) && Number.isSafeInteger(rpcCode) && Math.abs(rpcCode) <= 0x7fffffff && { rpc_code: rpcCode }),
         ...(e?.outcomeUnknown && nativeSend ? { result: nativeSend } : {}),
+        ...(['fusion_submit', 'fusion_update'].includes(name) && e?.fusionReceipt && { result: e.fusionReceipt }),
         ...(e?.code==='ambiguous_reusable_session' ? { candidates:e.candidates } : {}),
         ...(error==='phone_busy_by_other_controller' && e.controller ? { controller:e.controller } : {})};
     }

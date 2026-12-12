@@ -126,7 +126,7 @@ test('durable receipt fences survive retention and restart while snapshot routes
   const db = new DatabaseSync(path.join(dir, 'hub.sqlite'));
   t.after(() => db.close());
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(row => row.name);
-  assert.deepEqual(tables, ['authorization_requests','enrollment_windows','hub_control_requests','hub_event_offsets','hub_event_retention','hub_events','hub_meta','hub_subscriptions','hub_ticket_routes','nodes','principals','receipts','sqlite_sequence','task_index']);
+  assert.deepEqual(tables, ['agent_mailboxes','agent_messages','authorization_requests','enrollment_windows','hub_control_requests','hub_event_offsets','hub_event_retention','hub_events','hub_meta','hub_subscriptions','hub_ticket_routes','nodes','principals','receipts','sqlite_sequence','task_index']);
   const insert = db.prepare(`INSERT INTO receipts(computer_id,principal_id,action,request_digest,intent_digest,created_at,expires_at)
     VALUES(?,?,?,?,?,?,?)`);
   const now = Date.now();

@@ -130,8 +130,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     let eventCursor=0,eventReading=false,eventBatch,eventSent=0;
     const eventNames=new Set(['task.completed','task.failed','task.cancelled','task.question_required','task.approval_required','task.blocked']);
     const projectEvent=event=>({event_id:taskEventId(event),task_id:event.taskId,name:event.name,state:event.state,
-      ...((event.source === 'feedback' || event.name === 'fusion.main_terminal')
-        && { project_path: event.project, app: event.app, at: event.at }),
+      ...(event.hub_event_owner && { project_path: event.project, app: event.app, at: event.at }),
+      ...(event.hub_event_owner && typeof event.channel_result === 'string' && { channel_result: event.channel_result }),
       ...(event.name === 'feedback.resolved' && { summary: event.summary }),
       ...(typeof event.previous_state==='string'&&{previous_state:event.previous_state}),
       ...(typeof event.runId==='string'&&{run_id:event.runId}),
@@ -324,14 +324,17 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             const request_id = randomUUID();
             const timeout = setTimeout(() => transferPending.get(request_id)?.({
               error: read.agent ? 'transfer_source_unavailable' : '读取源电脑传输数据超时',
+              ...(read.agent && { cause: 'hub_reply_timeout' }),
             }), read.agent === 'open' ? HUB_REQUEST_TIMEOUT + 1000 : 16000);
             const cancel = () => transferPending.get(request_id)?.({ error: 'transfer_cancelled' });
-            const settle = ({ error, data, disconnected }) => {
+            const settle = ({ error, data, disconnected, cause }) => {
               clearTimeout(timeout);
               signal?.removeEventListener('abort', cancel);
               transferPending.delete(request_id);
-              if (disconnected) reject(Error(read.agent ? 'transfer_source_unavailable' : 'Hub 已断开，请继续原传输'));
-              else if (error) reject(Error(error)); else resolve(data);
+              if (disconnected) reject(Object.assign(Error(read.agent ? 'transfer_source_unavailable' : 'Hub 已断开，请继续原传输'),
+                read.agent && { transferCause: 'receiver_hub_disconnected' }));
+              else if (error) reject(Object.assign(Error(error), read.agent && typeof cause === 'string' && { transferCause: cause }));
+              else resolve(data);
             };
             if (read.agent === 'data' && Number.isInteger(read.offset)) settle.lengthBytes = read.length;
             transferPending.set(request_id, settle);
@@ -340,13 +343,24 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
             send({ type: 'transfer_read', request_id, computer_id, read, ...(authorization && { authorization }), ...(delegation && {delegation}) });
           });
           authorityRequest=(token,required)=>new Promise(resolve=>{
-            if(socket!==ws||!registered||!findDevice(current.deviceId)||typeof token!=='string'||authorityPending.size>=64)return resolve(false);
+            const deny = reason => {
+              console.warn('[ra-hub] fresh execution authorization', reason);
+              resolve(false);
+            };
+            if (socket !== ws || !registered) return deny('connection_changed');
+            if (!findDevice(current.deviceId) || typeof token !== 'string') return deny('binding_unavailable');
+            if (authorityPending.size >= 64) return deny('verification_capacity');
             const request_id=randomUUID(),payload={request_id,authority:token,required};
             const timeout=setTimeout(()=>authorityPending.get(request_id)?.(),3000);
             authorityPending.set(request_id,value=>{
               clearTimeout(timeout);authorityPending.delete(request_id);
-              if(!value?.allowed||socket!==ws||value.required!==required){leases.delete(token);return resolve(false);}
-              resolve(rememberAuthority(token,value.policy_epoch,required==='control'?'ra:read ra:control':'ra:read'));
+              if (!value?.allowed || socket !== ws || value.required !== required) {
+                leases.delete(token);
+                return deny(socket !== ws ? 'connection_changed' : !value ? 'verification_no_reply' : 'hub_rejected_or_scope_changed');
+              }
+              if (!rememberAuthority(token, value.policy_epoch, required === 'control' ? 'ra:read ra:control' : 'ra:read'))
+                return deny('policy_epoch_changed');
+              resolve(true);
             });
             send({type:'authority_check',payload,proof:signHubFrame('authority_check',nonce,payload,current.privateKey)});
           });
@@ -456,7 +470,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           } catch (error) {
             const message = !payload.read.agent || /^[a-z][a-z0-9_]+$/.test(error.message) ? error.message
               : error.name === 'TimeoutError' ? 'transfer_source_unavailable' : 'transfer_source_changed';
-            send({ type: 'result', request_id: payload.request_id, error: message });
+            send({ type: 'result', request_id: payload.request_id, error: message,
+              ...(payload.read.agent && error.name === 'TimeoutError' && { cause: 'source_read_timeout' }) });
           }
           return;
         }
@@ -533,7 +548,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
   };
   function readAgentTransfer(device, source, read, options) {
     if (!canInvoke(device)) throw Error('transfer_authorization_lost');
-    if (status !== 'online' || !transferReader) throw Error('transfer_source_unavailable');
+    if (status !== 'online' || !transferReader)
+      throw Object.assign(Error('transfer_source_unavailable'), { transferCause: 'receiver_hub_disconnected' });
     return transferReader(source, read, options);
   }
   const adapter = {

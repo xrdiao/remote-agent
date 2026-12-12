@@ -110,7 +110,13 @@ export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery
         const result = toolPayload(await router.dispatch(access, 'ra_read', { action: 'fusion_status', target,
           params: { run_id: filters.run_id, work_id: filters.task_id,
             ...(filters.project_path && { project_path: filters.project_path }) } }, options));
-        return result?.run_id === filters.run_id && result.works?.some(work => work.id === filters.task_id);
+        if (result?.run_id === filters.run_id && result.works?.some(work => work.id === filters.task_id)) return true;
+        return { data: { stage: 'fusion_work_lookup',
+          reason: ['target_offline', 'device_disconnected', 'device_busy'].includes(result?.error)
+            ? 'target_unavailable' : 'work_not_confirmed',
+          next_call: { name: 'ra_read', arguments: { action: 'fusion_status', target,
+            params: { run_id: filters.run_id, work_id: filters.task_id } } },
+        } };
       },
       checkedProject: ({ project, projectScope }) => project && (!projectScope || project === projectScope) ? project : null,
       allowedTarget(owner, node, name, sourceKey) {

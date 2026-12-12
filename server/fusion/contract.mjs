@@ -151,12 +151,16 @@ export const workerPeerGrants = { type: 'object', additionalProperties: { anyOf:
     access: { type: 'string', enum: ['read', 'write'] },
     paths: { ...strings, minItems: 1, maxItems: 24, description: 'Absolute paths on this computer. Scoped file reads only; set access to read.' },
   } },
-] }, description: 'One entry per authorized peer computer ID. Use {access:"read",paths:["/absolute/path"]} for scoped file inputs. An explicit object without paths grants that peer mode independently of local access, within the work grant. {} removes peer access.' };
+] }, description: 'One entry per authorized peer computer ID. Use {access:"read",paths:["/absolute/path"]} for scoped file inputs. For a write grant use {access:"write"} without paths. An explicit object without paths grants that peer mode independently of local access, within the work grant. {} removes peer access.' };
 const peerGrants = workerPeerGrants;
 const peerCall = { type: 'object', additionalProperties: false, required: ['tool', 'arguments'], properties: {
   tool: { type: 'string', enum: ['ra_read', 'ra_control'] },
-  arguments: { type: 'object', description: 'Use the existing RA tool arguments, including receiving target for transfer_file.' },
-}, description: 'Invoke the current work’s authorized RA peer tools from the main Agent. Discover nodes with ra_read action=list_nodes.' };
+  arguments: { type: 'object', additionalProperties: false, required: ['action'], properties: {
+    action: string,
+    target: { ...string, description: 'Authorized computer ID or alias. Required for node actions; use the receiving node for transfer_file.' },
+    params: { type: 'object', description: 'All action inputs, including path and client_request_id, go here.' },
+  } },
+}, description: 'Call only authorized peer tools. First use ra_read with arguments {action:"list_nodes"}. Example read: {tool:"ra_read",arguments:{action:"list_files",target:"<computer ID>",params:{path:"."}}}.' };
 const continuationPermissions = { access: { type: 'string', enum: ['read', 'write'], description: 'Optional new task access; applies at next native attempt.' },
   scope, peerGrants };
 const task = { type: 'object', additionalProperties: false, required: ['goal', 'scope', 'acceptance'], properties: {

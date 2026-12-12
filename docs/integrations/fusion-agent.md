@@ -9,6 +9,8 @@ Fusion 使用 RA MCP 的 `ra_read` 和 `ra_control`。提交目标、工作区�
 | 续做原工作 | 用 `fusion_submit` 传原 `work_id`、新 `prompt` 和新请求键，沿用原工作项与主会话。 |
 | `ra_control.fusion_update` | 用 `run_id`、`client_request_id` 和 `op`。可选 `stop`、`resume`、`reconcile`、`answer`。旧 `action` 仍可用，与等价的 `op` 共用原回执。 |
 
+项目级提交的 `app` 是硬选择，`preferred_app` 是软偏好。省略 `app` 时先复用匹配的已绑定主会话，再从就绪且支持所需模型与强度的主控选择。原 `run_id` 或 `work_id` 继续使用原绑定。工作项消息的 `receipt` 分别报告 `stored`、`delivered` 和 `read`，原生受理仅确认投递。
+
 提交回执确认入队。当前工作以 `works[].status=completed` 及该轮 `delivery` 为准。续做期间可能仍能看到上次交付。状态读取可用 `wait_ms` 等交付、阻塞或交互，单次上限 25 秒，触发条件后立即返回。到时仍在运行，可继续对同一 `work_id` 等待。用 `detail=true` 读原生 Attempt、工具调用和验收证据。需要恢复提交回执时，查询 `operation_status` 并沿用原请求键。遇到 `UNKNOWN`，用 `op=reconcile` 核对原生证据，证据不足时保留原 Attempt。
 
 PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理事项和最终交付。具备控制权限的 Agent 可用 MCP 处理待办。
@@ -36,7 +38,7 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 ### 本地 Codex Worker 通过 Hub 操作获授权节点
 
-新建工作项时用 `fusion_submit.peer_computers` 指定授权，例如 `{"<配对电脑ID>":"write"}`。主 Agent 派工或调用方预置 `batch.tasks` 时，在本地 Codex 任务的 `peerComputers` 中选择授权电脑 ID。该工作项的授权随原工作续做，新的工作项需要单独授权。此工作台的 MCP 控制沿用发起授权的调用方。普通本机任务无需这些字段。用 `worker_targets` 和 `target` 可另外选择在目标机启动原生 Worker 的流程。
+新建工作项时用 `fusion_submit.peer_computers` 指定授权，例如 `{"<配对电脑ID>":"write"}`。主 Agent 派工或调用方预置 `batch.tasks` 时，对本机 Worker 用 `peerGrants` 按电脑 ID 请求额外权限。文件路径限定只适用于 `{"access":"read","paths":["/absolute/path"]}`。写权限使用 `{"access":"write"}`，沿用目标节点与工作项的显式授权。该工作项的授权随原工作续做，新的工作项需要单独授权。此工作台的 MCP 控制沿用发起授权的调用方。普通本机任务无需这些字段。用 `worker_targets` 和 `target` 可另外选择在目标机启动原生 Worker 的流程。
 
 本地 Codex Worker 的原生会话临时挂载 `ra-peer`。为尚未实现该挂载的 Worker 指定 `peerComputers` 会在派工时返回 `fusion_worker_peer_unsupported`。它可用 `ra_read(action=list_nodes)` 看名称和有效权限，调用节点动作时把电脑 ID 放在顶层 `target`。Relay 使用当前 Hub 授权并核对原生线程和 Attempt。工作结束后撤下工具通道。
 

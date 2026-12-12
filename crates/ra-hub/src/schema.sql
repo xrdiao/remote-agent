@@ -48,3 +48,15 @@ CREATE TABLE IF NOT EXISTS hub_events (
     CREATE TABLE IF NOT EXISTS hub_control_requests (
       owner TEXT NOT NULL, request_id TEXT NOT NULL, intent_digest TEXT NOT NULL,
       result_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(owner,request_id));
+    CREATE TABLE IF NOT EXISTS agent_mailboxes (
+      id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, session_digest TEXT NOT NULL,
+      computer_id TEXT NOT NULL, node_key TEXT NOT NULL, app TEXT NOT NULL, name TEXT NOT NULL,
+      native_thread_id TEXT, native_window_id TEXT, updated_at INTEGER NOT NULL, active_until INTEGER,
+      retired_at INTEGER, native_workspace TEXT, UNIQUE(principal_id,session_digest));
+    CREATE TABLE IF NOT EXISTS agent_messages (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+      sender TEXT NOT NULL REFERENCES agent_mailboxes(id), recipient TEXT NOT NULL REFERENCES agent_mailboxes(id),
+      reply_to TEXT REFERENCES agent_messages(id), body TEXT NOT NULL, stored_at INTEGER NOT NULL,
+      delivered_at INTEGER, read_at INTEGER);
+    CREATE INDEX IF NOT EXISTS agent_messages_inbox ON agent_messages(recipient,seq);
+    CREATE INDEX IF NOT EXISTS agent_messages_outbox ON agent_messages(sender,seq);

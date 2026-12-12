@@ -114,6 +114,14 @@ Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由�
 
 `list_files` 的 `limit` 默认 128，可指定 1–512。如果 `create_file` 返回 `parent_not_found`，按 `next_call` 使用 `create_parents:true` 可在授权根内创建缺失目录并排他创建文件。成功打开的 `open_terminal` 回执包含 `terminal_id` 和终端的 `pid`、`cwd`、`cols`、`rows`。
 
+## Hub Agent 通信
+
+直接连接已授权 Hub 的 `/mcp`，从 `describe` 查 `register_agent`、`list_agent_sessions`、`update_agent`、`send_agent_message`、`read_inbox` 和 `ack_agent_message`。通信以独立会话密钥和明确收件人寻址。离线会话仍可收件，退役只停止新的通信，原会话历史可通过游标查回。发送、投递和已读是独立回执。见 [通信契约与图形视图](../repair/agent-mailbox.md)。
+
+## Hub 渠道通知
+
+机主在已有 Hub 管理入口为渠道 Mailbox 配置收件范围、来源主体、电脑及任务范围。原生和 Fusion 使用现有签名事件发布完成通知，外部程序使用本身已授权的 OAuth 主体调用 `publish_channel_notice`。收件方用自己的 Mailbox 凭据调用 `pull_channel_notices`，并保留返回的游标。显式产物走现有文件传输权限。见 [微信升级和通知配置](../repair/channel-gateway.md)。
+
 ## 协议版本与工具列表刷新
 
 - `initialize.protocolVersion` 是 MCP SDK 与客户端协商的线协议版本。`initialize.serverInfo.version` 包含服务端包版本及可用时的源码指纹短标记。两者与 PWA 静态资源版本各自独立。

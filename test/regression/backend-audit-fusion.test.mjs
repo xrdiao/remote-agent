@@ -471,6 +471,7 @@ test('worker collaboration uses the bound native attempt and journals unique mes
   const message = { op: 'send', text: 'need sample', references: ['sample.txt'], clientRequestId: 'stable-send' };
   const { message: receipt } = await call(tool, message);
   assert.equal(receipt.state, 'queued');
+  assert.equal(receipt.receipt.state, 'stored');
   assert.deepEqual((await call(tool, message)).message, receipt);
   assert.equal((await call(tool, { ...message, text: 'different' })).error, 'fusion_collaboration_request_conflict');
   assert.equal(collaborationInbox(run, 'different-work', 'main').length, 0);
@@ -490,6 +491,10 @@ test('worker collaboration uses the bound native attempt and journals unique mes
   assert.equal((await call(tool, { op: 'read' })).inbox[0].text, 'sample is 31');
   await call(tool, { op: 'read', ack: [reply.id] });
   assert.equal(run.events.find(row => row.id === reply.id).deliveredTo, native.turnId);
+  const read = fusionWorkflowView(run).messages.find(row => row.id === reply.id);
+  assert.equal(read.receipt_source, 'tool_ack');
+  assert.equal(read.receipt.state, 'read');
+  assert.equal(read.receipt.delivered_at, read.receipt.read_at);
   assert.equal((await call(tool, { op: 'read' })).inbox.length, 0);
   assert.deepEqual(runner.pendingEvents(), []);
 });
@@ -537,6 +542,7 @@ test('a Worker reply wakes the active native binding and keeps the original turn
   assert.equal(collaborationInbox(run, 'work-id', 'worker-id').length, 0);
   assert.equal(run.events.find(row => row.id === message.id).deliveredTo, native.turnId);
   assert.equal(run.effects.filter(row => row.kind === 'collaboration-steer').length, 1);
+  assert.equal(fusionWorkflowView(run).messages.find(row => row.id === message.id).receipt_source, 'native_steer');
 });
 
 
@@ -552,7 +558,7 @@ test('work roster and wake preserve teammate identities without repeating the or
   const sender = { id: 'worker-id', attemptId, turnId: native.turnId, workId: 'work-id' };
   const receipt = await communicate(run, sender, { op: 'send', kind: 'proposal', text: 'try a different sample', clientRequestId: 'proposal-id' });
   assert.deepEqual(receipt.work.tasks[0], { id: 'task-id', taskId: 'task-id', workerId: 'worker-id',
-    status: 'awaiting_review', goal: 'inspect sample', app: 'codex', host: 'local' });
+    status: 'awaiting_review', goal: 'inspect sample', app: 'codex', host: 'local', worker_collaboration: 'unknown' });
   await assert.rejects(communicate(run, sender, { op: 'send', kind: 'help', text: 'try a different sample',
     clientRequestId: 'proposal-id' }), /request_conflict/);
   const prompt = fusionWakePrompt(run, [], run.events.filter(event => event.data.kind === 'proposal'), []);

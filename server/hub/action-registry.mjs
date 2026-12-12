@@ -1,5 +1,8 @@
 // Hub-native actions are the authoritative public contracts for this topology.
 // Forwarded node actions continue to use the Core/MCP registry in schemas.mjs.
+import { mailboxContracts } from './agent-mailbox.mjs';
+import { channelNoticeContracts } from './channel-notices.mjs';
+
 const str = { type: 'string', minLength: 1 };
 const boundedText = maxLength => ({ ...str, maxLength });
 const bool = { type: 'boolean' };
@@ -12,6 +15,8 @@ const nativeContract = (description, properties, required, examples, conditions 
   description, inputSchema: { type: 'object', additionalProperties: false, properties, required, ...conditions }, examples,
 });
 const contracts = {
+  ...mailboxContracts,
+  ...channelNoticeContracts,
   list_nodes: nativeContract('Discover accessible Hub nodes; use target or params.targets for detail.',
     { targets: list(boundedText(80), 32), app: boundedText(40), capability: choice('scoped_execution', 'core_task'),
       tag: boundedText(80), online: bool, detail: bool, effective_access: choice('control','read','none'), fresh: bool }, [],

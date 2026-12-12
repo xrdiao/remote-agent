@@ -413,7 +413,10 @@ export function describeActions(params, tools, allowed, extra = {}) {
     if (params.detail) return toolResult({ ...entry, ...summary, ...(examples && { examples }) });
     const { oneOf, anyOf, allOf } = schema;
     const summaryFields = entry.action === 'operation_status' ? fields.filter(field => field !== 'action') : fields;
-    return toolResult({ ...summary, fields: fieldRules(schema, summaryFields, ['enum', 'minimum', 'maximum', 'default']),
+    const conciseRules = ['enum', 'minimum', 'maximum', 'default'];
+    const visibleFields = fieldRules(schema, summaryFields, conciseRules);
+    if (entry.action === 'run_command') Object.assign(visibleFields, fieldRules(schema, ['command'], ['maxLength']));
+    return toolResult({ ...summary, fields: visibleFields,
       ...((oneOf || anyOf || allOf) && { conditions: { oneOf, anyOf, allOf } }),
       ...(examples && { examples }) });
   } catch (error) {
@@ -765,6 +768,12 @@ function nextRequestId(purpose, ...identity) {
 }
 
 function actionHint(action, code, params) {
+  if (action === 'fusion_submit' && ['fusion_controller_unavailable', 'fusion_controller_model_unavailable', 'fusion_controller_model_catalog_unavailable'].includes(code)) return {
+    hint: 'Check controller availability in fusion_status and use a native model and effort supported by a ready controller, or resume the original run_id.',
+  };
+  if (action === 'fusion_submit' && code === 'native_fusion_tool_catalog_unconfirmed') return {
+    hint: 'The native controller did not confirm its Fusion tool catalog. Check the installed release and controller MCP startup. After verification, inspect the original receipt and workspace for a work_id before any new authorized submission.',
+  };
   if (action === 'read_session' && code === 'invalid_view' && params?.view && params.view !== 'history'
       && (params.limit !== undefined || params.before !== undefined)) {
     const { limit, before, ...input } = params;
@@ -782,6 +791,22 @@ function actionHint(action, code, params) {
     return { hint: 'Pass replay="retained" or replay="from_now", or omit it for retained events.' };
   if (action === eventUpdate && code === 'invalid_op')
     return { hint: 'Pass op="subscribe", "unsubscribe", or "ack". A legacy action alias must agree with op.' };
+  if (action === 'grep_files' && code === 'grep_glob_timeout') return {
+    hint: 'Use a simple suffix glob or list the folder and search a narrower path.',
+    ...(typeof params?.path === 'string' && { next_call: { name: 'ra_read',
+      arguments: { action: 'list_files', params: { path: params.path } } } }),
+  };
+  if (action === 'submit_task' && code === 'native_task_scope_unsupported') return {
+    hint: 'This driver does not enforce native_scope. Check scoped_execution on the target before choosing a native executor for a path-bounded task.',
+    ...(params?.app && { next_call: { name: 'ra_read', arguments: { action: 'list_app_capabilities',
+      params: { app: params.app, detail: true } } } }),
+  };
+  if (action === 'transfer_file' && code === 'expected_sha256_mismatch') return {
+    hint: 'expected_sha256 refers to the current destination version. For a new file omit it. For replacement, confirm the destination digest before using a new request ID.',
+  };
+  if (action === 'run_command' && code === 'invalid_command') return {
+    hint: 'Verify the command against describe(run_command). For a longer script, use create_file and invoke it with a short command.',
+  };
   if (action === 'run_command' && code === 'workspace_escape')
     return { hint: 'Choose cwd inside the paired root from list_devices. For a different root, ask the host owner to authorize it.' };
   if (code === 'path_not_directory') return { hint: action === 'grep_files'

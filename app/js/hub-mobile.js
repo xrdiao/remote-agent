@@ -70,6 +70,7 @@ function hubGraphSnapshot() {
   if (!mobileHub || !mobileHubStatus) return null;
   return {
     id: mobileHub.url, name: mobileHubStatus.name || 'RA Hub', url: mobileHub.url,
+    mailbox: mobileHubStatus.agent_graph,
     computers: mobileHubStatus.devices.map(row => ({ id: row.computer_id, name: row.alias || row.name, online: row.online, inbound: row.inbound, effective_access: row.effective_access })),
   };
 }

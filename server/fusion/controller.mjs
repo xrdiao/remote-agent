@@ -2,7 +2,7 @@ import { timing } from '../task-timing.mjs';
 import { agentDefinitions } from '../agents/definitions.mjs';
 import crypto from 'node:crypto';
 import { FUSION_TOOLS, FUSION_FAST_TOOLS, fusionControllerPrompt, readFusionSnapshot } from './control.mjs';
-import { fusionEvent, newFusionAttempt, stateOfFusionRun } from './state.mjs';
+import { fusionEvent, newFusionAttempt, stateOfFusionRun, fusionNativeReceipt } from './state.mjs';
 import { FUSION_READ_TOOL, FusionControlError, waitsInlineForFusionControl } from './contract.mjs';
 import { nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
 
@@ -56,9 +56,11 @@ export class FusionController {
   provider(context) { return this.runner.agent.providerFor(context); }
   async bind(context) {
     const tools = this.run.projectScoped ? FUSION_FAST_TOOLS : FUSION_TOOLS;
-    const result = await this.provider(context).bindController(this.runner.agent, context, this.run, {
-      names: tools.map(row => row.name), tools, instructions: fusionControllerPrompt(this.run),
+    const provider = this.provider(context);
+    const result = await provider.bindController(this.runner.agent, context, this.run, {
+      names: tools.map(row => row.name), tools, instructions: fusionControllerPrompt(this.run, Boolean(provider.observeNativeAgents)),
     });
+    context.nativeCollaboration = result.nativeCollaboration;
     this.profileReady = result.profileReady;
   }
   async closeContext(context) {
@@ -229,12 +231,12 @@ export class FusionController {
     });
   }
   async toolReplyReceipt(context, data) {
-    const expected = data.codexReceipt, native = data.native;
+    const expected = fusionNativeReceipt(data), native = data.native;
     const source = this.provider(context).toolReceiptSource;
     if (!expected || !source || expected.bindingId !== this.run.main.bindingId
         || expected.host !== (context.native.host || '') || native.threadId !== context.native.threadId) return null;
     let receipt;
-    try { receipt = await this.provider(context).toolReplyReceipt(this.runner.agent, context, data); }
+    try { receipt = await this.provider(context).toolReplyReceipt(this.runner.agent, context, { native, nativeReceipt: expected }); }
     catch { return null; }
     if (this.context !== context || receipt?.status !== 'consumed' || receipt.source !== source
         || receipt.host !== expected.host || receipt.threadId !== native.threadId
@@ -247,14 +249,14 @@ export class FusionController {
   async reconcileToolReplies(context) {
     if (!this.provider(context).toolReceiptSource) return;
     const pending = this.run.effects.filter(row => row.kind === 'tool-reply' && row.status === 'outcomeUnknown'
-      && row.data.codexReceipt?.bindingId === this.run.main.bindingId
+      && fusionNativeReceipt(row.data)?.bindingId === this.run.main.bindingId
       && row.data.native.threadId === context.native.threadId);
     const receipts = await Promise.all(pending.map(async effect => [effect.id, await this.toolReplyReceipt(context, effect.data)]));
     if (this.context !== context) return;
     for (const [id, receipt] of receipts) if (receipt) this.runner.commit(next => {
       const effect = next.effects.find(row => row.id === id);
       if (effect?.status !== 'outcomeUnknown') return;
-      this.runner.recordDelivery(next, effect.data.native, effect.data.eventIds, effect.data.codexReceipt.value);
+      this.runner.recordDelivery(next, effect.data.native, effect.data.eventIds, fusionNativeReceipt(effect.data).value);
       Object.assign(effect, { status: 'done', endedAt: Date.now(), receipt });
       delete effect.error;
     });
@@ -281,14 +283,14 @@ export class FusionController {
       const tool = request.params.tool, action = request.params.arguments?.action;
       if (tool === FUSION_READ_TOOL.name && requiresNativeReceipt && context.fusionMcp)
         return await this.replySnapshot(context, request, native);
-      if (generationBound) console.info('[Fusion] Cursor MCP request', this.run.id, native.threadId, native.turnId, native.generationId, native.requestId);
+      if (generationBound) console.info('[Fusion] native MCP request', this.run.id, native.threadId, native.turnId, native.generationId, native.requestId);
       let result, value, errorEvent;
       try {
         if (request.params.tool !== 'ra_fusion') throw new Error('未注册这个主控工具');
         value = await this.runner.control(request.params.arguments, native);
         if (value.cancelled || this.context !== context) return;
         const unread = new Set(this.run.events.filter(event => !event.deliveredTo).map(event => event.id));
-        const unconfirmed = new Set(this.run.effects.filter(row => row.kind === 'tool-reply' && row.data.codexReceipt
+        const unconfirmed = new Set(this.run.effects.filter(row => row.kind === 'tool-reply' && fusionNativeReceipt(row.data)
           && ['executing', 'outcomeUnknown'].includes(row.status)).flatMap(row => row.data.eventIds));
         value.events = value.events.filter(event => unread.has(event.id) && !this.delivering.has(event.id) && !unconfirmed.has(event.id));
         delivery.push(...value.events.map(event => event.id));
@@ -304,7 +306,7 @@ export class FusionController {
       for (const eventId of delivery) this.delivering.add(eventId);
       if (this.context !== context) return;
       const data = { native, eventIds: delivery, ...(generationBound ? { tool, action, success: result.success } : {}),
-        ...(requiresNativeReceipt ? { codexReceipt: { bindingId: this.run.main.bindingId, host: context.native.host || '',
+        ...(requiresNativeReceipt ? { nativeReceipt: { bindingId: this.run.main.bindingId, host: context.native.host || '',
           tool, transport: context.fusionMcp ? 'mcp' : 'dynamic', argumentsHash: toolFingerprint(request.params.arguments), resultHash: toolFingerprint(result),
           value: errorEvent ? null : { agents: value.agents, pendingReviews: value.pendingReviews } } } : {}) };
       let confirmed;
@@ -316,7 +318,7 @@ export class FusionController {
             if (!requiresNativeReceipt || error.fusionStoreError) throw error;
             sendError = error;
           }
-          if (generationBound && receipt !== true) throw new Error('Cursor MCP 回复未收到原生工具桥回执');
+          if (generationBound && receipt !== true) throw new Error('MCP 回复未收到原生工具桥回执');
           if (requiresNativeReceipt) {
             confirmed = await this.toolReplyReceipt(context, data);
             if (!confirmed) throw Object.assign(new Error('管理工具回复结果待原生记录核对，不会自动重发',

@@ -1,4 +1,4 @@
-export const publicHubEvent = ({ source_key, ...event }) => event;
+export const publicHubEvent = ({ source_key, data: { channel_result, ...data }, ...event }) => ({ ...event, data });
 
 export function createHubEventBus({ journal }) {
   const listeners = new Set(), waiters = new Set();
@@ -29,6 +29,7 @@ export function createHubEventBus({ journal }) {
     for (const listener of waiters) listener();
   };
   const notify = event => { for (const listener of listeners) { try { listener(event); } catch {} } };
+  const publish = event => { notify(event); wake(); };
   return {
     wake, get epoch() { return journal.epoch(); }, replay,
     get cursor() { return journal.sequence(); },
@@ -50,7 +51,7 @@ export function createHubEventBus({ journal }) {
     },
     async push(computer, type, data, sourceId, sourceKey) {
       const event = await journal.append(computer, type, data, sourceId, sourceKey);
-      if (event) { notify(event); wake(); }
+      if (event) publish(event);
       return event?.event_seq;
     },
     subscribe(listener) {

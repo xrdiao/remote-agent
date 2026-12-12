@@ -79,7 +79,10 @@ test('Fusion Worker preserves UNKNOWN and the exact Peer request identity withou
   assert.equal(f.audit.at(-2).state, 'UNKNOWN');
   f.devices[0].peer_access = 'read';
   assert.equal((await f.invoke('ra_control', args)).error, 'fusion_peer_read_only');
-  assert.throws(() => resolveFusionPeerGrants({ [hub]: 'write' }, f.transport, device), /fusion_peer_not_authorized/);
+  assert.throws(() => resolveFusionPeerGrants({ [hub]: 'write' }, f.transport, device), error =>
+    error.message === 'fusion_peer_not_authorized' && error.peerGrantDenial.cause === 'effective_peer_read_only');
+  assert.throws(() => resolveFusionPeerGrants({ [other]: 'write' }, f.transport, device), error =>
+    error.message === 'fusion_peer_not_authorized' && error.peerGrantDenial.cause === 'target_not_delegated_to_source');
 });
 
 
@@ -183,4 +186,21 @@ test('an explicit peer grant is independent from native local read access', asyn
   const work = { peerGrants: [{ computer_id: hub, access: 'read' }] };
   assert.throws(() => boundedFusionPeerGrants(work, { [hub]: { access: 'write' } }), /fusion_peer_not_authorized/);
   assert.throws(() => boundedFusionPeerGrants(work, { [hub]: { access: 'read', paths: ['../neighbor'] } }), /无效/);
+});
+
+test('peer validation identifies the tool envelope or missing target without dispatching', async () => {
+  const f = fixture('write');
+  for (const [args, field, cause] of [
+    [{ action: 'list_files' }, 'arguments.target', 'target_required'],
+    [{ action: 'list_files', computer_id: direct }, 'arguments.target', 'use_target'],
+    [{ action: 'list_files', target: direct, path: '.' }, 'arguments.params', 'unexpected_argument'],
+    [{ action: 'list_files', target: direct, params: '.' }, 'arguments.params', 'object_required'],
+    [{ action: 'help', target: direct }, 'arguments.action', 'unsupported_action'],
+  ]) {
+    const result = await f.invoke('ra_read', args);
+    assert.equal(result.error, 'invalid_peer_invocation');
+    assert.deepEqual(result.diagnostic, { field, cause });
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.invoke('ra_read', { action: 'list_files', target: 'direct', params: { path: '.' } })).state, 'SUCCEEDED');
 });

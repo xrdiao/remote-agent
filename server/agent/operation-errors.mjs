@@ -24,6 +24,7 @@ const codes = new Set([
   'fusion_invalid_peer_grant', 'fusion_peer_not_authorized', 'fusion_peer_transport_unavailable', 'fusion_worker_peer_unsupported',
   'fusion_not_found', 'fusion_work_not_found', 'fusion_target_required', 'fusion_target_conflict',
   'fusion_stopped', 'fusion_busy', 'fusion_native_unknown', 'fusion_permission_update_original_session_unavailable', 'fusion_invalid_update', 'fusion_response_expired', 'invalid_fusion_answers', 'fusion_controller_unavailable',
+  'fusion_controller_model_unavailable', 'fusion_controller_model_catalog_unavailable',
   'unknown_action', 'invalid_action', 'invalid_receipt_reference', 'invalid_client_request_id', 'client_request_id_required', 'invalid_continue_task_id', 'invalid_wait_ms',
   'event_access_denied', 'event_subscription_limit', 'event_store_unavailable', 'event_receipt_unavailable',
   'event_receipt_conflict', 'invalid_event_parameters', 'unconfirmed_outcome', 'task_poll_busy', 'request_cancelled', 'no_reusable_session', 'ambiguous_reusable_session',

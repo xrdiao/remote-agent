@@ -38,7 +38,9 @@ test('resource reads share short-lived probes and expose bounded model and skill
   const skills = t.mock.fn(() => listLocalSkills({ skillDirectories: [root, directory, 'relative-not-configured'] }));
   const hardware = t.mock.fn(async () => ({ gpu: [] }));
   const applications = t.mock.fn(async id => ({ agents: [{ app: 'codex', ready: true, in_use: 1, active_tasks: 1 }],
-    observed_at: 123, sessions: { active: id === 'owner' ? 1 : 0, waiting: 0 } }));
+    observed_at: 123, sessions: { active: id === 'owner' ? 1 : 0, waiting: 0 },
+    occupancy: { ordinary: { occupied: 0, complete: true }, fusion_main: { occupied: 1, complete: true },
+      fusion_workers: { occupied: 0, complete: false }, historical: { stale_held: 2, expired_unconfirmed: 1 } } }));
   const read = createHostResourceReader({ hardware, applications, skills, identity: () => ({ computer_id: 'machine' }),
     provider: app => app === 'codex' && { resourceModels: () => Array.from({ length: 20 }, (_, i) => ({ id: 'model-' + i, label: 'Fixture' })) } });
   const [first, again, brief] = await Promise.all([read({ id: 'owner' }, { detail: true }), read({ id: 'owner' }, { detail: true }), read({ id: 'owner' })]);
@@ -51,6 +53,18 @@ test('resource reads share short-lived probes and expose bounded model and skill
   assert.equal(hardware.mock.callCount(), 1);
   assert.equal(skills.mock.callCount(), 1);
   assert.equal(applications.mock.callCount(), 1);
+  assert.deepEqual(brief.dispatch_activity, {
+    scope: 'local_host', observed_at: 123, ordinary: { occupied: 0, complete: true },
+    fusion_main: { occupied: 1, complete: true }, fusion_workers: { occupied: 0, complete: false },
+    historical: { stale_held: 2, expired_unconfirmed: 1, source: 'cached_task_ledger', verification_required: true },
+    partial: true,
+  });
+  const withCore = await read({ id: 'owner' }, {}, { dispatchSlots: () => [{ app: 'codex', in_use: 1, complete: true,
+    fusion_workers: { in_use: 3, complete: true } }] });
+  assert.equal(withCore.dispatch_activity.ordinary.occupied, 1);
+  assert.equal(withCore.dispatch_activity.fusion_main.occupied, 1);
+  assert.equal(withCore.dispatch_activity.fusion_workers.occupied, 3);
+  assert.equal((await read({ id: 'owner' })).dispatch_activity.ordinary.occupied, 0);
   assert.equal((await read({ id: 'other' }, {})).sessions.active, 0);
   assert.equal(applications.mock.callCount(), 2);
 });

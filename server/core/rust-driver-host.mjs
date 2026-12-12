@@ -226,7 +226,11 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
     ...(route?.settings && { routing_settings: route.settings }),
     ...(creation && { created_session: { ...creation, task_id: taskId, app: row.app, project: workspace },
       new_task_approval_mode: input.approval_mode ?? agentDefinitions[row.app]?.task?.defaultNewApproval }),
-  }, auth);
+  }, auth).catch(error => {
+    if (error.code !== 'native_turn_changed' || error.outcomeUnknown !== false) throw error;
+    return { app: row.app, thread_id: row.thread_id, window_id: row.window_id,
+      request_id: taskId, state: 'FAILED', rejected_before_send: true, error: error.code };
+  });
   return { ...identity, ...receipt, project_path: workspace, transport, native_request_id: receipt.request_id,
     window_id: receipt.window_id ?? '',
     sessionRoute: creation ? 'created' : 'reused',

@@ -252,7 +252,13 @@ impl Ledger {
                 && reply["attempt_id"] == original["dispatch_attempt_id"]
                 && string(reply, "preflight_error").is_some()
         });
-        let state = if rejected_preflight.is_some() { "FAILED" } else {
+        let rejected_before_send = evidence.filter(|reply| {
+            task["rust_native_checkpoint"] == true && task["dispatch_boundary"]["phase"] == "submitting"
+                && reply["state"] == "FAILED" && reply["rejected_before_send"] == true
+                && reply["error"] == "native_turn_changed" && reply["native_message_id"].is_null()
+                && reply["native_turn_id"].is_null() && reply["native_queue_id"].is_null()
+        });
+        let state = if rejected_preflight.is_some() || rejected_before_send.is_some() { "FAILED" } else {
             evidence.and_then(|reply| match string(reply,"state") {
             Some("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "COMPLETED" | "FAILED" | "CANCELLED")
                 if string(reply,"native_message_id").is_some()
@@ -266,6 +272,9 @@ impl Ledger {
             if let Some(feedback) = rejection.get("setting_feedback") {
                 task["setting_feedback"] = feedback.clone();
             }
+        }
+        if let Some(rejected) = rejected_before_send {
+            operation["error"] = rejected["error"].clone();
         }
         if let Some(evidence) = evidence {
             for name in ["thread_id","window_id","transport","native_message_id","native_turn_id","native_queue_id",

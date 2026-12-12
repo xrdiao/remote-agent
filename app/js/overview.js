@@ -37,6 +37,9 @@ const OV_EN = {
   '项目读取失败': 'Could not load projects', '列表': 'List', '图形': 'Graph', '图形视图 ↗': 'Graph view ↗',
   '概览视图': 'Overview view', '正在加载图形…': 'Loading graph…', '图形视图': 'Graph view',
   '在线电脑': 'Online computers', '打开 Hub 管理': 'Open Hub management', '只读': 'Read only', '可控': 'Can control',
+  '近期通信': 'Recent messages', '暂无消息': 'No messages', '已存储': 'Stored', '已投递': 'Delivered', '已读': 'Read', '回复消息': 'In reply to',
+  '活跃': 'Active', '查看通信历史': 'View message history', '更多历史': 'More history', '通信记录读取失败': 'Could not load message records',
+  '更多通信关系': 'More communication links',
   '当前没有活跃会话': 'No active sessions', '没有正在运行的会话。空闲会话仍可在列表中查看。': 'No sessions are running. Idle conversations are still in the list.',
   '返回列表': 'Back to list', '空闲留列表': 'Idle sessions in list',
   '仅看活跃': 'Active only', '重置布局': 'Reset layout', '活跃会话图': 'Active session graph',
@@ -1759,6 +1762,9 @@ document.addEventListener('visibilitychange', () => {
 for (const [id, t] of [['ovBack', '返回概览'], ['ovUp', '上一级'], ['ovMenu', '菜单']]) $(id).setAttribute('aria-label', ovT(t));
 const ovLayout = () => $('overview').classList.toggle('ov-landscape', document.body.classList.contains('land'));
 ovLayout();
+addEventListener('ra-hub-update', event => {
+  if (!event.detail.event && ovIsOverview() && ovS.view === 'graph') ovRender();
+});
 addEventListener('resize', () => { ovLayout(); ovRender(); });
 addEventListener('resize', ovLocateReply);
 window.visualViewport?.addEventListener('resize', ovLocateReply);

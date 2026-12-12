@@ -1,6 +1,6 @@
-import { Component, h } from '../vendor/preact.mjs?v=623';
-import htm from '../vendor/htm.mjs?v=623';
-import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=623';
+import { Component, h } from '../vendor/preact.mjs?v=624';
+import htm from '../vendor/htm.mjs?v=624';
+import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=624';
 
 const html = htm.bind(h);
 const bridge = globalThis.RaBridge;
@@ -24,20 +24,27 @@ function buildOverviewGraph(computers, sessions, scope = '', hub = null) {
     }
     return entry;
   };
-  const hubIds = new Set((hub?.computers || []).map(row => row.id));
+  const hubComputers = hub?.computers || [];
+  const hubIds = new Set(hubComputers.map(row => row.id));
+  const mailboxes = hub?.mailbox?.agents || [];
+  const mailboxHosts = new Set(mailboxes.map(agent => agent.computer_id));
+  const mailboxNames = new Map(mailboxes.map(agent => [agent.agent_id, agent.name]));
   const hubNode = hub && { id: graphId('hub', hub.id), kind: 'hub', depth: 1, title: hub.name,
-    url: hub.url, onlineCount: hubIds.size, targets: [] };
+    url: hub.url, onlineCount: hubComputers.filter(row => row.online !== false).length, targets: [] };
   if (hubNode) {
     nodes.push(hubNode);
     connect(getEntry('pwa', 'PWA'), hubNode);
   }
   const listed = new Map(computers.map(computer => [computer.id, computer]));
-  for (const row of hub?.computers || []) listed.set(row.id, { ...row, ...listed.get(row.id), online: true });
+  for (const row of hubComputers) {
+    const direct = listed.get(row.id);
+    listed.set(row.id, { ...row, ...direct, online: direct?.online || row.online !== false });
+  }
   for (const computer of listed.values()) {
-    if (!computer.online || scope && computer.id !== scope || hosts.has(computer.id)) continue;
+    if ((!computer.online && !mailboxHosts.has(computer.id)) || scope && computer.id !== scope) continue;
     const underHub = hubIds.has(computer.id);
     const host = { id: graphId('computer', computer.id), kind: 'computer', depth: hubNode ? 2 : 1,
-      title: computer.name, comp: computer.id, targets: [], peers: Array.isArray(computer.peers) ? computer.peers : [],
+      title: computer.name, comp: computer.id, online: computer.online, targets: [], peers: Array.isArray(computer.peers) ? computer.peers : [],
       latency: Number.isFinite(computer.latencyMs) && computer.latencyMs >= 0 ? Math.round(computer.latencyMs) : null };
     const roots = new Map(underHub && !computer.direct ? [] : [['pwa', 'PWA']]);
     for (const entry of Array.isArray(computer.entries) ? computer.entries : []) {
@@ -58,7 +65,7 @@ function buildOverviewGraph(computers, sessions, scope = '', hub = null) {
   for (const row of sessions) {
     const host = hosts.get(row.comp);
     const state = row.recentDone === true && (!row.state || row.state === 'idle') ? 'recent' : row.state;
-    if (!host || !row.key || seen.has(row.key) || row.fusion || row.off || row.dormant || row.cachedStatusAt
+    if (!host?.online || !row.key || seen.has(row.key) || row.fusion || row.off || row.dormant || row.cachedStatusAt
         || !activeStates.has(state)) continue;
     seen.add(row.key);
     const id = graphId('agent', row.comp, row.app);
@@ -75,9 +82,44 @@ function buildOverviewGraph(computers, sessions, scope = '', hub = null) {
     connect(agent, node);
     for (const owner of new Set([...host.roots, host, agent])) owner.targets.push(row);
   }
+  const inboxNodes = new Map(), nativeSessions = new Map();
+  for (const row of sessions) {
+    if (!row.threadId || row.off || row.fusion) continue;
+    const key = graphId(row.comp, row.app, row.threadId);
+    const rows = nativeSessions.get(key) || [];
+    rows.push(row);
+    nativeSessions.set(key, rows);
+  }
+  for (const agent of mailboxes) {
+    const host = hosts.get(agent.computer_id);
+    if (!host) continue;
+    const candidates = nativeSessions.get(graphId(host.comp, agent.app, agent.native_thread_id)) || [];
+    const matches = candidates.filter(row => (!agent.native_window_id || row.windowId === agent.native_window_id)
+      && (!agent.native_workspace || row.workspace === agent.native_workspace));
+    const targets = matches.length === 1 ? matches : [];
+    const node = { id: graphId('mailbox', agent.agent_id), kind: 'agent', depth: host.depth + 1,
+      title: agent.name, comp: host.comp, mailbox: agent, computerName: host.title, targets, messages: [] };
+    nodes.push(node);
+    inboxNodes.set(agent.agent_id, node);
+    connect(host, node);
+    if (targets.length && seen.has(targets[0].key)) {
+      connect(node, { id: graphId('session', targets[0].key) });
+    }
+  }
+  const directions = new Map();
+  for (const message of hub?.mailbox?.messages || []) {
+    const from = inboxNodes.get(message.from_agent_id), to = inboxNodes.get(message.to_agent_id);
+    const detail = { ...message, from: mailboxNames.get(message.from_agent_id), to: mailboxNames.get(message.to_agent_id) };
+    if (from) from.messages.push(detail);
+    if (to && from !== to) to.messages.push(detail);
+    if (!from || !to || from === to) continue;
+    const id = graphId('message', from.id, to.id);
+    if (!directions.has(id)) directions.set(id, { id, source: from.id, target: to.id, message: true });
+  }
+  links.push(...directions.values());
   for (const grant of hub?.peerGrants || []) {
     const source = hosts.get(grant.source), target = hosts.get(grant.target);
-    if (!source || !target || !hubIds.has(grant.source) || !hubIds.has(grant.target)
+    if (!source?.online || !target?.online || !hubIds.has(grant.source) || !hubIds.has(grant.target)
         || !['ra:read', 'ra:read ra:control'].includes(grant.scope)) continue;
     links.push({ id: graphId('hub-grant', grant.source, grant.target), source: source.id, target: target.id,
       peer: true, grant: grant.scope });
@@ -85,7 +127,7 @@ function buildOverviewGraph(computers, sessions, scope = '', hub = null) {
   for (const host of hosts.values()) for (const peer of new Set(host.peers)) {
     const other = hosts.get(peer);
     // An online browser binding alone does not establish mutual computer trust.
-    if (host.comp < peer && other?.peers.includes(host.comp)) links.push({
+    if (host.online && other?.online && host.comp < peer && other.peers.includes(host.comp)) links.push({
       id: graphId('peer', host.comp, peer), source: host.id, target: other.id, peer: true,
     });
   }
@@ -95,8 +137,8 @@ function buildOverviewGraph(computers, sessions, scope = '', hub = null) {
   const graphLinks = graphNodes.length ? links.sort(byId) : [];
   const topology = JSON.stringify([graphNodes.map(n => n.id), graphLinks.map(link => link.id)]);
   const layout = JSON.stringify([topology, graphNodes.map(n => n.title)]);
-  const fingerprint = JSON.stringify([layout, graphNodes.map(n => [n.state, n.latency, n.onlineCount]), graphLinks.map(link => [link.state, link.grant])]);
-  return { nodes: graphNodes, links: graphLinks, active, layout, fingerprint };
+  const fingerprint = JSON.stringify([layout, graphNodes.map(n => [n.state, n.latency, n.onlineCount, n.mailbox?.app, n.mailbox?.status, n.online]), graphLinks.map(link => [link.state, link.grant])]);
+  return { nodes: graphNodes, links: graphLinks, active, layout, fingerprint, nextRelations: hub?.mailbox?.next_before_cursor };
 }
 
 function clippedGraphEdge(a, b, peer, scale = 1) {
@@ -144,6 +186,7 @@ const graphGlyphs = {
 const graphState = state => ({ wait: '待确认', run: '运行中', done: '已完成', recent: '最近完成', err: '执行失败' })[state];
 const graphKind = kind => ({ entry: '入口', hub: 'Hub', computer: '电脑', agent: 'Agent', session: '会话' })[kind];
 const graphText = label => bridge.translateOverview(label);
+const mailboxState = state => ({ stored: '已存储', delivered: '已投递', read: '已读' })[state];
 const clampGraph = (n, size, margin) => Math.max(margin, Math.min(size - margin, n));
 
 class OverviewGraph extends Component {
@@ -244,10 +287,10 @@ class OverviewGraph extends Component {
   };
 
   paintEdges() {
-    this.edgeSelection?.attr('d', ({ source, target, peer, grant }) => {
-      if (!grant) return clippedGraphEdge(source, target, peer, this.camera?.k);
+    this.edgeSelection?.attr('d', ({ source, target, peer, grant, message }) => {
+      if (!grant && !message) return clippedGraphEdge(source, target, peer, this.camera?.k);
       const scale = this.camera?.k || 1, dx = target.x - source.x, dy = target.y - source.y;
-      const length = Math.hypot(dx, dy), radius = radii.computer + 3 / scale;
+      const length = Math.hypot(dx, dy), radius = radii[source.kind] + 3 / scale;
       if (length <= 2 * radius) return null;
       const x = dx / length, y = dy / length;
       return `M${source.x + x * radius},${source.y + y * radius}Q${(source.x + target.x) / 2 - y * 38},${(source.y + target.y) / 2 + x * 38} ${target.x - x * radius},${target.y - y * radius}`;
@@ -290,8 +333,8 @@ class OverviewGraph extends Component {
     }));
     const paths = links.map(link => ({ ...link, source: current.get(link.source), target: current.get(link.target) }));
     this.edgeSelection = this.edges.selectAll('path').data(paths, link => link.id).join('path')
-      .attr('class', link => link.grant ? 'hub-grant-edge' : link.peer ? 'peer-edge' : 'tree-edge')
-      .attr('marker-end', link => link.grant ? 'url(#ovGraphGrantArrow)' : null).attr('data-state', link => link.state || null);
+      .attr('class', link => link.message ? 'mailbox-edge' : link.grant ? 'hub-grant-edge' : link.peer ? 'peer-edge' : 'tree-edge')
+      .attr('marker-end', link => link.grant || link.message ? 'url(#ovGraphGrantArrow)' : null).attr('data-state', link => link.state || null);
     this.labelSelection = this.labels.selectAll('text').data(paths.filter(link => link.peer), link => link.id).join('text')
       .attr('class', link => link.grant ? 'hub-grant-label' : null)
       .text(link => link.grant ? graphText(link.grant === 'ra:read' ? '只读' : '可控') : graphText('跨机已连'));
@@ -310,6 +353,7 @@ class OverviewGraph extends Component {
       group.append('title').attr('class', 'ovRaw');
       return group;
     }).attr('data-graph-node', node => node.id).attr('data-kind', node => node.kind)
+      .attr('data-mailbox', node => node.mailbox?.agent_id ?? null)
       .attr('data-state', node => node.state || null).attr('data-pinned', node => this.pins.has(node.id) ? 'true' : null)
       .attr('aria-label', node => this.nodeLabel(node));
     this.nodeSelection.select('circle').attr('r', node => radii[node.kind]);
@@ -384,6 +428,9 @@ class OverviewGraph extends Component {
 
   nodeCaption(node) {
     if (node.kind === 'entry') return graphText('入口');
+    if (node.mailbox) return [node.mailbox.app, node.mailbox.status && graphText(node.mailbox.status === 'active' ? '活跃' : '离线')]
+      .filter(Boolean).join(' · ');
+    if (node.kind === 'computer' && !node.online) return graphText('离线');
     if (node.kind === 'computer' && node.latency != null) return `${node.latency}ms`;
     if (node.kind === 'hub') return `${graphText('在线')} · ${node.onlineCount}`;
     return node.state ? graphText(graphState(node.state)) : '';
@@ -393,14 +440,80 @@ class OverviewGraph extends Component {
     return [node.title, graphText(graphKind(node.kind)), node.kind !== 'entry' && this.nodeCaption(node)].filter(Boolean).join(' · ');
   }
 
+  messageDetails(messages) {
+    const { escapeText: esc } = bridge;
+    const time = stamp => new Date(stamp).toLocaleString(this.props.language);
+    return messages.map(message => `<details>
+      <summary class="ovRaw">${esc(message.from ?? message.from_name)} → ${esc(message.to ?? message.to_name)} · ${graphText(mailboxState(message.state))}</summary>
+      <p>${graphText('已存储')} · ${esc(time(message.stored_at))}</p>
+      ${message.delivered_at ? `<p>${graphText('已投递')} · ${esc(time(message.delivered_at))}</p>` : ''}
+      ${message.read_at ? `<p>${graphText('已读')} · ${esc(time(message.read_at))}</p>` : ''}
+      <p class="ovRaw">${esc(message.message_id)}</p>
+      ${message.reply_to_message_id ? `<p>${graphText('回复消息')} · <span class="ovRaw">${esc(message.reply_to_message_id)}</span></p>` : ''}
+    </details>`).join('');
+  }
+
+  bindMessagePages(sheet, fetchPage, initialCursor) {
+    const button = sheet.querySelector('[data-graph-history]');
+    if (!button) return;
+    const list = sheet.querySelector('.ov-graph-messages');
+    const status = sheet.querySelector('[data-graph-history-status]');
+    let before = initialCursor, first = true;
+    button.onclick = async () => {
+      button.disabled = true;
+      status.textContent = '';
+      try {
+        const page = await fetchPage(before);
+        if (!sheet.contains(button)) return;
+        const rows = this.messageDetails(page.messages);
+        if (first) list.innerHTML = rows || `<p>${graphText('暂无消息')}</p>`;
+        else list.insertAdjacentHTML('beforeend', rows);
+        first = false;
+        before = page.next_before_cursor;
+        if (before == null) button.remove();
+        else button.textContent = graphText('更多历史');
+      } catch {
+        if (sheet.contains(button)) status.textContent = graphText('通信记录读取失败');
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
+
   openDetails(node) {
     // Detail text can change without invalidating the drawn nodes.
-    const rows = this.props.model.nodes.find(item => item.id === node.id)?.targets || [], row = rows[0];
+    const detail = this.props.model.nodes.find(item => item.id === node.id);
+    const rows = detail?.targets || [], row = rows[0];
     const { escapeText: esc } = bridge;
+    if (detail?.mailbox) {
+      const { mailbox, computerName, messages } = detail;
+      const receipt = this.messageDetails(messages);
+      const sheet = bridge.openGraphDetails(`<div class="mainMenuHeader"><h3 class="ovRaw">${esc(detail.title)}</h3></div>
+        <p class="ovRaw">${esc(computerName)} · ${esc(mailbox.app)}</p>
+        <p class="ovRaw">${esc(row?.title || mailbox.native_thread_id || mailbox.agent_id)}</p>
+        ${row ? `<div class="ov-graph-detail-actions"><button type="button" data-graph-open>${graphText('打开对话')}</button></div>` : ''}
+        <h4>${graphText('近期通信')}</h4><div class="ov-graph-messages">${receipt || `<p>${graphText('暂无消息')}</p>`}</div>
+        <div class="ov-graph-detail-actions"><button type="button" data-graph-history>${graphText('查看通信历史')}</button></div>
+        <p role="status" data-graph-history-status></p>`);
+      this.bindMessagePages(sheet, before => bridge.readAgentMessageHistory(mailbox.agent_id, before));
+      const open = sheet.querySelector('[data-graph-open]');
+      if (open) open.onclick = () => { bridge.closeGraphDetails(); this.props.open(row.key); };
+      return;
+    }
     if (node.kind === 'hub') {
+      const cursor = this.props.model.nextRelations;
       const sheet = bridge.openGraphDetails(`<div class="mainMenuHeader"><h3>${esc(node.title)}</h3></div>
         <p>${esc(node.url)}</p><p>${graphText('在线电脑')} · ${node.onlineCount}</p>
-        <div class="ov-graph-detail-actions"><button type="button" data-graph-hub>${graphText('打开 Hub 管理')}</button></div>`);
+        <div class="ov-graph-messages"></div>
+        <div class="ov-graph-detail-actions"><button type="button" data-graph-hub>${graphText('打开 Hub 管理')}</button>
+          ${cursor != null ? `<button type="button" data-graph-history>${graphText('更多通信关系')}</button>` : ''}</div>
+        <p role="status" data-graph-history-status></p>`);
+      this.bindMessagePages(sheet, async before => {
+        const page = await bridge.readAgentRelations(before);
+        const names = new Map(page.agents.map(agent => [agent.agent_id, agent.name]));
+        return { ...page, messages: page.messages.map(message => ({ ...message,
+          from: names.get(message.from_agent_id), to: names.get(message.to_agent_id) })) };
+      }, cursor);
       sheet.querySelector('[data-graph-hub]').onclick = () => bridge.openHubManagement();
       return;
     }
@@ -424,14 +537,15 @@ class OverviewGraph extends Component {
   }
 
   render({ model }) {
+    const hasMailboxes = model.nodes.some(node => node.mailbox);
     return html`<section class="ui-graph" id="ovGraph" aria-label=${graphText('图形视图')}>
-      ${model.nodes.length > 0 && html`<div class="ov-graph-controls"><output class="ov-graph-badge" aria-live="polite">${graphText('仅看活跃')} · ${model.active} ${graphText('会话')}</output>
+      ${model.nodes.length > 0 && html`<div class="ov-graph-controls"><output class="ov-graph-badge" aria-live="polite">${hasMailboxes ? `${model.active} ${graphText('活跃会话')}` : `${graphText('仅看活跃')} · ${model.active} ${graphText('会话')}`}</output>
         <button type="button" data-graph-reset onClick=${this.resetGraph}>${graphText('重置布局')}</button></div>`}
-      <svg ref=${this.capture} class="ov-graph-canvas" role="group" aria-hidden=${!model.nodes.length} aria-label=${graphText('活跃会话图')}></svg>
+      <svg ref=${this.capture} class="ov-graph-canvas" role="group" aria-hidden=${!model.nodes.length} aria-label=${graphText(hasMailboxes ? '图形视图' : '活跃会话图')}></svg>
       ${!model.nodes.length && html`<div class="ov-graph-empty"><strong>${graphText('当前没有活跃会话')}</strong>
         <p>${graphText('没有正在运行的会话。空闲会话仍可在列表中查看。')}</p>
         <button type="button" data-ov="view" data-v="list">${graphText('返回列表')}</button></div>`}
-      <div class="ov-graph-legend">${[...activeStates].map(state => html`<span key=${state} data-state=${state}><i aria-hidden="true"></i>${graphText(graphState(state))}</span>`)}<span>${graphText('空闲留列表')}</span></div>
+      <div class="ov-graph-legend">${[...activeStates].map(state => html`<span key=${state} data-state=${state}><i aria-hidden="true"></i>${graphText(graphState(state))}</span>`)}<span>${graphText('空闲留列表')}</span>${model.links.some(link => link.message) && html`<span>→ ${graphText('近期通信')}</span>`}</div>
     </section>`;
   }
 }

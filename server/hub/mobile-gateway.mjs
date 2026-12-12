@@ -5,6 +5,8 @@ import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createHubAdmin, mobileDigest } from './mobile-admin.mjs';
 import { publicHubEvent } from './events.mjs';
+import { mailboxEvent } from './agent-mailbox.mjs';
+import { channelNoticeEvent } from './channel-notices.mjs';
 import { MOBILE_BLOCK, MOBILE_CHANNELS, MOBILE_SOCKET_SIZE, mobilePath, mobileSocketData, mobileDisplayCommand, mobileRequestHeaders,
   mobileResponseHeaders } from './mobile-protocol.mjs';
 import { hubDigest, hubSecret, validComputerId, validHubSecret, validOperationId } from './protocol.mjs';
@@ -60,12 +62,14 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
       if (grant.expires <= Date.now() || !authorization.active(grant.admin)) media.delete(ticket);
   };
   async function authorizationStatus() {
-    const [pending, enrollment_windows] = await Promise.all([store.pending(), store.enrollment.windows()]);
+    const [pending, enrollment_windows, agent_graph] = await Promise.all([
+      store.pending(), store.enrollment.windows(), store.agentGraph(),
+    ]);
     return {
       name: 'RA Hub',
       devices: deviceList().map(device => ({ ...device, pwa: connection(device.computer_id)?.mobile ?? 'unavailable',
         file_transfer: connection(device.computer_id)?.capabilities.file_transfer === true })),
-      pending, enrollment_windows,
+      pending, enrollment_windows, agent_graph,
       principals: store.principals(),
       clients: store.grants(),
     };
@@ -139,7 +143,7 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
       clearTimeout(timer);
       const visible = event => {
         const actor = store.principal(verified.admin.id);
-        return actor && !authorizeNode(actor, store.computer(event.computer_id), 'read',
+        return event.type !== mailboxEvent && event.type !== channelNoticeEvent && actor && !authorizeNode(actor, store.computer(event.computer_id), 'read',
           { historical: true, sourceKey: event.source_key });
       };
       const push = event => {

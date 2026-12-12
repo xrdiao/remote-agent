@@ -96,7 +96,9 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
   const terminal = 'fusion.main_terminal';
   const args = { task_id: 'fusion-work', project_path: project, run_id: 'fusion-run', attempt_id: 'matching-attempt' };
   await assert.rejects(subscribe(maintainer, terminal, { task_id: args.task_id }), /Invalid event parameters/);
-  await assert.rejects(subscribe(other, terminal, args), /denied/);
+  await assert.rejects(subscribe(other, terminal, args), error =>
+    error.code === -32024 && error.data?.stage === 'fusion_work_lookup'
+    && error.data.next_call.arguments.params.work_id === args.task_id);
   const live = await subscribe(maintainer, terminal, args);
   const event = { task_id: args.task_id, run_id: args.run_id, attempt_id: args.attempt_id, state: 'cancelled' };
   emit('task.completed', maintainer, project, event);

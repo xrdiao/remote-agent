@@ -4,6 +4,7 @@ import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { hubLocalActor, validComputerId, validOperationId } from '../hub/protocol.mjs';
 import { timing } from '../task-timing.mjs';
 import { fusionProject } from './state.mjs';
+import { FusionControlError } from './contract.mjs';
 
 export function hubWorkerTarget(project) {
   return /^ra-hub:([a-f0-9]{16})$/.exec(project?.host ?? '')?.[1];
@@ -24,7 +25,10 @@ export function hubWorkerCommands(run, transport, authorize) {
   return async (target, action, params, signal) => {
     const device = listDevices().find(row => row.id === run.deviceId);
     if (!device || !transport || !authority || await authorize?.(authority, 'fusion_submit', true) !== true)
-      throw Error('fusion_peer_not_authorized');
+      throw new FusionControlError('fusion_peer_not_authorized', 'target', {
+        cause: !device || !transport || !authority ? 'source_or_pairing_unavailable' : 'source_authorization_unconfirmed',
+        ...(target && { computer_id: target }),
+      });
     signal?.throwIfAborted();
     if (!(action === 'list_nodes' && target === undefined || validComputerId(target))
         || !(readActions.has(action) || writeActions.has(action)))
@@ -45,7 +49,11 @@ export async function resolveHubWorkerTarget(value, call, signal, mode = 'scoped
   const listing = await call(undefined, 'list_nodes', { targets: [value.target], online: true, effective_access: 'control' }, signal);
   const node = listing.nodes?.find(row => row.effective_access === 'control');
   if (!node || grants && !grants.some(row => row.computer_id === node.computer_id && row.access === 'write'))
-    throw Error(listing.error || 'fusion_peer_not_authorized');
+    throw new FusionControlError(listing.error || 'fusion_peer_not_authorized', 'target', {
+      cause: listing.error ? 'peer_discovery_failed' : !node ? 'target_not_online_with_control' : 'work_target_not_granted',
+      requested: value.target,
+      ...(grants && { allowed: grants.map(({ computer_id, access }) => ({ computer_id, access })) }),
+    });
   const { apps, workspace, error } = await call(node.computer_id, 'list_app_capabilities',
     { app: value.app, project_path: value.workspace, detail: true }, signal);
   if (error) throw Error(error);
@@ -55,7 +63,8 @@ export async function resolveHubWorkerTarget(value, call, signal, mode = 'scoped
   if (mode === 'scoped' && app?.scoped_execution !== true) throw Error('native_task_scope_unsupported');
   if (app?.service_available === false || app?.can_create_task === false || !app)
     throw Error('native_task_unavailable');
-  return { project, app: value.app, model: value.model ?? '', effort: value.effort ?? '', mode };
+  return { project, app: value.app, model: value.model ?? '', effort: value.effort ?? '', mode,
+    worker_collaboration: 'next_turn_inbox' };
 }
 
 export async function resolveHubWorkerTargets(requested, call, signal) {

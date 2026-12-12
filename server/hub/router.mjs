@@ -11,6 +11,8 @@ import { hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, match
 import { randomUUID } from 'node:crypto';
 import { accessView, evaluateAccess } from './access.mjs';
 import { createHubEventBus } from './events.mjs';
+import { dispatchAgentMailbox, mailboxContracts, mailboxEvent } from './agent-mailbox.mjs';
+import { channelNoticeContracts, channelNoticeEvent, dispatchChannelNotice } from './channel-notices.mjs';
 import { createHubAuthorityPolicy, capScope } from './authority.mjs';
 import { filterNodeViews, hubNativeAction, hubNativeReads as nativeReads, hubNativeWrites as nativeWrites, hubNativeParameterFailure, readOnlyNodeView } from './action-registry.mjs';
 
@@ -508,6 +510,16 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       }
       return packet(nativeFailure);
     }
+    if (Object.hasOwn(channelNoticeContracts, action)) {
+      if (target !== undefined) return packet({ error: 'invalid_args', fields: ['target'], field_scope: 'arguments' });
+      return dispatchChannelNotice({ store, events, nodeAccess, actor, action, params, authorized: options.authorized });
+    }
+    if (Object.hasOwn(mailboxContracts, action)) {
+      if (target !== undefined) return packet({ error: 'invalid_args', fields: ['target'], field_scope: 'arguments' });
+      if (name === 'ra_control' && (!hasControl(access.scope) || actor.scope === 'read'))
+        return packet({ error: 'scope_required', required_scope: 'ra:control' });
+      return dispatchAgentMailbox(store, authorityOptions.mailboxChanged, actor, action, params, options.authorized);
+    }
     const session = expandSessionId(action, params);
     if (session.error) return packet({ error: session.error, fields: ['session_id'] });
     const selected = target === undefined && !session.computer ? undefined : store.resolve(target ?? session.computer);
@@ -584,7 +596,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (!Number.isSafeInteger(cursor)) return packet({ error: 'invalid_args', fields: ['cursor'] });
       const currentPolicy = event => {
         const current = accessFor(access);
-        return Boolean(current) && !nodeAccess(current, store.computer(event.computer_id), 'read',
+        return event.type !== mailboxEvent && event.type !== channelNoticeEvent && Boolean(current) && !nodeAccess(current, store.computer(event.computer_id), 'read',
           { historical: true, sourceKey: event.source_key });
       };
       return packet(await events.pull({ cursor, wait_ms, signal: options.signal,

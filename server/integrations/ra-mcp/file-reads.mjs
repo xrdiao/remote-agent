@@ -63,12 +63,24 @@ const regexSearch = new vm.Script(`
 `);
 const globSearch = new vm.Script('matchesGlob(file, glob)');
 
-function matchesGlob(file, glob) {
-  try { return globSearch.runInNewContext({ matchesGlob: path.posix.matchesGlob, file, glob }, { timeout: 25 }); }
-  catch (error) {
-    if (error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw Error('grep_glob_timeout');
-    throw error;
+function globFilter(glob) {
+  if (!glob) return;
+  // Simple suffix patterns are literal checks. Keep the VM deadline for
+  // patterns that invoke the native glob engine.
+  if (/^\*\.[A-Za-z0-9._-]+$/.test(glob)) {
+    const suffix = glob.slice(1);
+    return (_relative, name) => !name.startsWith('.') && name.endsWith(suffix);
   }
+  const usePath = glob.includes('/');
+  const sandbox = vm.createContext({ matchesGlob: path.posix.matchesGlob, glob, file: '' });
+  return (relative, name) => {
+    sandbox.file = usePath ? relative : name;
+    try { return globSearch.runInContext(sandbox, { timeout: 25 }); }
+    catch (error) {
+      if (error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw Error('grep_glob_timeout');
+      throw error;
+    }
+  };
 }
 
 function matchLines(text, pattern, regex, limit, timeout) {
@@ -114,6 +126,7 @@ export async function grepWorkspaceFiles(args, signal) {
     ? windowsFileOperation('read_search', root, file, undefined, undefined, { max_bytes: max })
         .then(result => ({ size: result.size, text: Buffer.from(result.data, 'base64').toString('utf8') }))
     : local.readFile(root, file, max);
+  const include = globFilter(glob), exclude = globFilter(excludeGlob);
   const matches = [], skipped = [], directories = [{ file: input, relative: '' }];
   const reached = new Set();
   const deadline = performance.now() + searchBudget.ms;
@@ -152,10 +165,17 @@ export async function grepWorkspaceFiles(args, signal) {
       if (protectedDirectories.has(name) || row.name.includes('/') || row.name.includes('\\') || ['.', '..'].includes(row.name)) continue;
       if (row.type === 'directory' ? buildDirectories.has(name) : binaryExtension.test(name)) continue;
       const relative = dir.relative ? dir.relative + '/' + row.name : row.name;
-      if (excludeGlob && matchesGlob(excludeGlob.includes('/') ? relative : row.name, excludeGlob)) continue;
       const file = dir.file === '.' ? row.name : dir.file + '/' + row.name;
+      try {
+        if (exclude?.(relative, row.name)) continue;
+        if (row.type !== 'directory' && include && !include(relative, row.name)) continue;
+      } catch (error) {
+        if (error.message !== 'grep_glob_timeout') throw error;
+        skip(file, error.message);
+        reached.add('glob');
+        break;
+      }
       if (row.type === 'directory') { directories.push({ file, relative }); continue; }
-      if (glob && !matchesGlob(glob.includes('/') ? relative : row.name, glob)) continue;
       if (row.type !== 'file') { skip(file, row.type, false); continue; }
       let content;
       const max = Math.min(bytes, searchFileLimit);
@@ -189,5 +209,7 @@ export async function grepWorkspaceFiles(args, signal) {
   }
   const truncated = incomplete || reached.size > 0;
   return { path: input, matches, truncated, complete: !truncated, skipped, skipped_count: skippedCount,
-    budget_reached: [...reached, ...(fileLimit ? ['file_bytes'] : [])], file_max_bytes: searchFileLimit };
+    budget_reached: [...reached, ...(fileLimit ? ['file_bytes'] : [])], file_max_bytes: searchFileLimit,
+    ...(reached.has('glob') && { hint: 'Results are partial. Use a simple suffix glob or choose a narrower directory from list_files.',
+      next_call: { name: 'ra_read', arguments: { action: 'list_files', params: { path: input } } } }) };
 }

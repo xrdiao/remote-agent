@@ -191,3 +191,27 @@ test('Fusion transitions share the Core Outbox transaction and survive restart a
     assert.equal(await fixture.call('delivery_head'), replay.cursor);
   } finally { await fixture.close(); }
 });
+
+test('Fusion owner-scoped main terminal sends the matching delivery summary in the Hub outbox', async () => {
+  const fixture = await createFixture();
+  try {
+    const id = 'channel-run', owner = 'channel-owner', attempt = 'channel-attempt';
+    const project = { id: 'project', root: fixture.project };
+    const native = { threadId: 'channel-thread', turnId: 'channel-turn', messageId: 'channel-message' };
+    const document = { id, deviceId: owner, projectScoped: true, externalAuthority: { hub_event_owner: 'source-principal' },
+      works: [{ id: 'work', project, deliveries: [
+        { mainAttemptId: 'previous', summary: 'previous delivery' }, { mainAttemptId: attempt, summary: 'matching delivery' },
+      ] }],
+      bindings: [{ id: 'binding', role: 'main', app: 'codex', project, threadId: native.threadId }],
+      attempts: [{ id: attempt, kind: 'main', workId: 'work', bindingId: 'binding', app: 'codex',
+        externalRequestId: 'original-request', endedAt: Date.now(), native,
+        nativeTerminal: { native, completed: true, stopped: false, error: '' }, result: { text: 'native completion text' } }],
+    };
+    await fixture.call('document_commit', { collection: 'workbench-v2', key: 'channel-key', owner,
+      current: id, legacy_id: id, revision: 1, identity: { id, deviceId: owner }, document });
+    const { events } = await fixture.call('delivery_list', { hub: true });
+    const event = events.find(row => row.name === 'fusion.main_terminal');
+    assert.equal(event.hub_event_owner, 'source-principal');
+    assert.equal(event.channel_result, 'matching delivery');
+  } finally { await fixture.close(); }
+});

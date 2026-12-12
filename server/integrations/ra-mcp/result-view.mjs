@@ -96,13 +96,24 @@ export function presentReceipt(row, detail) {
   }
   if (!detail && operation === 'transfer_file' && current_transfer) snapshot = undefined;
   const transfer = !detail && current_transfer
-    ? pick(current_transfer, ['state', 'offset', 'total', 'sha256', 'error']) : current_transfer;
+    ? pick(current_transfer, ['state', 'offset', 'total', 'sha256', 'error', 'diagnostic']) : current_transfer;
   if (!detail && transfer && current_transfer.transfer_id !== operation_id)
     transfer.transfer_id = current_transfer.transfer_id;
   if (!detail && transfer && transfer.error === base.error) delete transfer.error;
   const canResume = operation === 'transfer_file' && current_transfer &&
     (current_transfer.state === 'PAUSED' || current_transfer.state === 'UNKNOWN' && Number.isSafeInteger(current_transfer.offset));
+  const resume = canResume && current_transfer.state === 'PAUSED' && Number.isSafeInteger(current_transfer.diagnostic?.at)
+    ? { name: 'ra_control', arguments: { action: 'manage_transfer', params: {
+      action: 'resume', transfer_id: current_transfer.transfer_id,
+      client_request_id: 'resume-transfer-' + current_transfer.transfer_id + '-' + current_transfer.diagnostic.at,
+    } } } : undefined;
   return { ...base, ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
+    ...(resume && { next_call: resume }),
+    ...(displayed.state === 'FAILED' && ['fusion_submit', 'fusion_update'].includes(operation)
+      && snapshot?.next_call && { next_call: snapshot.next_call }),
+    ...(operation === 'submit_task' && displayed.error === 'native_task_scope_unsupported' && (result?.app || current_task?.app)
+      && { next_call: { name: 'ra_read', arguments: { action: 'list_app_capabilities',
+        params: { app: result?.app || current_task?.app, detail: true } } } }),
     ...(current_task && { current_task: detail ? taskDetails(current_task) : taskView(current_task, taskSummaryKeys) }),
     ...(transfer && { current_transfer: transfer }),
     ...(observed_receipt && { observed_receipt }),

@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { hubNative } from './native.mjs';
+import { agentMessageReceipt } from '../../lib/agent-message.mjs';
+
+const messageView = row => ({ ...row, ...agentMessageReceipt(row) });
+const messagePage = page => ({ ...page, messages: page.messages.map(messageView) });
 
 function checkPrivateFile(file, directory) {
   const stat = fs.lstatSync(file);
@@ -64,8 +68,16 @@ export function openHubStore(dir, { initialize = false } = {}) {
   };
   return {
     initialRecovery: native.initialRecovery(), enrollment, controlState,
+    async agentMailbox(...args) {
+      const data = await call('agentMailbox', ...args);
+      if (data.result?.message_id) return { ...data, result: messageView(data.result) };
+      return data.messages ? messagePage(data) : data;
+    },
+    agentGraph: before => call('agentGraph', before).then(messagePage),
+    agentGraphHistory: (id, before) => call('agentGraphHistory', id, before).then(messagePage),
     cli: { id: 'local-cli', role: 'owner', scope: 'control', targets: ['*'], can_initiate_pairing: true },
     pending: enrollment.pending, administer,
+    ...methods(['channelRoutes', 'channelRecipient', 'publishChannelNotice']),
     decide: (id, approve) => localAdmin('decide', { id, approve }),
     setNode: (target, fields) => localAdmin('set-node', { target, fields }),
     setPrincipal: (id, fields) => localAdmin('set-principal', { id, fields }),

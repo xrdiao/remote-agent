@@ -79,8 +79,14 @@ pub(super) fn write_fusion_outbox(db: &Connection, key: &str, run: &Value) -> Re
                 else { continue; };
             let name = "fusion.main_terminal";
             let id = format!("evt_{}", crate::wire::hash(&json!([owner, "fusion", work_id, run_id, attempt_id, name, attempt_id])));
-            let event = json!({"owner":owner,"source":"fusion","app":app,"project":root,"hub_event_owner":hub_owner,
+            let mut event = json!({"owner":owner,"source":"fusion","app":app,"project":root,"hub_event_owner":hub_owner,
                 "taskId":work_id,"runId":run_id,"attemptId":attempt_id,"name":name,"state":state,"occurrence":attempt_id,"at":at});
+            let delivery = work["deliveries"].as_array().and_then(|items| items.iter().rev()
+                .find(|delivery| delivery["mainAttemptId"] == attempt_id));
+            if let Some(summary) = delivery.and_then(|delivery| delivery["summary"].as_str())
+                .or_else(|| attempt["result"]["text"].as_str()).or_else(|| terminal["error"].as_str()) {
+                event["channel_result"] = json!(summary.chars().take(3200).collect::<String>());
+            }
             db.execute("INSERT INTO outbox(id,task_id,payload,fusion_key,hub_only) VALUES(?1,NULL,?2,?3,1) ON CONFLICT(id) DO NOTHING",
                 params![id,event.to_string(),key])?;
             continue;
@@ -161,7 +167,7 @@ impl Ledger {
                 let hub = input["hub"] == true;
                 let limit = input["limit"].as_i64().unwrap_or(100).clamp(1, 250);
                 let mut query = self.db.prepare_cached(
-                    "SELECT o.rowid, o.payload, t.device, t.app, t.payload, o.fusion_key, o.hub_only FROM outbox o
+                    "SELECT o.rowid, o.payload, t.device, t.app, t.payload, o.fusion_key, o.hub_only, t.state FROM outbox o
                      LEFT JOIN tasks t ON t.id = o.task_id WHERE o.rowid > ?1 AND
                        ((o.fusion_key IS NOT NULL AND (?3 OR json_extract(o.payload,'$.source')='feedback')) OR
                         (o.task_id IS NOT NULL AND (?3 OR (t.archived = 0 AND o.hub_only = 0))))
@@ -192,6 +198,14 @@ impl Ledger {
                         event["hub_cursor"]=json!(cursor);
                         if event.get("hub_event_owner").is_none() && !row.get::<_,bool>(6)? {
                             if let Some(owner)=string(&task,"hub_event_owner") { event["hub_event_owner"]=json!(owner); }
+                        }
+                        let state: String = row.get(7)?;
+                        if event["hub_event_owner"].is_string() &&
+                            matches!(event["name"].as_str(), Some("task.completed"|"task.failed"|"task.cancelled"))
+                            && event["state"].as_str().is_some_and(|value| state.eq_ignore_ascii_case(value)) {
+                            if let Some(summary) = string(&task, "output").or_else(|| string(&task, "error")) {
+                                event["channel_result"] = json!(summary.chars().take(3200).collect::<String>());
+                            }
                         }
                     }
                     events.push(event);

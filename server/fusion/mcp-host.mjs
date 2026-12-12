@@ -4,15 +4,18 @@ import path from 'node:path';
 import { localFilePath } from '../../lib/platform.mjs';
 import { workspaceRoot, workspaceAllowsSession } from '../agent/task-workspace.mjs';
 import { newTaskApprovalMode } from '../agent/new-task-approval.mjs';
-import { FUSION_STATUS_WAIT_MS } from './contract.mjs';
+import { FUSION_STATUS_WAIT_MS, FusionControlError } from './contract.mjs';
+import { fusionProviders } from '../agents/registry-access.mjs';
+import { fusionRouteCapabilities } from './provider-contract.mjs';
 import { FusionAgent } from './agent.mjs';
 import { validateExecution } from './cost.mjs';
 import { resolveHubWorkerTargets } from './hub-worker.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveFusionPeerGrants } from './peer-tools.mjs';
+import { boundedFusionPeerGrants } from './control.mjs';
 import { fusionCanResumeRecoveredWork, fusionRunner, fusionRuntime } from './runner.mjs';
-import { fusionWorkflowAttention, fusionWorkflowView } from './presenter.mjs';
-import { assertFusionReady, savedFusion, fusionProject, fusionState, flushFusion, newFusionRun, fusionAttemptWorkIds, NATIVE_UNSETTLED } from './state.mjs';
+import { fusionNativeAgentObservations, fusionNativeCollaboration, fusionWorkflowAttention, fusionWorkflowView } from './presenter.mjs';
+import { assertFusionReady, savedFusion, fusionProject, fusionState, flushFusion, newFusionRun, fusionAttemptWorkIds, fusionUnsentMainFailure, NATIVE_UNSETTLED } from './state.mjs';
 
 function localProject(value) {
   const root = workspaceRoot();
@@ -37,8 +40,10 @@ function ownedRun(device, id, controllerClient) {
 
 function summary(run) {
   const binding = run.bindings.find(row => row.id === run.main.bindingId);
+  const provider = fusionProviders.get(run.main.app);
   return { run_id: run.id, project_path: run.project.root, status: run.status, updated: run.updated,
-    main: { app: run.main.app, model: run.main.model, effort: run.main.effort, thread_id: binding?.threadId },
+    main: { app: run.main.app, model: run.main.model, effort: run.main.effort, thread_id: binding?.threadId,
+      ...(provider && { capabilities: fusionRouteCapabilities(provider) }) },
     ...(run.blockedReason && { blocked_reason: run.blockedReason }) };
 }
 
@@ -52,6 +57,8 @@ function workObservation(run, workId) {
   const update = (op, scoped) => ({ name: 'ra_control', arguments: { action: 'fusion_update',
     params: { run_id: run.id, op, ...(scoped && { work_id: workId }),
       client_request_id: `fusion-${op}:${scoped ? workId : run.id}:${run.revision}` } } });
+  const refusal = work?.status === 'running' && fusionUnsentMainFailure(run, workId);
+  const authorizationRecovery = refusal?.error === 'durable_dispatch_not_authorized' && !run.stopRequested && !current.length;
   let nextCall;
   if (current.some(row => row.status === 'unknown')) nextCall = update('reconcile', false);
   else if (work?.status === 'stopped') nextCall = update('resume', !run.stopRequested || fusionCanResumeRecoveredWork(run));
@@ -65,6 +72,12 @@ function workObservation(run, workId) {
       ...(row.native?.turnId && { native_turn_id: row.native.turnId }),
     })),
     ...(nextCall && { next_call: nextCall }),
+    ...(refusal && { work_blocked_reason: refusal.error }),
+    ...(authorizationRecovery && { recovery: {
+      reason: refusal.error, attempt_id: refusal.id, submission: refusal.submission,
+      action: 'fusion_submit', work_id: workId, requires_new_authorized_request: true,
+      hint: 'The original turn was not sent. Restore Hub control authorization for this Work. With explicit approval, continue the same work_id with a new request and your continuation instructions.',
+    } }),
   };
 }
 
@@ -211,7 +224,7 @@ export async function readFusion(device, args, signal, controllerClient) {
     const agent = new FusionAgent({ adapterRegistry: fusionRuntime.adapterRegistry });
     const resources = await agent.softwareCapabilities();
     return { runs, controllers: resources.filter(row => row.controller && row.connected).map(row => row.app),
-      workers: resources.filter(row => row.worker && row.connected).map(row => row.app) };
+      workers: resources.filter(row => row.worker && row.connected).map(row => row.app), apps: resources };
   }
   const run = run_id ? ownedRun(device,run_id,controllerClient) : ownedRuns(device,controllerClient).find(row => row.works.some(work => work.id === work_id));
   if (!run) throw Error('fusion_work_not_found');
@@ -221,33 +234,86 @@ export async function readFusion(device, args, signal, controllerClient) {
   const { nativeInteractions, attention, ...view } = fusionWorkflowView(run, { workId: work_id, detail });
   const selected = work_id && view.works[0];
   if (work_id && !selected) throw Error('fusion_work_not_found');
-  return { ...summary(run), revision: run.revision, ...view, ...workObservation(run, work_id),
-    ...(selected && { run_status: run.status, work_id: selected.id, work_status: selected.status, work_phase: selected.phase }),
+  const nativeCollaboration = fusionNativeCollaboration(run);
+  const snapshot = { ...summary(run), revision: run.revision, ...view, ...workObservation(run, work_id) };
+  // A condition wait already consumed the caller's wait budget. Use the live transcript there.
+  const nativeAgents = await fusionNativeAgentObservations(run, new Set(view.works.map(work => work.id)), { cachedOnly: Boolean(wait_ms) });
+  if (signal?.aborted) throw Error('request_cancelled');
+  return { ...snapshot,
+    ...(selected && { run_status: snapshot.status, work_id: selected.id, work_status: selected.status, work_phase: selected.phase }),
     attention: fusionInteractionCalls(run.id, attention, nativeInteractions),
+    ...(nativeAgents.length && { native_agents: nativeAgents }),
+    ...(nativeCollaboration && { native_collaboration: nativeCollaboration }),
     ...(detail && { native_interactions: nativeInteractions }),
   };
 }
 
-async function prepare(run, runner, signal) {
+export async function selectFusionController(args, reusable, providers, discover, validate) {
+  if (args.app !== undefined) {
+    if (!providers.get(args.app)?.controller)
+      throw new FusionControlError('fusion_controller_unsupported', 'app', { app: args.app });
+    return args.app;
+  }
+  const bound = reusable.filter(row => row.main.bindingId);
+  const discovered = (await discover()).filter(row => row.controller);
+  const connected = new Set(discovered.filter(row => row.connected).map(row => row.app));
+  const existing = bound.find(row => row.main.app === args.preferred_app && connected.has(row.main.app))
+    ?? bound.find(row => connected.has(row.main.app));
+  if (existing) return existing.main.app;
+  // Use the project as the stable tie-breaker between equivalent ready hosts.
+  const order = app => createHash('sha256').update(JSON.stringify([args.project_path, app])).digest('hex');
+  const rank = app => {
+    if (app === args.preferred_app) return -1;
+    const index = reusable.findIndex(row => row.main.app === app);
+    return index < 0 ? reusable.length : index;
+  };
+  const ready = discovered.filter(row => row.connected).sort((left, right) =>
+    rank(left.app) - rank(right.app) || order(left.app).localeCompare(order(right.app)));
+  const unavailable = discovered.filter(row => !row.connected).map(row => ({ app: row.app, reason: row.reason || 'offline' }));
+  for (const { app } of ready) {
+    try {
+      await validate(app);
+      return app;
+    } catch (error) {
+      unavailable.push({ app, reason: error.message });
+    }
+  }
+  throw new FusionControlError('fusion_controller_unavailable', 'app',
+    { controllers: unavailable, ...(args.model && { model: args.model }), ...(args.effort && { effort: args.effort }) });
+}
+
+function controllerExecution(spec, snapshot, providers = fusionProviders) {
+  const provider = providers.get(spec.app);
+  const models = spec.model ? snapshot.models.filter(row => row.model === spec.model)
+    : snapshot.models.toSorted((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  const implicit = provider.nativeDefaultSettings && (spec.explicitSettings
+    ?? { model: Boolean(spec.model), effort: Boolean(spec.effort) });
+  const useNativeDefault = implicit && !implicit.model && !implicit.effort;
+  const candidates = useNativeDefault ? [undefined] : models;
+  let mismatch;
+  for (const model of candidates) {
+    const first = model?.efforts[0];
+    const effort = spec.effort || (!provider.nativeDefaultSettings && (model?.defaultEffort || first?.id || first)) || '';
+    try {
+      return validateExecution({ capabilities: [snapshot] }, {
+        app: spec.app, model: model?.model || '', effort, ...(implicit && { explicitSettings: implicit }),
+      }, providers, 'controller');
+    } catch (error) { mismatch = error; }
+  }
+  throw mismatch ?? Error(spec.model ? 'fusion_controller_model_unavailable' : 'fusion_controller_model_catalog_unavailable');
+}
+
+async function prepare(run, runner, signal, selection) {
   if (!run.main.bindingId) await runner.setup(async () => {
     if (run.workerTargetsRequested && !run.workerTargets) {
       const workerTargets = await resolveHubWorkerTargets(run.workerTargetsRequested, runner.agent.hubCommands(run), signal);
       runner.commit(next => { next.workerTargets = workerTargets; });
     }
-    await runner.agent.prepareProject(run);
-    const provider = runner.agent.providers.forProject(run.main.app, run.project, 'main', run.main.windowId);
-    const snapshot = await runner.agent.capabilities(run, run.main.app);
-    const selected = snapshot.models.find(row => row.model === run.main.model)
-      ?? (!run.main.model && (snapshot.models.find(row => row.isDefault) || snapshot.models[0]));
-    if (!selected && (!provider.nativeDefaultSettings || run.main.model || run.main.effort))
-      throw Error('fusion_controller_unavailable');
-    const first = selected?.efforts[0];
-    const effort = run.main.effort || (!provider.nativeDefaultSettings && (selected?.defaultEffort || first?.id || first)) || '';
+    await runner.agent.prepareProject(run, selection?.windowId);
+    const snapshot = selection?.snapshot ?? await runner.agent.capabilities(run, run.main.app);
+    const execution = selection?.execution ?? controllerExecution(run.main, snapshot, runner.agent.providers);
     runner.commit(next => {
       next.capabilities.unshift(snapshot);
-      const execution = validateExecution(next, { app: next.main.app, model: selected?.model || '', effort,
-        ...(provider.nativeDefaultSettings && { explicitSettings: next.main.explicitSettings
-          ?? { model: Boolean(next.main.model), effort: Boolean(next.main.effort) } }) });
       Object.assign(next.main, execution);
     });
     await runner.agent.prepareMain(run);
@@ -256,20 +322,60 @@ async function prepare(run, runner, signal) {
   await runner.ensureMain();
 }
 
+function boundModelReadback(run, kind = 'model') {
+  const binding = run.bindings.find(row => row.id === run.main.bindingId);
+  if (!binding?.threadId) return;
+  return { name: 'ra_read', arguments: { action: 'read_session', params: { app: run.main.app, window_id: binding.windowId,
+    thread_id: binding.threadId, project_path: run.project.root, view: 'settings', kind } } };
+}
+
+function fusionReceiptFailure(error, run) {
+  const details = error instanceof FusionControlError && error.feedback;
+  const validation = details && { field: details.field, expected: details.expected };
+  if (run || validation) error.fusionReceipt = {
+    ...(run && { run_id: run.id, next_call: { name: 'ra_read', arguments: {
+      action: 'fusion_status', params: { run_id: run.id },
+    } } }),
+    ...(validation && { validation }),
+  };
+  if (run && error.fusionModelReadback) {
+    const next = boundModelReadback(run, error.fusionModelReadback);
+    if (next) error.fusionReceipt.next_call = next;
+  }
+  return error;
+}
+
 export async function submitFusion(device, args, options) {
   const { operation_id: id, run_id, work_id, project_path, prompt } = args;
   if (!run_id && !work_id && !project_path) throw Error('fusion_target_required');
   if (args.batch !== undefined && (work_id || !Array.isArray(args.batch.tasks) || !args.batch.tasks.length || args.batch.tasks.length > 24
       || args.batch.tasks.some(task => !task || typeof task.goal !== 'string'
-        || task.worker !== undefined || task.cost !== undefined || task.execution?.app && !task.target && task.execution.app !== (args.app ?? 'codex'))))
+        || task.worker !== undefined || task.cost !== undefined)))
     throw Error('fusion_invalid_update');
   if ((run_id || work_id) && args.session_policy === 'new') throw Error('fusion_target_conflict');
   const authority = options.fusionAuthority?.();
   if (!authority) throw Error('durable_dispatch_not_authorized');
   if (args.peer_computers !== undefined && (work_id || authority.authorization_ref === 'paired-hub-peer'))
     throw Error('fusion_invalid_peer_grant');
-  const peerGrants = args.peer_computers === undefined ? undefined
-    : resolveFusionPeerGrants(args.peer_computers, fusionRuntime.getAgentPeer?.(), device);
+  let peerGrants;
+  if (args.peer_computers !== undefined) {
+    try { peerGrants = resolveFusionPeerGrants(args.peer_computers, fusionRuntime.getAgentPeer?.(), device); }
+    catch (error) {
+      if (!error.peerGrantDenial) throw error;
+      const denial = fusionReceiptFailure(new FusionControlError(error.message, 'peer_computers', error.peerGrantDenial));
+      denial.fusionReceipt.next_call = { name: 'ra_read', arguments: { action: 'list_nodes', params: { detail: true } } };
+      throw denial;
+    }
+  }
+  for (const [index, spec] of (args.batch?.tasks ?? []).entries()) {
+    if (spec.peerGrants === undefined) continue;
+    try { boundedFusionPeerGrants({ id: work_id, peerGrants }, spec.peerGrants); }
+    catch (cause) {
+      const code = cause.message === 'fusion_peer_not_authorized' ? cause.message : 'fusion_invalid_peer_grant';
+      throw fusionReceiptFailure(new FusionControlError(code, `batch.tasks[${index}].peerGrants`,
+        cause.feedback?.expected ?? { instructions: 'Provide an object keyed by the authorized computer ID.' }));
+    }
+  }
   const sameCaller = value => value?.principal_id === authority.principal_id
     && value.authorization_ref === authority.authorization_ref && value.workspace_scope === authority.workspace_scope;
   const project = project_path && localProject(project_path);
@@ -278,17 +384,32 @@ export async function submitFusion(device, args, options) {
   if (work_id && !run) throw Error('fusion_work_not_found');
   if (run && !sameCaller(run.externalAuthority)) throw Error('fusion_not_found');
   if (run && project && run.project.id !== project.id) throw Error('fusion_target_conflict');
-  const app = args.app ?? 'codex';
   const targetMatches = row => args.worker_targets === undefined
     || isDeepStrictEqual(row.workerTargetsRequested, args.worker_targets);
   if (run && !targetMatches(run)) throw Error('fusion_target_conflict');
+  let app, selection;
   if (!run) {
     const rows = ownedRuns(device).filter(row => sameCaller(row.externalAuthority));
-    run = rows.find(row => row.createRequestId === id)
-      ?? (args.session_policy !== 'new' && rows.filter(row => row.project.id === project.id && row.main.app === app
-        && (!args.model || row.main.model === args.model) && (!args.effort || row.main.effort === args.effort)
-        && (!args.approval_mode || row.main.approvalMode === args.approval_mode) && targetMatches(row) && !row.stopRequested)
-        .sort((a, b) => b.updated - a.updated)[0]);
+    run = rows.find(row => row.createRequestId === id);
+    if (!run) {
+      const reusable = args.session_policy === 'new' ? [] : rows.filter(row => row.project.id === project.id
+        && (args.app === undefined || row.main.app === args.app)
+        && (args.model === undefined || row.main.model === args.model) && (args.effort === undefined || row.main.effort === args.effort)
+        && (args.approval_mode === undefined || row.main.approvalMode === args.approval_mode)
+        && targetMatches(row) && !row.stopRequested && fusionProviders.get(row.main.app)?.controller)
+        .sort((a, b) => b.updated - a.updated);
+      const agent = new FusionAgent({ adapterRegistry: fusionRuntime.adapterRegistry });
+      app = await selectFusionController(args, reusable, fusionProviders, () => agent.softwareCapabilities(), async candidate => {
+        const pending = reusable.find(row => row.main.app === candidate)?.main;
+        const provider = agent.providers.forProject(candidate, project, 'main', pending?.windowId);
+        await provider.prepareProject?.(project);
+        const snapshot = await agent.capabilities({ project }, candidate);
+        const execution = controllerExecution(pending ?? { app: candidate, model: args.model, effort: args.effort }, snapshot, agent.providers);
+        selection = { snapshot, execution, windowId: provider.windowId };
+      });
+      const matching = reusable.filter(row => row.main.app === app);
+      run = matching.find(row => row.main.bindingId) ?? matching[0];
+    }
   }
   if (!run) {
     const approvalMode = newTaskApprovalMode(args.approval_mode);
@@ -297,15 +418,44 @@ export async function submitFusion(device, args, options) {
       projectScoped: true, externalAuthority: authority, createRequestId: id,
       ...(args.worker_targets !== undefined && { workerTargetsRequested: args.worker_targets }) });
     await flushFusion(run);
-  } else if (['app', 'model', 'effort'].some(key => args[key] !== undefined && run.main[key] !== args[key])
-    || args.approval_mode && run.main.approvalMode !== args.approval_mode) throw Error('fusion_target_conflict');
+  } else {
+    const field = ['app', 'model', 'effort', 'approval_mode'].find(key => args[key] !== undefined
+      && run.main[key === 'approval_mode' ? 'approvalMode' : key] !== args[key]);
+    if (field) {
+      const error = new FusionControlError('fusion_target_conflict', field, {
+        configured: run.main[field === 'approval_mode' ? 'approvalMode' : field], requested: args[field],
+        instructions: 'The existing Fusion controller keeps its configured tuple. For a different model, inspect native settings and explicitly create a new run if authorized.',
+      });
+      if (['model', 'effort'].includes(field)) error.fusionModelReadback = field;
+      throw fusionReceiptFailure(error, run);
+    }
+  }
   if (run.stopRequested) throw Error('fusion_stopped');
   const runner = fusionRunner(run);
-  if (runner.settingUp) await runner.settingUp;
-  await prepare(run, runner, options.signal);
-  if (!options.authorized()) throw Error('device_pairing_revoked');
-  const submitted = await runner.submitGoal({ workId: work_id, title: args.title, prompt, requestId: id, batch: args.batch, peerGrants,
-    ...(args.worker_targets !== undefined && { workerTargets: run.workerTargets }) });
+  let submitted;
+  try {
+    if (runner.settingUp) await runner.settingUp;
+    if (run.main.bindingId && run.main.model && run.main.explicitSettings?.model !== false) {
+      const catalog = await runner.agent.capabilities(run, run.main.app).catch(() => null);
+      if (catalog?.available && catalog.models?.length && !catalog.models.some(row => row.model === run.main.model)) {
+        const error = new FusionControlError('fusion_controller_model_unavailable', 'model', {
+          configured: run.main.model, available: catalog.models.slice(0, 16).map(row => row.model),
+          instructions: 'Inspect the native choices and explicitly create a new Fusion run for a different model if authorized.',
+        });
+        error.code = error.message;
+        error.fusionModelReadback = 'model';
+        throw error;
+      }
+    }
+    await prepare(run, runner, options.signal, selection);
+    if (!options.authorized()) throw Error('device_pairing_revoked');
+    submitted = await runner.submitGoal({ workId: work_id, title: args.title, prompt, requestId: id, batch: args.batch, peerGrants,
+      ...(args.worker_targets !== undefined && { workerTargets: run.workerTargets }) });
+  } catch (error) {
+    if (!options.authorized()) throw Error('device_pairing_revoked');
+    if (error instanceof FusionControlError && !error.code) error.code = 'fusion_invalid_update';
+    throw fusionReceiptFailure(error, run);
+  }
   const { main_activity } = workObservation(run, submitted.work_id);
   const work = run.works.find(row => row.id === submitted.work_id);
   return { ...submitted, run_status: run.status, ...(work && { work_status: work.status }),
@@ -320,6 +470,9 @@ export async function updateFusion(device, args, options) {
   const runner = fusionRunner(run);
   const op = args.op ?? args.action;
   if (!op || args.op && args.action && args.op !== args.action) throw Error('fusion_invalid_update');
+  if (op !== 'answer' && args.text !== undefined)
+    throw fusionReceiptFailure(new FusionControlError('fusion_invalid_update', 'text',
+      { op, instructions: 'Omit text. Use run_id and optionally work_id or task_id for stop/resume.' }), run);
   if (args.response_id !== undefined) {
     if (op !== 'answer' || ['question_id', 'plan_id', 'attempt_id', 'native_action', 'decision'].some(key => args[key] !== undefined))
       throw Error('fusion_invalid_update');

@@ -11,6 +11,9 @@ const shaPattern = /^[a-f0-9]{64}$/;
 const etagPattern = /^"[a-f0-9]{64}"$/;
 const safeError = error => /^[a-z][a-z0-9_]+$/.test(error?.message) ? error.message : 'transfer_io_failed';
 const terminal = state => state === 'COMPLETED' || state === 'FAILED' || state === 'CANCELLED';
+const transferCauses = new Set(['source_offline', 'source_transfer_unsupported', 'receiver_transfer_busy',
+  'source_connection_changed', 'source_reply_missing', 'source_invalid_binary_reply', 'source_read_timeout',
+  'hub_reply_timeout', 'receiver_hub_disconnected']);
 
 function checkAccess(device, authorized, signal) {
   signal?.throwIfAborted();
@@ -52,7 +55,8 @@ export function agentTransferStatus({ device, id }) {
   const state = result ? 'COMPLETED' : terminal(agent.state) ? agent.state : running?.agent ? 'RUNNING'
     : agent.phase === 'publishing' ? 'UNKNOWN' : 'PAUSED';
   return { id, state, offset, total,
-    ...(result && { sha256: result.sha256 }), ...(agent.error && !result && !running && { error: agent.error }) };
+    ...(result && { sha256: result.sha256 }), ...(agent.error && !result && !running && { error: agent.error,
+      ...(agent.diagnostic && { diagnostic: agent.diagnostic }) }) };
 }
 
 export async function startAgentTransfer({ device, pairedHub, id, prepared, authorized }) {
@@ -95,10 +99,18 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
   };
   const { ticket } = upload.agent;
   const read = async read => {
-    await checkRunning();
-    const value = await pairedHub.readAgentTransfer(device, source, { ticket, ...read }, { signal });
-    await checkRunning();
-    return value;
+    try {
+      await checkRunning();
+      const value = await pairedHub.readAgentTransfer(device, source, { ticket, ...read }, { signal });
+      await checkRunning();
+      return value;
+    } catch (error) {
+      const stage = read.agent === 'open' ? 'source_open' : Number.isSafeInteger(read.offset) ? 'source_block' : 'source_verify';
+      throw Object.assign(Error(safeError(error)), { diagnostic: {
+        stage, ...(Number.isSafeInteger(read.offset) && { source_offset: read.offset }),
+        ...(transferCauses.has(error.transferCause) && { cause: error.transferCause }),
+      } });
+    }
   };
   const work = async () => {
     try {
@@ -135,7 +147,8 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
       const reason = safeError(error);
       const state = upload.agent.phase === 'publishing' ? 'UNKNOWN'
         : signal.aborted ? 'CANCELLED' : reason === 'transfer_source_unavailable' || reason === 'transfer_cancelled' ? 'PAUSED' : 'FAILED';
-      await updateAgentUpload(device.id, id, { state, error: reason });
+      await updateAgentUpload(device.id, id, { state, error: reason,
+        diagnostic: { stage: 'receiver_checkpoint', ...error.diagnostic, at: Date.now() } });
     }
   };
   if (!runPeerTransfer(device, { id, agent: controller }, () => work().catch(error =>

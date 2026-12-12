@@ -30,5 +30,8 @@ docs/*-plan.md
 docs/*-proposal.md
 docs/*-design.md
 
+/server/channels/weixin/state/
+/server/channels/weixin/source-state/
+
 /bin/ra-hub.node
 /crates/ra-hub/target/

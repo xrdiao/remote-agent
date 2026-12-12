@@ -39,6 +39,8 @@
 .ov-graph-edges .peer-edge { stroke: var(--status-wait); stroke-dasharray: 4 4; }
 .ov-graph-edges .hub-grant-edge { stroke: var(--accent-text); stroke-dasharray: 5 3; }
 .ov-graph-grant-arrow { fill: var(--accent-text); }
+.ov-graph-edges .mailbox-edge { stroke: var(--accent-text); stroke-width: 2px; }
+.ov-graph-node[data-mailbox] circle { stroke: var(--accent-text); }
 .ov-graph-node { cursor: pointer; outline: none; }
 .ov-graph-node circle {
   fill: color-mix(in srgb, var(--graph-tone, var(--accent)) 8%, var(--s1));
@@ -83,6 +85,8 @@
 }
 .ov-graph-target { display: grid; gap: 5px; margin-block: 10px; color: var(--fg-2); font-size: 12px; }
 .ov-graph-target select { min-height: var(--touch-target); width: 100%; }
+.ov-graph-messages details { padding-block: 6px; border-bottom: 1px solid var(--line-3); }
+.ov-graph-messages summary { cursor: pointer; overflow-wrap: anywhere; }
 .ov-graph-detail-actions { display: flex; align-items: stretch; gap: 8px; }
 #sheet .ov-graph-detail-actions > button {
   flex: 1; min-width: 0; min-height: var(--touch-target); margin: 0; padding: 8px 12px;
