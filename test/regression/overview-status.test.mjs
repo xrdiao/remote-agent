@@ -451,13 +451,13 @@ test('all sessions controls appear only in the same-board drill-down', () => {
     const listing = overview.ovPlan();
     assert.ok(listing.filters);
     assert.deepEqual(Array.from(listing.summary.props.items, item => item.value), ['total', 'wait', 'run', 'idle']);
-    assert.match(renderText(listing.crumbs), /全部电脑 \(0\).*全部会话/);
+    assert.match(renderText(listing.crumbs), /态势.*全部会话/);
   } finally {
     overview.ovS.allSessions = false;
   }
 });
 
-test('activity segments narrow the feed without changing history totals or native session targets', () => {
+test('overview filters narrow the feed without changing history totals or native session targets', () => {
   const saved = { ...overview.ovS };
   const pc = { id: 'desk', name: 'Desk', foreign: true };
   const common = { app: 'codex', projectId: 'qa', title: 'Repeated title', windowId: 'editor', win: 'codex', statusKnown: true };
@@ -469,10 +469,15 @@ test('activity segments narrow the feed without changing history totals or nativ
   try {
     for (const [status, sessions] of [['total', ['a', 'b']], ['wait', ['a']], ['run', ['b']]]) {
       overview.ovS.status = status;
-      const { board, activity, filters, summary } = overview.ovPlan();
+      const { board, crumbs, filters, summary } = overview.ovPlan();
       assert.equal(filters, false);
-      assert.equal(summary, false);
-      assert.equal(nodesOf(activity).find(n => n.props['aria-pressed'])?.props['data-v'], status);
+      assert.match(renderText(crumbs), /态势/);
+      assert.ok(nodesOf(crumbs).some(n => n.props['data-ov'] === 'workspace-search'));
+      if (status === 'total') assert.equal(summary, false);
+      else {
+        assert.equal(summary.props.selected, status);
+        assert.deepEqual(Array.from(summary.props.items, item => item.value), ['total', 'wait', 'run']);
+      }
       assert.deepEqual(Array.from(nodesOf(board), n => n.props['data-ov-session']).filter(Boolean),
         sessions.map(id => 'desk|qa|' + id));
       assert.match(renderText(board), /全部会话 \(4\).*空闲历史 \(1\)/);
