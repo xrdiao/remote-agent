@@ -576,7 +576,7 @@ function ovSessTile(r, attention = false) {
     <div class="ov-state"><span class="ov-badge">${label}</span><span class="ov-time">${ovTime(r)}</span></div>
     <div class="ov-title ovRaw" title=${r.title}>${r.title || ovAgName(r)}</div>
     <div class="ov-context ovRaw" title=${[r.title, context].filter(Boolean).join(' · ')}>${subtitle}</div>
-    ${!open && needsAttention && r.state === 'wait' && html`<button type="button" class="ov-attention-open" data-ov="full" data-id=${r.key} data-t=${JSON.stringify(target)}>${ovT(readOnly ? '查看摘要' : '进入会话')}</button>`}
+    ${!open && needsAttention && r.state === 'wait' && html`<button type="button" class="ov-attention-open" data-ov="full" data-id=${r.key} data-t=${JSON.stringify(target)}><span>${ovT(readOnly ? '查看摘要' : '进入会话')}</span></button>`}
     ${open ? html`<div class="ov-card-controls">
       <${Markup} as="button" type="button" class="ov-session-more" data-ov="session-menu" data-id=${r.key} aria-label=${ovT('更多操作')} content=${OV_ICON.more}/>
       <${Markup} as="button" type="button" class="ov-close" data-ov="close" aria-label=${ovT('收起')} content=${OV_ICON.x}/>
