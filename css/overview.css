@@ -269,7 +269,7 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-usage { grid-area: meters; display: inline-flex; gap: 3px; flex: none; }
 #overview .ov-usage:empty { display: none; }
 #overview .ov-usage svg { width: 26px; height: 26px; fill: none; stroke-width: 2.5; stroke-linecap: round; }
-#overview .ov-usage text { display: none; }
+#overview .ov-usage text { fill: var(--fg-hi); font-size: 10px; font-weight: 700; }
 #overview .ov-meter-track { stroke: var(--line-3); }
 #overview .ov-meter-context { stroke: var(--status-run); }
 #overview .ov-meter-quota { stroke: var(--status-done); }
@@ -359,8 +359,8 @@ body.land #overview .ov-tools { flex-wrap: wrap; align-items: center; gap: 4px; 
 #overview .ov-toast small { color: var(--status-wait-emphasis); font-weight: 600; }
 #overview .ov-toast.out { opacity: 0; transform: translateY(-10px); }
 
-#ovBack { display: none; flex: none; width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--accent-text); place-items: center; }
-#ovBack:active { background: var(--s2); }
+#ovBack { display: none; flex: none; width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--accent-text); place-items: center; }
+#ovBack:active { opacity: .65; }
 #ovBack svg { width: 24px; height: 24px; }
 body.conv #ovBack { display: grid; }
 body.conv:not(.wide) #ovBack + #title { margin-left: -6px; padding-left: 0; }
@@ -548,7 +548,6 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 #overview .ov-crumbs > strong { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; color: var(--fg-hi); }
 #overview[data-all-sessions="false"] .ov-crumbs button { font-size: var(--text-md); color: var(--fg-hi); font-weight: 650; }
 #overview[data-all-sessions="true"] .ov-crumbs :is(button, strong) { font-size: var(--text-md); }
-#overview[data-all-sessions="true"] .ov-crumbs strong { flex: none; }
 #overview .ov-view-switch:not([hidden]), #overview .ov-filter-buttons { background: var(--s2); border-color: transparent; }
 #overview :is(.ov-view-switch,.ov-filter-buttons) button[aria-pressed="true"] { background: var(--s1); color: var(--fg-hi); box-shadow: var(--shadow-1); }
 #overview .ov-filters input { flex: 1; min-width: 0; }
@@ -639,8 +638,3 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 @media (prefers-reduced-transparency: reduce) {
   #overview .ov-top { background: var(--bg); }
 }
-#overview .ov-scope .ov-scope-dot {
-  flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--fg-4);
-}
-#overview .ov-scope[data-scope-online="true"] .ov-scope-dot { background: var(--status-done); }
-#overview .ov-scope .ov-scope-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

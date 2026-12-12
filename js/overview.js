@@ -45,7 +45,6 @@ const OV_EN = {
 };
 const ovT = s => I18N.lang === 'en' && OV_EN[s] || s;
 const OV_ICON = {
-  pulse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>',
   monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="2" y="3.5" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10"/></svg>',
   ribbon: '<svg viewBox="0 0 44 32" aria-hidden="true"><defs><linearGradient id="raRibbon" x1="0" y1="0" x2=".85" y2="1"><stop stop-color="#d4c6ff"/><stop offset=".4" stop-color="#9981ff"/><stop offset=".7" stop-color="#758ef7"/><stop offset="1" stop-color="#b6eaff"/></linearGradient></defs><path d="M5 21C6 6 10 1 20 14S35 34 39 13C39 2 32 6 21 17S3 32 5 21Z" fill="none" stroke="url(#raRibbon)" stroke-width="6.5"/><path d="M9 8Q12 2 22 16T35 25" fill="none" stroke="url(#raRibbon)" stroke-width="7.5" stroke-linecap="round"/></svg>',
@@ -561,8 +560,6 @@ function ovSessTile(r, attention = false) {
   const cls = ['ov-tile', 'ov-session', 'ov-compact', `ov-st-${r.state}`, needsAttention && 'ov-attention-card',
     open && 'ov-open', r.off && 'ov-off', ovBatch && 'ov-selecting', selected && 'ov-selected'].filter(Boolean).join(' ');
   const target = ovTarget(r), opening = ovOpenState(target), context = ovContext(r);
-  const subtitle = [r.projName || (!needsAttention && r.title), !ovS.comp && !ovS.allSessions && ovCompName(r.comp),
-    needsAttention && ovAgName(r)].filter(Boolean).join(' · ');
   const action = open ? {} : { 'data-ov': 'sess', 'data-id': r.key, tabindex: 0,
     role: ovBatch ? 'checkbox' : needsAttention && r.state === 'wait' ? 'group' : 'button',
     ...(ovBatch ? { 'aria-checked': selected, 'aria-disabled': !ovCanManage(r) || ovBatch.running } : needsAttention && r.state === 'wait' ? {} : { 'aria-expanded': false }) };
@@ -574,8 +571,8 @@ function ovSessTile(r, attention = false) {
     ${open && html`<span class="ov-usage" data-ov-preserve="" data-ov-quota-key=${quotaKey(r.comp, `${r.app}|${target.windowId || r.windowId || ''}|${target.threadId || ''}`)}></span>`}
     ${!open && html`<span class="ov-card-surface" aria-hidden="true"></span>`}
     <div class="ov-state"><span class="ov-badge">${label}</span><span class="ov-time">${ovTime(r)}</span></div>
-    <div class="ov-title ovRaw" title=${r.title}>${r.title || ovAgName(r)}</div>
-    <div class="ov-context ovRaw" title=${[r.title, context].filter(Boolean).join(' · ')}>${subtitle}</div>
+    <div class="ov-title ovRaw" title=${r.title}>${needsAttention && !open ? ovAgName(r) : r.title || ovAgName(r)}</div>
+    <div class="ov-context ovRaw" title=${[r.title, context].filter(Boolean).join(' · ')}>${r.projName || r.title}</div>
     ${!open && needsAttention && r.state === 'wait' && html`<button type="button" class="ov-attention-open" data-ov="full" data-id=${r.key} data-t=${JSON.stringify(target)}><span>${ovT(readOnly ? '查看摘要' : '进入会话')}</span></button>`}
     ${open ? html`<div class="ov-card-controls">
       <${Markup} as="button" type="button" class="ov-session-more" data-ov="session-menu" data-id=${r.key} aria-label=${ovT('更多操作')} content=${OV_ICON.more}/>
@@ -817,21 +814,20 @@ function ovPlan(all = ovRecs()) {
   ovPruneBatch(scoped);
   const inScope = ovS.status === 'total' ? scoped : ovScopedRecs(overview ? all : [], 'total');
   const k = { ...ovCount(inScope), total: inScope.length };
-  const scopeEntry = ovList.find(e => e.id === ovS.comp);
-  const scopeName = scopeEntry?.name || ovT('全部电脑') + ' (' + ovList.length + ')';
-  const scopeOnline = scopeEntry ? ovOn(scopeEntry) : ovList.some(ovOn);
   const up = !!(ovS.open || ovS.comp || ovS.proj || overview && drilldown);
-  const crumbs = html`${!up && !ovBatch && html`<button type="button" class="ov-brand" data-ov="workspace" aria-label=${ovT('工作空间')} aria-haspopup="dialog">
-    <${Markup} class="ov-inline-icon" content=${OV_ICON.ribbon}/><span>RA</span>
-  </button>`}<button type="button" class="ov-scope ovRaw" data-ov="scope" data-ov-computer=""
-    data-scope-online=${scopeOnline ? 'true' : 'false'} aria-haspopup="dialog" aria-label=${ovT('电脑范围')}>
-    <span class="ov-scope-dot" aria-hidden="true"></span><span class="ov-scope-label" title=${scopeName}>${scopeName}</span>
-    ${!scopeEntry && html`<span class="ov-scope-brief" aria-hidden="true">${ovT('全部')} (${ovList.length})</span>`}<${Markup} class="ov-inline-icon" content=${OV_ICON.down}/>
-  </button>${overview && drilldown && html`<i>›</i><strong>${ovT('全部会话')}</strong>`}${ovS.proj && html`<i>›</i><button data-ov="crumb" data-v="proj"><span class="ovRaw">${projs.find(p => p.key === ovS.proj)?.name || ''}</span></button>`}`;
+  const crumbs = html`<button type="button" class="ov-scope ovRaw" data-ov="scope" data-ov-computer=""
+    aria-haspopup="dialog" aria-label=${ovT('电脑范围')}>
+    <span>${ovCompName(ovS.comp) || ovT(overview ? '态势' : '全部电脑')}</span><${Markup} class="ov-inline-icon" content=${OV_ICON.down}/>
+  </button>
+    ${!up && !ovBatch && html`<${Markup} as="button" type="button" class="ov-shortcut" data-ov="workspace"
+      aria-label=${ovT('工作空间')} aria-haspopup="dialog" content=${OV_ICON.ribbon}/>`}
+    ${listing && !drilldown && !ovBatch && html`<${Markup} as="button" type="button" class="ov-shortcut" data-ov="workspace-search"
+      aria-label=${I18N.tr('搜索项目或会话')} aria-haspopup="dialog" content=${OV_ICON.search}/>`}
+    ${overview && drilldown && html`<i>›</i><strong>${ovT('全部会话')}</strong>`}${ovS.proj && html`<i>›</i><button data-ov="crumb" data-v="proj"><span class="ovRaw">${projs.find(p => p.key === ovS.proj)?.name || ''}</span></button>`}`;
   const fusionWait = fusionAttentionCount();
   const attention = all.filter(r => (!ovS.comp || r.comp === ovS.comp) && !r.fusion && ovNeedsYou(r.state)).length;
-  const tabs = [['sessions', ovT('动态'), OV_ICON.pulse, attention], ['fusion', ovT('工作台'), OV_ICON.folder, fusionWait],
-    ['devices', I18N.tr('设备'), OV_ICON.monitor, 0]].map(([id, label, icon, count]) => ({ id, label, icon, count }));
+  const tabs = [['sessions', ovT('态势'), OV_ICON.grid, attention], ['fusion', ovT('工作台'), OV_ICON.workbench, fusionWait],
+    ['devices', I18N.tr('设备'), OV_ICON.peers, 0]].map(([id, label, icon, count]) => ({ id, label, icon, count }));
   const levels = html`<${OverviewTabs} active=${overview ? 'sessions' : ovS.level} tabs=${tabs}/>`;
   const filterItems = [['sessions', 'all', '全部', ''], ['projects', 'projects', '项目', OV_ICON.folder], ['favorites', 'favorites', '收藏', OV_ICON.star]]
     .map(([id, value, label, icon]) => ({ id, value, name: ovT(label), icon }));
@@ -840,21 +836,12 @@ function ovPlan(all = ovRecs()) {
   const summaryItems = [['total', ovS.level === 'favorites' ? '收藏会话' : '全部', 'var(--fg-3)', k.total],
     ['wait', '待确认', 'var(--status-wait-text)', k.wait + k.err], ['run', '运行中', 'var(--accent-text)', k.run], ['idle', '空闲', 'var(--status-idle)', k.idle + k.inactive]]
     .map(([value, label, color, count]) => ({ value, label: ovT(label), color, count }));
-  const summary = listing && drilldown && html`<${StatusPills} items=${summaryItems} selected=${ovS.status}/>`;
-  const activity = listing && !drilldown && !ovBatch && html`<div class="ov-activity">
-      <div class="ov-heading"><h1>${ovT('动态')}</h1><${Markup} as="button" type="button" data-ov="workspace-search"
-        aria-label=${I18N.tr('搜索项目或会话')} aria-haspopup="dialog" content=${OV_ICON.search}/></div>
-      <div class="ov-segments" role="group" aria-label=${I18N.tr('概览筛选')}>
-        ${[['total', '全部'], ['wait', '待处理'], ['run', '进行中']].map(([value, label]) => html`
-          <button type="button" key=${value} data-ov="status" data-v=${value} aria-pressed=${ovS.status === value}>
-            ${ovT(label)}${value === 'wait' && k.wait + k.err > 0 && html`<b>${k.wait + k.err}</b>`}
-          </button>`)}
-      </div>
-    </div>`;
+  const summary = listing && (drilldown || !ovBatch && ovS.status !== 'total') &&
+    html`<${StatusPills} items=${drilldown ? summaryItems : summaryItems.slice(0, 3)} selected=${ovS.status}/>`;
   const lane = !listing || ovS.level !== 'projects' || ovS.proj ? '' : scoped.filter(r => r.state === 'wait').sort(ovCompare)
     .map(r => `<div class="ov-lane-item" data-ov="lane" data-id="${esc(r.key)}">${ovRecLogo(r)}<span class="ovRaw">${esc(r.title)}</span><small>${esc(ovBadge(r))}</small></div>`).join('');
   const viewSwitch = overview && html`<${ViewSwitch} view=${ovS.view} list=${ovT('列表')} graph=${ovT('图形')}/>`;
-  return { up, drilldown, crumbs, levels, filters, activity, summary, lane, viewSwitch,
+  return { up, drilldown, crumbs, levels, filters, summary, lane, viewSwitch,
     board: ovBoard(all, projs, scoped, inScope), batch: listing ? ovBatchHtml() : '' };
 }
 function ovPatch(container, html) {
@@ -909,7 +896,7 @@ function ovCommit(p) {
   const filters = $('ovFilters');
   render(p.filters || null, filters);
   filters.hidden = !p.filters;
-  render(p.activity || p.summary || null, $('ovSummary'));
+  render(p.summary || null, $('ovSummary'));
   if (ovLanePaint !== p.lane) {
     ovPatch($('ovLane'), p.lane);
     ovLanePaint = p.lane;
@@ -1294,7 +1281,10 @@ $('sheet').addEventListener('click', event => {
 
 function ovShowScope(anchor) {
   const entries = [{ id: '', name: ovT('全部电脑') }, ...ovList];
-  openSheet('ov-scope', `<h3>${ovT('电脑范围')}</h3>${entries.map(e => `<button type="button" class="opt${(ovS.comp || '') === e.id ? ' cur' : ''}" data-ov-scope-choice="${esc(e.id)}" aria-pressed="${(ovS.comp || '') === e.id}"><span class="lbl ovRaw">${esc(e.name)}</span>${e.id ? `<span class="ov-scope-state ${ovOn(e) ? 'online' : ''}" aria-label="${ovOn(e) ? ovT('在线') : ovComputerStatus(e) === 'offline' ? ovT('离线') : ''}"></span>` : ''}</button>`).join('')}`, { anchor, placement: 'popover' });
+  const filters = ovS.level === 'sessions' && !ovS.allSessions && !ovS.proj && ovS.view === 'list' && !ovBatch
+    ? `<h3>${I18N.tr('概览筛选')}</h3>${[['total', '全部'], ['wait', '待处理'], ['run', '进行中']].map(([value, label]) =>
+      `<button type="button" class="opt" data-ov-filter="${value}" aria-pressed="${ovS.status === value}">${ovT(label)}</button>`).join('')}` : '';
+  openSheet('ov-scope', `<h3>${ovT('电脑范围')}</h3>${entries.map(e => `<button type="button" class="opt${(ovS.comp || '') === e.id ? ' cur' : ''}" data-ov-scope-choice="${esc(e.id)}" aria-pressed="${(ovS.comp || '') === e.id}"><span class="lbl ovRaw">${esc(e.name)}</span>${e.id ? `<span class="ov-scope-state ${ovOn(e) ? 'online' : ''}" aria-label="${ovOn(e) ? ovT('在线') : ovComputerStatus(e) === 'offline' ? ovT('离线') : ''}"></span>` : ''}</button>`).join('')}${filters}`, { anchor, placement: 'popover' });
   $('sheet').querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
 }
 function ovShowComputerDiff(id) {
@@ -1302,6 +1292,11 @@ function ovShowComputerDiff(id) {
   openSheet('ov-diff', `<h3>${ovT('查看改动的会话')}</h3>${rows.map(r => `<button type="button" class="opt" data-ov-diff="${esc(r.key)}"><span class="lbl ovRaw">${esc(r.title)}<span class="sub">${esc(ovContext(r))}</span></span><span class="tag">${r.changed} ${ovT('个文件')}</span></button>`).join('') || `<p class="hint">${ovT('未读取到有改动的会话')}</p>`}`);
 }
 $('sheet').addEventListener('click', e => {
+  const filter = e.target.closest('[data-ov-filter]');
+  if (filter) {
+    closeSheet();
+    return ovMove({ status: filter.dataset.ovFilter, open: null });
+  }
   const scope = e.target.closest('[data-ov-scope-choice]');
   if (scope) {
     closeSheet();

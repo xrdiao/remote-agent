@@ -53,41 +53,24 @@
   backdrop-filter: blur(18px);
 }
 #overview .ov-top::before { background: transparent; }
-#overview .ov-crumbs { gap: 10px; }
-#overview .ov-crumbs button.ov-brand {
-  display: flex; align-items: center; gap: 7px; padding: 0 4px; min-height: 44px;
-  color: var(--fg-hi); font-size: 21px; font-weight: 680; letter-spacing: -.6px;
+#overview .ov-crumbs button.ov-scope { min-width: 56px; padding-inline: 2px; gap: 4px; }
+#overview .ov-crumbs .ov-shortcut {
+  display: grid; place-items: center; flex: 0 0 44px; height: 44px; padding: 0;
 }
-#overview .ov-brand svg { width: 34px; height: 28px; display: block; }
-#overview .ov-scope-brief { display: none; }
-#overview .ov-scope[data-scope-online="true"] .ov-scope-dot { box-shadow: 0 0 10px #65f8c780; }
-#overview .ov-crumbs button.ov-scope, #overview #ovView:not([hidden]), #overview #ovMenu,
-#overview .ov-heading button, #overview .ov-segments, #overview .ov-filter-buttons {
+#overview .ov-shortcut svg { width: 21px; height: 21px; }
+#overview .ov-shortcut[data-ov="workspace"] { margin-inline-start: auto; }
+#overview .ov-shortcut[data-ov="workspace"] svg { width: 28px; }
+#overview #ovNew[hidden] { display: none; }
+#overview #ovView:not([hidden]), #overview .ov-filter-buttons {
   border-radius: 99px; border: 1px solid var(--ra-edge); background: var(--ra-pane);
   box-shadow: inset 0 1px 0 #ffffff14;
 }
-#overview .ov-crumbs button.ov-scope { padding-inline: 13px 9px; font-weight: 550; }
-#overview #ovMenu { width: 44px; height: 44px; }
-#overview #ovMenu svg { transform: rotate(90deg); }
 #overview :is(#ovTabs, #ovView, #ovFilters) { --segment-fill: var(--ra-selected); }
-#overview .ov-activity { width: 100%; max-width: 100%; }
-#overview .ov-heading { display: flex; align-items: center; justify-content: space-between; margin: 5px 2px 13px; }
-#overview .ov-heading h1 { font-size: 31px; font-weight: 690; line-height: 1.25; letter-spacing: -.025em; color: var(--fg-hi); margin: 0; }
-#overview .ov-heading button { width: 44px; height: 44px; color: var(--fg-hi); }
-#overview .ov-heading svg { width: 21px; height: 21px; }
-#overview .ov-segments { display: flex; padding: 3px; }
-#overview .ov-segments button {
-  flex: 1; min-width: 0; padding: 0 3px; gap: 6px; color: var(--fg-2); font-size: 15px; font-weight: 540;
-  background: transparent; border: 1px solid transparent; border-radius: 99px;
-}
-#overview .ov-segments b { color: inherit; line-height: 20px; min-width: 20px; padding-inline: 5px; background: var(--ra-edge); border-radius: 99px; font-size: 13px; }
-#overview .ov-segments button[aria-pressed="true"], #fusionSessionTabs .fs-pill[aria-pressed="true"],
+#fusionSessionTabs .fs-pill[aria-pressed="true"],
 #sheet .ws-item[aria-current="true"] {
   background: var(--ra-selected); border-color: color-mix(in srgb, var(--ra-focus) 59%, transparent);
   color: var(--fg-hi); box-shadow: inset 0 0 9px #c4baff4a, var(--ra-shine);
 }
-#overview .ov-section-heading { padding: 5px 2px 0; justify-content: flex-start; }
-#overview .ov-section-heading h2 { font-size: 14px; letter-spacing: .01em; }
 #overview .ov-section-detail, #overview .ov-compact .ov-context, #overview .ov-attention-card:not(.ov-open) > .ov-state .ov-time { color: var(--ra-soft); }
 #overview :is(.ov-session, .ov-computer-card, .ov-agg, .ra-section, .ov-all-entry):not(.ov-selected),
 #fusionSessionPanel :is(.fs-role, .fs-card, .fs-task) {
@@ -99,7 +82,7 @@
 }
 #overview .ov-attention-card:not(.ov-open) .ov-title { font-size: 16px; }
 #overview .ov-attention-text { font-size: 15px; line-height: 1.45; color: var(--fg-hi); }
-#overview .ov-attention-open, body.chatmode #send:not(:disabled):not(.stop) {
+body.chatmode #send:not(:disabled):not(.stop) {
   background: var(--ra-cta) var(--ra-primary); color: var(--ra-primary-fg); box-shadow: inset 0 1px 2px #ffffff80, 0 2px 12px #7264fb29;
 }
 #overview .ov-attention-open { border-radius: 12px; }
@@ -108,100 +91,31 @@
 #overview .ov-session.ov-st-run > .ov-state .ov-badge { color: var(--ra-focus); }
 #overview .ov-all-entry { color: var(--ra-soft); border-style: solid; padding-inline: 13px; }
 #overview :is(.ov-session, .ov-agg):not(.ov-selected) { border-inline-start-color: var(--sc); }
-#overview .ov-attention-card:not(.ov-open) > .ov-title { overflow-wrap: anywhere; }
-@container (min-width: 640px) {
-  #overview .ov-attention-card:not(.ov-open) {
-    grid-template-columns: auto minmax(0, 1.15fr) minmax(0, 1fr) auto auto;
-  }
-  #overview .ov-attention-card:not(.ov-open) > .ov-title { -webkit-line-clamp: 1; }
-}
-@container (max-width: 639px) {
-  #overview .ov-attention-card:not(.ov-open) {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-rows: auto auto auto;
-    grid-template-areas: "badge title time" "context context response" "summary summary response";
-    padding: 9px 10px 8px 12px; gap: 3px 8px; min-height: 0;
-    align-items: center;
-  }
-  #overview .ov-attention-card:not(.ov-open, :has(.ov-attention-open)) {
-    grid-template-areas: "badge title time" "context context context" "summary summary summary";
-  }
-  #overview .ov-attention-card:not(.ov-open) .ov-title { font-size: 15px; margin: 0; }
-  #overview .ov-attention-text { font-size: 14px; line-height: 1.35; }
-  #overview .ov-attention-open {
-    width: 44px; min-height: 44px; display: grid; place-items: center; padding: 0;
-    background: transparent; color: var(--ra-focus); box-shadow: none;
-  }
-  #overview .ov-attention-open::after {
-    content: ""; width: 9px; height: 9px; border: solid currentColor; border-width: 2px 2px 0 0;
-    transform: rotate(45deg);
-  }
-  #overview .ov-attention-open span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-  #overview .ov-attention-open:active { background: var(--ra-selected); }
-}
-@media (max-width: 699px) {
-  #overview .ov-main { padding-inline: 12px; }
-  #overview .ov-board { gap: 8px; }
-  #overview .ov-activity { display: flex; align-items: center; gap: 8px; }
-  #overview .ov-heading { order: 1; margin: 0; }
-  #overview .ov-heading h1 { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-  #overview .ov-segments { flex: 1; min-width: 0; padding: 2px; }
-  #overview .ov-segments button { font-size: 14px; gap: 4px; }
-}
-@media (min-width: 700px) {
-  #overview .ov-activity { display: flex; align-items: center; gap: 22px; padding: 8px 0; }
-  #overview .ov-heading { flex: 1; margin: 0; }
-  #overview .ov-segments { width: min(58%, 415px); }
-}
-@media (max-width: 425px) {
-  #overview .ov-top { gap: 6px; padding-inline: 11px; }
-  #overview .ov-crumbs { gap: 7px; }
-  #overview .ov-crumbs button.ov-scope { padding-inline: 9px 7px; gap: 6px; font-size: 14px; }
-  #overview .ov-crumbs button.ov-brand { font-size: 19px; gap: 5px; }
+@media (max-width: 470px) {
+  #overview .ov-top { gap: 2px; padding-inline: 6px; }
+  #overview .ov-crumbs { gap: 0; }
+  #overview[data-all-sessions="true"] .ov-crumbs :is(button, strong) { font-size: 14px; }
+  #overview[data-all-sessions="true"] .ov-crumbs button.ov-scope { max-width: 45%; }
+  #overview .ov-crumbs i { margin-inline: 2px; }
+  #overview #ovView button { padding-inline: 4px; }
   #overview[data-view="list"] .ov-body:has(> #ovBatch[hidden]) .ov-main {
     mask-image: linear-gradient(black calc(100% - var(--ov-tab-space) - 10px), transparent calc(100% - var(--ov-tab-space) + 28px));
   }
-  #overview .ov-brand svg { width: 29px; }
-  #overview #ovView button { padding-inline: 5px; }
 }
-@media (max-width: 370px) {
-  #overview .ov-scope-label:has(+ .ov-scope-brief) { display: none; }
-  #overview .ov-scope-brief { display: inline; }
-  #overview .ov-brand > span:last-child { display: none; }
-  #overview .ov-crumbs button.ov-scope { gap: 4px; padding-inline: 7px; font-size: 13px; }
-  #overview .ov-segments button { gap: 3px; font-size: 13px; }
+@media (max-width: 365px) {
+  #overview .ov-crumbs .ov-shortcut, #overview .ov-top .ov-ibtn { flex-basis: 36px; width: 36px; }
+  #overview .ov-crumbs button.ov-scope { font-size: 14px; }
+  #overview .ov-top { padding-inline: 2px; gap: 0; }
+  #overview .ov-top .ov-ibtn { min-width: 38px; }
 }
-@media (max-height: 520px) {
-  #overview { --ov-top-space: calc(50px + env(safe-area-inset-top)); }
-  #overview .ov-activity { display: flex; align-items: center; gap: 12px; }
-  #overview .ov-heading { margin: 0; gap: 10px; }
-  #overview .ov-heading h1 { font-size: 22px; }
-  #overview .ov-segments { flex: 1; }
-}
-
-/* Leave the original three tab targets and the optical segment canvas together. */
-#overview .ov-body { --ra-dock: min(600px, 100% - 28px); --ra-plus: 52px; }
-#overview .ov-body > #ovTabs, #overview #ovNew {
+#overview .ov-body > #ovTabs {
   background: var(--ra-glass); border: 1px solid var(--ra-rim); box-shadow: var(--ra-shine);
   -webkit-backdrop-filter: blur(24px) saturate(155%); backdrop-filter: blur(24px) saturate(155%);
 }
-#overview .ov-body:has(> #ovNew:not([hidden])) > #ovTabs {
-  width: calc(var(--ra-dock) - var(--ra-plus) - 10px);
-  left: calc(50% - var(--ra-plus) / 2 - 5px);
-}
-#overview #ovNew:not([hidden]) {
-  position: absolute; z-index: 1; bottom: calc(var(--ov-tab-bottom) + (var(--ov-tab-height) - var(--ra-plus)) / 2);
-  right: calc((100% - var(--ra-dock)) / 2); display: grid; place-items: center;
-  color: var(--fg-hi); width: var(--ra-plus); height: var(--ra-plus); border-radius: 50%;
-  box-shadow: inset -3px -4px 12px #9992ff66, var(--ra-shine);
-}
-#overview #ovNew svg { width: 24px; height: 24px; }
-body.kb:not(.conv) #overview:has(input:focus, textarea:focus) #ovNew:not([hidden]) { display: none; }
 #overview #ovTabs .ov-lv { color: var(--ra-soft); }
 #overview #ovTabs .ov-lv.on { color: var(--fg-hi); }
 #overview #ovTabs[data-segment-ready]::before { border: 1px solid var(--ra-rim); box-shadow: inset 0 0 12px #cec2ff30; box-sizing: border-box; }
 @media (max-width: 365px) {
-  #overview .ov-body { --ra-plus: 46px; }
   #overview #ovTabs .ov-lv { font-size: 12px; }
 }
 
@@ -309,7 +223,7 @@ body.conv.chatmode .composerBox { background: var(--ra-glass); box-shadow: 0 0 0
 body.conv.chatmode .composerBox:focus-within { box-shadow: 0 0 0 1px var(--ra-focus), var(--ra-shine); }
 @media (prefers-reduced-transparency: reduce) {
   #overview, body.conv.chatmode, #overview .ov-top, body #sheet[data-kind="ov-workspace"],
-  #overview .ov-body > #ovTabs, #overview #ovNew, body.conv.chatmode .composerBox, #list.fs-active #fusionSessionTabs {
+  #overview .ov-body > #ovTabs, body.conv.chatmode .composerBox, #list.fs-active #fusionSessionTabs {
     background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none;
   }
 }

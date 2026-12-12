@@ -1,6 +1,6 @@
-import { Component, h } from '../vendor/preact.mjs?v=622';
-import htm from '../vendor/htm.mjs?v=622';
-import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=622';
+import { Component, h } from '../vendor/preact.mjs?v=623';
+import htm from '../vendor/htm.mjs?v=623';
+import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=623';
 
 const html = htm.bind(h);
 const bridge = globalThis.RaBridge;
@@ -167,10 +167,7 @@ class OverviewGraph extends Component {
       const scaleChanged = this.camera?.k !== event.transform.k;
       this.camera = event.transform;
       this.viewport.attr('transform', this.camera);
-      if (scaleChanged) {
-        this.circles.classed('ov-graph-small-labels', this.camera.k < .8);
-        this.paintEdges();
-      }
+      if (scaleChanged) this.paintEdges();
     });
     this.svg.call(this.behavior);
     this.dragBehavior = drag().container(() => this.viewport.node()).clickDistance(4)
@@ -325,7 +322,6 @@ class OverviewGraph extends Component {
   layoutGraph(w, h) {
     const nodes = this.nodeSelection.data(), rows = Array.from({ length: 5 }, () => []);
     const compact = w <= 480 && w < h && !nodes.some(node => node.kind === 'hub');
-    this.circles.classed('ov-graph-compact', compact);
     this.nodeSelection.select('.ov-graph-node-title').text(node => graphCircleLabel(node, compact ? 13 : 20)).each(function (node) {
       const labelWidth = Math.max(64, this.getComputedTextLength());
       node.collisionRadius = Math.min(maxCollisionRadius, Math.hypot(labelWidth / 2 + 8, radii[node.kind] + 12));
