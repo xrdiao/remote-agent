@@ -46,7 +46,7 @@ function workObservation(run, workId) {
   if (!workId) return {};
   const work = run.works.find(row => row.id === workId);
   const current = run.attempts.filter(row => row.kind === 'main' && !row.endedAt
-    && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued' && row.workId === workId));
+    && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued') && fusionAttemptWorkIds(run, row).includes(workId));
   const nextRead = { name: 'ra_read', arguments: { action: 'fusion_status',
     params: { run_id: run.id, work_id: workId, wait_ms: FUSION_STATUS_WAIT_MS } } };
   const update = (op, scoped) => ({ name: 'ra_control', arguments: { action: 'fusion_update',
@@ -61,7 +61,7 @@ function workObservation(run, workId) {
     main_activity: current.map(row => ({
       attempt_id: row.id, status: row.status, submission: row.submission,
       origin: row.externalRequestId ? 'submitted' : row.origin === 'events' ? 'event' : row.origin,
-      ...(row.workId && { work_id: row.workId }),
+      work_id: workId,
       ...(row.native?.turnId && { native_turn_id: row.native.turnId }),
     })),
     ...(nextCall && { next_call: nextCall }),
@@ -219,8 +219,10 @@ export async function readFusion(device, args, signal, controllerClient) {
   if (wait_ms) await waitForWork(run, work_id, wait_ms, signal);
   if (signal?.aborted) throw Error('request_cancelled');
   const { nativeInteractions, attention, ...view } = fusionWorkflowView(run, { workId: work_id, detail });
-  if (work_id && !view.works.length) throw Error('fusion_work_not_found');
+  const selected = work_id && view.works[0];
+  if (work_id && !selected) throw Error('fusion_work_not_found');
   return { ...summary(run), revision: run.revision, ...view, ...workObservation(run, work_id),
+    ...(selected && { run_status: run.status, work_id: selected.id, work_status: selected.status, work_phase: selected.phase }),
     attention: fusionInteractionCalls(run.id, attention, nativeInteractions),
     ...(detail && { native_interactions: nativeInteractions }),
   };
@@ -305,7 +307,9 @@ export async function submitFusion(device, args, options) {
   const submitted = await runner.submitGoal({ workId: work_id, title: args.title, prompt, requestId: id, batch: args.batch, peerGrants,
     ...(args.worker_targets !== undefined && { workerTargets: run.workerTargets }) });
   const { main_activity } = workObservation(run, submitted.work_id);
-  return { ...submitted, main_activity, next_call: { name: 'ra_read',
+  const work = run.works.find(row => row.id === submitted.work_id);
+  return { ...submitted, run_status: run.status, ...(work && { work_status: work.status }),
+    ...(submitted.attempt_id && { attempt_status: submitted.status }), main_activity, next_call: { name: 'ra_read',
     arguments: { action: 'fusion_status', params: { work_id: submitted.work_id, wait_ms: FUSION_STATUS_WAIT_MS } } } };
 }
 

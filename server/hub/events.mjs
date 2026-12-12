@@ -32,6 +32,7 @@ export function createHubEventBus({ journal }) {
   return {
     wake, get epoch() { return journal.epoch(); }, replay,
     get cursor() { return journal.sequence(); },
+    get oldest() { return journal.oldest(); },
     offset: (node, key) => journal.offset(node, key),
     async ingest(node, key, from, cursor, rows) {
       const result = await journal.ingest(node, key, from, cursor, rows);

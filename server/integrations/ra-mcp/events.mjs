@@ -384,11 +384,13 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     const task = { owner: row.owner.device, source, app, taskId: task_id, threadId: thread_id,
       runId: run_id, attemptId: attempt_id, project: item.project };
     const persistedOriginal = rustTask(task) || eventFeed && row.name === FUSION_MAIN_TERMINAL;
-    const originalEvent = persistedOriginal
+    const queuedOriginal = eventFeed && item.sourceKey && { ...task, sourceKey: item.sourceKey,
+      computerId: computer_id, reporter: task.owner };
+    const originalEvent = queuedOriginal || (persistedOriginal
       ? (await taskEventPort.resolveTaskScopes(task.owner, task.taskId, computer_id))
         .find(value => sameTask(value, task) && (!eventFeed || value.name === item.event.name)
           && (row.name !== FUSION_MAIN_TERMINAL || value.runId === task.runId && value.attemptId === task.attemptId))
-      : undefined;
+      : undefined);
     const authorized = () => {
       if (!live(row) || computer_id !== row.filters.target) return false;
       const original = persistedOriginal ? originalEvent : originalTask(task);
@@ -551,6 +553,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         }
         if (row.seen.includes(eventId)) continue;
         row.queue.push({ event, project: task.project, projectScope: scope, nativeRefs, attempt: 0, nextAt: Date.now(),
+          ...(eventFeed && task.sourceKey && { sourceKey: task.sourceKey }),
           continuation: task.continuation || null,
           ...(task.deliveries ? { outbound: true } : {}) });
         row.seen.push(eventId);
@@ -581,7 +584,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   async function recoverDurableEvents(only) {
     try {
       const pending = only ? new Map() : pendingOutbound;
-      for (const task of await (taskEventPort?.pendingEvents || pendingEvents)()) pending.set(eventIdFor(task), task);
+      for (const task of await (taskEventPort?.pendingEvents || pendingEvents)(only)) pending.set(eventIdFor(task), task);
       for (const run of fusionRuns()) {
         for (const attempt of run.attempts || []) {
           const task = fusionOutboxEvent(run, attempt);
@@ -903,7 +906,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       }
       if (previous) wakePulls(row);
       note?.('persisted');
-      void recoverDurableEvents(pull ? row : undefined);
+      void recoverDurableEvents(pull || eventFeed ? row : undefined);
       if (!pull) schedule();
       // The client keeps its consumption cursor across subscription renewals.
       return { id, refreshBefore: new Date(row.refreshBefore).toISOString(), cursor: null, truncated: false, capabilities,

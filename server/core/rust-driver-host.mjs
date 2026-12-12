@@ -76,6 +76,10 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
   }
   const assertDevice = () => getValidDevice(device.id);
   const queried = { ...identity, thread_id: task.thread_id, native_request_id: task.native_request_id };
+  if (occupancyCheck && !task.native_message_id && task.native_queued) {
+    const cancelled = await adapter.readQueueCancellation(device, task);
+    return { ...queried, ...cancelled };
+  }
   if (occupancyCheck) {
     const archived = await adapter.readArchivedTaskOccupancy(device, task);
     if (archived) return { ...queried, ...archived };
@@ -166,6 +170,11 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch) {
     const binding = await adapter.verifyExistingTaskSession(device, { app: row.app, project_path: workspace,
       window_id: row.window_id, thread_id: row.thread_id }, auth);
     row.window_id = binding.windowId || '';
+    if (explicit && (row.model || row.effort || row.fast)) {
+      const check = await adapter.checkNativeTaskSettings(row);
+      if (check.state === 'unavailable')
+        throw Object.assign(Error('native_setting_not_available'), { setting_feedback: check.setting_feedback });
+    }
   }
 
   const record = async data => {

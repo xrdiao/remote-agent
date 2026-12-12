@@ -5,6 +5,24 @@ export const HUB_VERSION = 3;
 export const MAX_HUB_FRAME = 4 * 1024 * 1024;
 export const HUB_TRANSFER_BLOCK = 1024 * 1024;
 export const HUB_PENDING_LIMIT = 16;
+
+const transferBlockMagic = Buffer.from('RAT1');
+const transferBlockHeader = 4 + 16 + 32;
+
+export function encodeHubTransferBlock(requestId, { bytes, sha256 }) {
+  if (!validOperationId(requestId) || !Buffer.isBuffer(bytes) || !bytes.length
+      || bytes.length > HUB_TRANSFER_BLOCK || !/^[a-f0-9]{64}$/.test(sha256)) throw Error('invalid_transfer_block');
+  return Buffer.concat([transferBlockMagic, Buffer.from(requestId.replaceAll('-', ''), 'hex'),
+    Buffer.from(sha256, 'hex'), bytes], transferBlockHeader + bytes.length);
+}
+
+export function decodeHubTransferBlock(raw) {
+  if (!Buffer.isBuffer(raw) || raw.length <= transferBlockHeader || raw.length > transferBlockHeader + HUB_TRANSFER_BLOCK
+      || !raw.subarray(0, 4).equals(transferBlockMagic)) return;
+  const id = raw.toString('hex', 4, 20);
+  const request_id = [id.slice(0, 8), id.slice(8, 12), id.slice(12, 16), id.slice(16, 20), id.slice(20)].join('-');
+  return { request_id, data: { bytes: raw.subarray(transferBlockHeader), sha256: raw.toString('hex', 20, transferBlockHeader) } };
+}
 export const HUB_REQUEST_TIMEOUT = 60000;
 export const HUB_FRAME_LIFETIME = 15000;
 export const hubSecret = () => randomBytes(24).toString('base64url');

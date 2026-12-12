@@ -32,9 +32,9 @@ const keys = fs.existsSync(bindingPath) ? JSON.parse(fs.readFileSync(bindingPath
 const authorized = () => control;
 const send = WebSocket.prototype.send;
 WebSocket.prototype.send = function (data, ...args) {
-  if (packetGate && typeof data === 'string') {
-    const frame = JSON.parse(data);
-    if (frame.type === 'result' && frame.data?.bytes && ++packetGate.count === packetGate.block) {
+  if (packetGate && (typeof data === 'string' || Buffer.isBuffer(data))) {
+    const frame = typeof data === 'string' && JSON.parse(data);
+    if ((Buffer.isBuffer(data) || frame.type === 'result' && frame.data?.bytes) && ++packetGate.count === packetGate.block) {
       packetGate.release = () => send.call(this, data, ...args);
       process.send({ event: 'packet-gated', block: packetGate.block });
       return;

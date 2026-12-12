@@ -174,19 +174,20 @@ test('Fusion submit receipts route their suggested observation to the original n
   const principal = await enrollFixture(store, 'agent', 'fusion-route-client', { scope: 'control' },
     { label: 'Fusion observer', scope: 'ra:read ra:control' });
   const access = { device: { id: principal.id }, scope: 'ra:read ra:control', client: 'fusion-route-client' };
-  const work_id = randomUUID(), operation_id = randomUUID();
+  const work_id = randomUUID(), run_id = randomUUID(), operation_id = randomUUID();
   const ready = { name: 'ra_read', arguments: { action: 'fusion_status', params: { work_id, wait_ms: 35000 } } };
   let observedWait;
   const peer = {
     busy: () => false,
-    capabilities: { ra_read: ['fusion_status'], ra_control: ['fusion_submit'], canonical_write: true },
+    capabilities: { ra_read: ['fusion_status', 'operation_status'], ra_control: ['fusion_submit'], canonical_write: true },
     async request(frame) {
       if (frame.type === 'canonical_write') return { canonical_input: 'a'.repeat(64) };
-      if (frame.arguments.action === 'fusion_status') {
+      if (frame.type === 'receipt') assert.equal(frame.operation_id, operation_id);
+      else if (frame.arguments.action === 'fusion_status') {
         observedWait = frame.arguments.params.wait_ms;
         return { result: hubPacket({ works: [{ id: work_id, status: 'completed' }] }) };
-      }
-      return { result: hubPacket({ operation: 'fusion_submit', operation_id, state: 'SUCCEEDED', result: { work_id, next_call: ready } }) };
+      } else assert.equal(frame.arguments.action, 'fusion_submit');
+      return { result: hubPacket({ operation: 'fusion_submit', operation_id, state: 'SUCCEEDED', result: { work_id, run_id, next_call: ready } }) };
     },
   };
   const router = createHubRouter(store, id => id === target ? peer : undefined);
@@ -194,6 +195,10 @@ test('Fusion submit receipts route their suggested observation to the original n
   const sent = await call('ra_control', { action: 'fusion_submit', target: 'worker',
     params: { project_path: '/workspace', prompt: 'Produce a report', client_request_id: 'fusion-route-receipt' } });
   assert.equal(sent.operation_id, operation_id);
+  assert.deepEqual(sent.main_terminal_subscription, { event: 'fusion.main_terminal',
+    params: { target, task_id: work_id, run_id, replay: 'retained' }, run_in_current_thread: true });
+  const restored = await call('ra_read', { action: 'operation_status', params: { operation_id } });
+  assert.deepEqual(restored.main_terminal_subscription, sent.main_terminal_subscription);
   const next = sent.result.next_call;
   assert.deepEqual(next.arguments, { ...ready.arguments, target, params: { work_id, wait_ms: 25000 } });
   assert.deepEqual(await call(next.name, next.arguments), { works: [{ id: work_id, status: 'completed' }] });
@@ -549,6 +554,65 @@ test('Hub v3 persists subscriptions, original-owner events and control request i
   assert.deepEqual((await invoke('ra_read','pull_events',{id:sub.id,cursor:0})).events,pulled.events);
   assert.equal(await store.revoke('agent',owner.id),true);
   assert.equal(await store.controlState.subscription(sub.id),undefined);
+});
+
+test('Hub routes an indexed Fusion work and provides an exact native terminal subscription', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const principal = await enrollFixture(store, 'agent', 'fusion-route-client', { scope: 'control' },
+    { label: 'Fusion reader', scope: 'ra:read ra:control' });
+  const access = { device: { id: principal.id }, scope: 'ra:read ra:control', client: 'fusion-route-client' };
+  const workId = randomUUID(), runId = randomUUID();
+  const peer = { busy: () => false, capabilities: { ra_read: ['fusion_status'], ra_control: [] },
+    async request(frame) {
+      assert.equal(frame.arguments.action, 'fusion_status');
+      assert.equal(frame.arguments.params.work_id, workId);
+      return { result: hubPacket({ run_id: runId, status: 'waiting', run_status: 'waiting',
+        work_status: 'completed', work_phase: 'delivered', works: [{ id: workId, status: 'completed', phase: 'delivered' }] }) };
+    } };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const params = { work_id: workId };
+  const call = () => router.dispatch(access, 'ra_read', { action: 'fusion_status', params }, { authorized: () => true }).then(toolPayload);
+  assert.equal((await call()).error, 'target_required');
+  await store.indexSnapshotTasks([workId], target);
+  const value = await call();
+  assert.equal(value.work_status, 'completed');
+  assert.equal(value.run_status, 'waiting');
+  assert.deepEqual(value.main_terminal_subscription, { event: 'fusion.main_terminal',
+    params: { target, task_id: workId, run_id: runId, replay: 'retained' }, run_in_current_thread: true });
+  await store.setNode(target, { inbound: 'off' });
+  const denied = await call();
+  assert.equal(denied.error, 'node_inbound_disabled');
+  assert.equal(denied.works, undefined);
+});
+
+test('Hub follows Fusion discovery to a run and its listed work without a prefilled index', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const principal = await enrollFixture(store, 'agent', 'discovery-client', { scope: 'control' },
+    { label: 'Discovery', scope: 'ra:read ra:control' });
+  const access = { device: { id: principal.id }, scope: 'ra:read ra:control', client: 'discovery-client' };
+  const run_id = randomUUID(), first = randomUUID(), second = randomUUID();
+  const works = [first, second].map(id => ({ id, status: 'completed', phase: 'delivered' }));
+  const peer = { busy: () => false, capabilities: { ra_read: ['fusion_status'], ra_control: [] },
+    async request({ arguments: { params } }) {
+      if (!params.run_id && !params.work_id) return { result: hubPacket({ runs: [{ run_id }] }) };
+      return { result: hubPacket({ run_id, status: 'waiting',
+        works: params.work_id ? works.filter(work => work.id === params.work_id) : works }) };
+    } };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const read = (params, node) => router.dispatch(access, 'ra_read',
+    { action: 'fusion_status', params, ...(node && { target: node }) }, { authorized: () => true }).then(toolPayload);
+  const listed = await read({}, 'worker');
+  assert.equal(listed.runs[0].run_id, run_id);
+  const run = await read({ run_id: listed.runs[0].run_id });
+  assert.deepEqual(run.works, works, JSON.stringify(run));
+  for (const { id } of run.works) {
+    const found = await read({ work_id: id });
+    assert.equal(found.works?.[0].id, id, JSON.stringify(found));
+    assert.equal(found.main_terminal_subscription.params.task_id, id);
+  }
+  assert.equal((await read({ work_id: randomUUID() })).error, 'target_required');
 });
 
 test('Hub routes feedback to its authorized maintainer and preserves cross-node operation evidence', async t => {

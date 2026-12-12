@@ -227,6 +227,7 @@ export function createGrokTask({ runtime = grokAcp, driver = createGrokDriver(ru
       } });
       return { ...submission(exact, nativeResult, outcome), approvalInitialization: approval };
     },
+    readQueueCancellation: queue.readQueueCancellation,
     readProgress: observe,
     verifyCancel: observe,
     async reconcile(binding, request, context) {

@@ -40,7 +40,21 @@ function scheduleUpdate(...keys) {
   });
 }
 
-bridge.observeSnapshots(scheduleUpdate);
+// One frame for a burst of machine updates. Rendering reads the live rows,
+// without serializing the full chat history for each transport event.
+let framePending = false;
+function scheduleOverview() {
+  if (framePending) return;
+  framePending = true;
+  const paint = () => {
+    framePending = false;
+    bridge.renderOverview();
+  };
+  if (globalThis.requestAnimationFrame) globalThis.requestAnimationFrame(paint);
+  else queueMicrotask(paint);
+}
+
+bridge.observeSnapshots(scheduleUpdate, scheduleOverview);
 
 function subscribe(listener) {
   getSnapshot();

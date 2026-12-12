@@ -69,7 +69,7 @@ function schemaFor(def) {
   const submit = rules.continuation;
   if (submit) required = required.filter(key => key !== 'app' && key !== 'project_path');
   if (rules.longPoll) properties.wait_ms = wait;
-  if (rules.receipt === 'task') properties.detail = detail;
+  if (rules.receipt === 'task' || rules.receipt === 'process') properties.detail = detail;
   const schema = publicSessionSchema(def.name, { ...input, properties, required,
     ...(submit && { allOf: [{ anyOf: [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }] }] }) });
   if (!supportsSessionId(def.name)) return schema;
@@ -119,10 +119,12 @@ const forwardableAction = action => isDesktopAction(action) && !actionPolicy(act
 
 const signatures = {
   list_nodes: 'list_nodes(app?, online?, effective_access?) finds eligible computers.',
-  list_app_capabilities: 'list_app_capabilities(app?) checks readiness and dispatch slots.',
+  list_app_capabilities: 'list_app_capabilities(app?, include_models?, settings_check?) checks readiness, slots and requested native settings.',
   list_files: 'list_files(path) lists files.', read_file: 'read_file(path) returns text and sha256.',
-  list_tasks: 'list_tasks(app?, limit?, cursor?) finds tasks.', list_sessions: 'list_sessions(app?, limit?, cursor?) finds reusable sessions.',
-  read_session: 'read_session(session_id, view?) reads an exact session.',
+  list_tasks: 'list_tasks(app?, project_path?, project_match?, limit?, cursor?) finds tasks.',
+  list_sessions: 'list_sessions(app?, workspace?, limit?, cursor?) finds reusable sessions.',
+  read_session: 'read_session(session_id, view?, kind?) reads an exact session. kind is required for view=settings.',
+  fusion_status: 'fusion_status(work_id, wait_ms?) reads work_status and work_phase. run_status describes the whole run. Supply target if unindexed.',
   get_task: 'get_task(task_id, if_version?, wait_ms?) reads a task and its next step.',
   operation_status: 'operation_status(operation_id or action+client_request_id, if_version?, wait_ms?) reads the original receipt.',
   send_message: 'send_message(session_id, message, when?) sends to an exact session.',
@@ -135,7 +137,7 @@ const signatures = {
   feedback: 'feedback(description) optionally reports real RA friction as encountered. RA links recent operations and the current build.',
 };
 const quickActions = ['list_nodes', 'list_app_capabilities', 'list_files', 'read_file', 'list_tasks', 'list_sessions',
-  'get_task', 'operation_status', 'read_session', 'send_message', 'submit_task', 'run_command', 'create_file', 'save_file', 'patch_file', 'transfer_file', 'feedback'];
+  'get_task', 'operation_status', 'read_session', 'fusion_status', 'send_message', 'submit_task', 'run_command', 'create_file', 'save_file', 'patch_file', 'transfer_file', 'feedback'];
 
 
 function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay', hostActions) {
@@ -489,7 +491,30 @@ async function pollObservation(access, { taskId, ms, signal, authorized, read, f
   }
 }
 
-async function observeReceipt(access, params, signal, authorized, read) {
+// Receipt success confirms the submission. Feedback processing and delivery are separate.
+function feedbackGuidance(view, access, options) {
+  if (view.state !== 'SUCCEEDED' || !view.result || !hasControl(access.scope)) return view;
+  const { feedback_id, batch_id, processing_state } = view.result;
+  if (view.operation === 'feedback_batch' && batch_id && (processing_state === 'batch_already_active'
+      || view.result.queue && ['awaiting_work', 'work_batch_read'].includes(processing_state))) {
+    view.next_call = { name: 'ra_control', arguments: { action: 'feedback_batch', params: {
+      op: 'read', batch_id, client_request_id: 'read-feedback:' + batch_id + ':' + view.operation_id,
+    } } };
+  }
+  if (view.operation !== 'feedback' || !feedback_id || processing_state === 'resolved') return view;
+  if (options.pairedAuthority && access.hub_event_owner) view.work_subscription = {
+    event: 'feedback.resolved', params: { target: view.computer_id, task_id: feedback_id, replay: 'retained' },
+    run_in_current_thread: true,
+  };
+  view.next_call_kind = 'pull_subscription';
+  view.next_call = { name: 'ra_control', arguments: { action: 'update_event_subscription', params: {
+    op: 'subscribe', task_id: feedback_id, replay: 'retained', client_request_id: 'subscribe-feedback:' + feedback_id,
+    ...(!options.pairedAuthority && { name: 'feedback.resolved' }),
+  } } };
+  return view;
+}
+
+async function observeReceipt(access, params, signal, authorized, read, options) {
   const project = row => presentReceipt(safeReceipt(row), params.detail);
   const conditional = row => conditionalResult('operation_status', project(row), params);
   let version = params.if_version;
@@ -510,7 +535,7 @@ async function observeReceipt(access, params, signal, authorized, read) {
     const reference = params.receipt_ticket ? { receipt_ticket: params.receipt_ticket } : { operation_id: view.operation_id };
     view.next_call = observationCall('operation_status', reference, wait.maximum, view.version, params.detail);
   }
-  return view;
+  return feedbackGuidance(view, access, options);
 }
 
 async function lookupOperationId(access, action, clientRequestId) {
@@ -584,7 +609,7 @@ function sessionParameterFeedback(action, params, code, schema, bound = false) {
     example.value = '<native value from read_session>';
   if (action === 'read_session') {
     if (example.kind && !example.view) example.view = 'settings';
-    if (example.view === 'settings') example.kind ??= '<native setting kind>';
+    if (example.view === 'settings') example.kind ??= 'model';
     else delete example.kind;
     if (example.view && example.view !== 'history') {
       delete example.before;
@@ -617,7 +642,7 @@ function parameterFeedback(error, code, action, inputSchema, params) {
 }
 
 // Validate before projecting Hub receipt frames or creating a journal entry.
-export function forwardedParameterFailure(action, params) {
+export function forwardedParameterFailure(action, params, original = params) {
   const inputSchema = describedByAction.get(action).inputSchema;
   try {
     parameterError(action, inputSchema, params);
@@ -643,7 +668,7 @@ export function forwardedParameterFailure(action, params) {
     }
   } catch (error) {
     const code = publicErrorCode(error);
-    return toolResult({ error: code, ...actionHint(action, code, params), ...parameterFeedback(error, code, action, inputSchema, params) }, true);
+    return toolResult({ error: code, ...actionHint(action, code, original), ...parameterFeedback(error, code, action, inputSchema, original) }, true);
   }
 }
 
@@ -740,6 +765,12 @@ function nextRequestId(purpose, ...identity) {
 }
 
 function actionHint(action, code, params) {
+  if (action === 'read_session' && code === 'invalid_view' && params?.view && params.view !== 'history'
+      && (params.limit !== undefined || params.before !== undefined)) {
+    const { limit, before, ...input } = params;
+    return { hint: 'Pagination applies to view=history only.',
+      next_call: { name: 'ra_read', arguments: { action, params: input } } };
+  }
   if (action === 'create_file' && code === 'parent_not_found') return {
     hint: 'The parent directory is missing. Set create_parents=true and use a new client_request_id, or select an existing directory.',
     ...(typeof params?.path === 'string' && { next_call: { name: 'ra_control', arguments: {
@@ -1153,9 +1184,9 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       options.fusionAuthority = () => taskPort.fusionAuthority(access, options);
     if (taskPort?.dispatchSlots && ['get_host_resources', 'list_cluster_overview', 'list_app_capabilities'].includes(action))
       options.dispatchSlots = app => taskPort.dispatchSlots(access, app, options);
-    if (action === 'list_app_capabilities' && args.project_path !== undefined) {
+    if (action === 'list_app_capabilities' && (args.project_path !== undefined || args.settings_check)) {
       if (!taskPort?.resolveProject) fail('kernel_unavailable');
-      options.selectedProject = await taskPort.resolveProject(access, args.project_path, options);
+      options.selectedProject = await taskPort.resolveProject(access, args.project_path ?? workspaceRoot(), options);
       if (!authorized()) fail('device_pairing_revoked');
     }
     if (!rust && action === 'operation_status' && clientRequestId !== undefined) {
@@ -1189,7 +1220,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (rust) {
       const run = () => taskPort.run(access, action, args, options);
       if (!reading) mayHaveReserved = true;
-      if (action === 'operation_status') return toolResult(await observeReceipt(access, params, signal, authorized, run));
+      if (action === 'operation_status') return toolResult(await observeReceipt(access, params, signal, authorized, run, options));
       result = ms ? await pollObservation(access, {
         taskId: args.task_id, ms, signal, authorized, read: run, fallback: () => taskPort.storedTask(access, args.task_id, options),
         shouldWait: task => params.if_version ? canObserveTask(task) && responseView(taskReadView(task)).unchanged : active(task),
@@ -1197,7 +1228,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       if (!reading) id = result.id;
     } else {
       const run = () => tools.runTool(access.device, access.scope, action, args, options);
-      if (action === 'operation_status') return toolResult(await observeReceipt(access, params, signal, authorized, run));
+      if (action === 'operation_status') return toolResult(await observeReceipt(access, params, signal, authorized, run, options));
       result ??= await run();
     }
     if (reading) {
@@ -1252,17 +1283,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     if (!response.next_call && action === 'manage_transfer' && result.result?.state === 'RUNNING' && result.result.transfer_id)
       response.next_call = observationCall('operation_status', { operation_id: result.result.transfer_id }, wait.maximum, undefined, params.detail);
-    if (action === 'feedback' && result.result?.feedback_id && !failed) {
-      const feedbackId = result.result.feedback_id;
-      if (options.pairedAuthority && access.hub_event_owner) response.work_subscription = {
-        event: 'feedback.resolved', params: { target: result.computer_id, task_id: feedbackId },
-        run_in_current_thread: true,
-      };
-      response.next_call = { name: 'ra_control', arguments: { action: 'update_event_subscription', params: {
-        op: 'subscribe', task_id: feedbackId, replay: 'retained', client_request_id: 'subscribe-feedback:' + feedbackId,
-        ...(!options.pairedAuthority && { name: 'feedback.resolved' }),
-      } } };
-    }
+    if (!failed) feedbackGuidance(response, access, options);
     if (!response.next_call && response.task_id && ['submit_task', 'retry_task'].includes(action)
         && (canObserveTask(result.result) || canObserveTask(result.current_task)))
       response.next_call = observationCall('get_task', { task_id: response.task_id }, wait.maximum, undefined, params.detail);

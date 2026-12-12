@@ -483,14 +483,11 @@ body.wide #sheet.open:not([data-placement="popover"]):is([data-kind="ov-scope"],
 .ra-label[data-state="online"] { color: var(--status-done); }
 .ra-label[data-state="loading"], .ra-label[data-state="auth"] { color: var(--status-wait); }
 .ra-device-group { margin: 14px 0 6px; color: var(--fg-2); font-size: 13px; }
-.ra-device-workspaces { margin-top: 6px; color: var(--fg-2); font-size: 13px; }
-.ra-device-workspaces summary { cursor: pointer; }
 .ra-receipt-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .ra-receipt-row > * { min-width: 0; }
 .ra-detail-value { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 6px; text-align: right; }
 .ra-detail-value > span { min-width: 0; }
 .ra-list > li > span:first-child { flex: 0 1 36%; }
-.ra-scope-workspace h4 { margin: 8px 0 0; overflow-wrap: anywhere; }
 
 #sheet:is([data-kind="ra-device-detail"], [data-kind="ra-device-scope"]) {
   inset: 0; width: auto; max-height: none; margin: 0; border-radius: 0;
@@ -543,7 +540,6 @@ body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-sc
 #overview .ra-device-capabilities { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 10px; }
 #overview .ra-device-capabilities li { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--s2); font-size: 12px; }
 #overview .ra-device-capabilities li > span:first-child { flex: none; }
-#overview .ra-device-workspaces > summary { display: list-item; min-height: var(--touch-target); align-content: center; }
 #overview .ra-graph-jump { margin-inline-start: auto; color: var(--fg-2); }
 
 /* Attention-first board and its in-place session drill-down. */

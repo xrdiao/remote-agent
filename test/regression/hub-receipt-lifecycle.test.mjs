@@ -15,7 +15,7 @@ import WebSocket from 'ws';
 import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
 import { createPairedHubAdapter, localHubBindingPath } from '../../server/hub/adapter.mjs';
 import { createSelfHostedHub } from '../../server/hub/hub-server.mjs';
-import { hubKeyPair } from '../../server/hub/protocol.mjs';
+import { decodeHubTransferBlock, hubKeyPair } from '../../server/hub/protocol.mjs';
 import { hubAdminRequest, listenHubAdmin } from '../../server/hub/admin-ipc.mjs';
 import { openHubStore } from '../../server/hub/storage.mjs';
 import { openRustExecutionCore } from '../../server/core/lifecycle.mjs';
@@ -161,11 +161,16 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
   const viaPeer = (tool, action, params) => adapters[0].invokePeer(device, { tool, action, computer_id: target, params, task_scope: 'ra:read ra:control' });
   const status = (invoke, params) => invoke('ra_read', 'operation_status', params).then(packet => toolPayload(packet));
   const send = WebSocket.prototype.send;
-  const writes = [];
+  const writes = [], transferBlocks = [];
   let lastAuthority,sourceDelegation,lastActor,targetSocket;
   const reported = new Map();
   let omittedResponse, hidePreflightProof, mixedWrites = 0;
   t.mock.method(WebSocket.prototype, 'send', function (data, ...args) {
+    // Both relays negotiate binary transfer blocks. Only control frames are JSON.
+    if (Buffer.isBuffer(data)) {
+      transferBlocks.push(decodeHubTransferBlock(data));
+      return send.call(this, data, ...args);
+    }
     const frame = JSON.parse(data);
     if(frame.type==='invoke' && frame.payload.computer_id===target) targetSocket=this;
     if(frame.type==='invoke'&&frame.payload.computer_id===source&&frame.payload.arguments?.action==='list_files')
@@ -419,6 +424,12 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     }
     assert.equal(receipt.state, 'SUCCEEDED', JSON.stringify(receipt));
     assert.deepEqual(fs.readFileSync(path.join(root, 'transfer-destination.bin')), bytes);
+    assert.ok(transferBlocks.length > 0, 'expected negotiated binary transfer');
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    for (const block of transferBlocks) {
+      assert.equal(block.data.sha256, digest);
+      assert.deepEqual(block.data.bytes, bytes);
+    }
     await hub.admin({ command: 'set-node', args: ['source', '{"inbound":"off"}'] });
     try {
       assert.equal((await move('hub-copy-denied', 'transfer-denied.bin')).error, 'node_inbound_disabled');

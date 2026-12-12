@@ -126,6 +126,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         ...(peer.build && { server_build: peer.build }) } : {}) };
   });
   const dispatch = async (access, name, envelope, { authorized, signal, fromPeer = false, fromComputer, fromKey, peerSubject } = {}) => {
+    const started = performance.now();
     const reading = name === 'ra_read';
     if (!actionSets.get(name)?.has(envelope?.action)) {
       const correct_tool = name === 'ra_read' ? 'ra_control' : 'ra_read';
@@ -330,6 +331,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       resourceSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     }
     let response;
+    const forwardingStarted = performance.now();
     if (joined) {
       const original = await joined.response;
       const deniedAfterWait = authorizationFailure(true);
@@ -344,6 +346,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       response = await peer.request(frame, actor, 'invoke', resourceSignal ?? (reading ? signal : undefined),
         !isDelegated ? reservation : undefined);
     }
+    const forwardingMs = Math.round(performance.now() - forwardingStarted);
     const deniedAfterDispatch = authorizationFailure(true);
     if (deniedAfterDispatch) return deniedAfterDispatch;
     if (!response && !reading && !fromPeer && !isDelegated && (reservation || joined) &&
@@ -385,7 +388,9 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (journal && !journal.op) {
         const id = generatedOperationId(response.result, journal.action);
         if (id) {
-          if (!await store.bindOperation(journal, id, toolPayload(response.result)?.task_id)) return unconfirmed(operation);
+          const body = toolPayload(response.result);
+          const reference = body?.task_id ?? (action === 'fusion_submit' ? body?.result?.work_id : undefined);
+          if (!await store.bindOperation(journal, id, reference)) return unconfirmed(operation);
         } else if (reservation && response.preflight_rejected === true && response.result?.isError === true) {
           if (!await store.markUnapplied(reservation)) return unconfirmed(operation);
           unapplied = true;
@@ -393,13 +398,28 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       }
     } catch { return unconfirmed(operation); }
     const result = toolPayload(response.result);
-    void Promise.resolve().then(() => indexTasks([
-      result?.task_id, ...(Array.isArray(result?.tasks) ? result.tasks.map(task => task?.task_id) : []),
-    ], computer)).catch(() => {});
+    const submission = (action === 'fusion_submit' || action === 'operation_status' && result?.operation === 'fusion_submit')
+      && result?.state === 'SUCCEEDED' ? result.result : undefined;
+    const fusion = action === 'fusion_status' ? result : submission;
+    const works = Array.isArray(fusion?.works) ? fusion.works : [];
+    const runs = Array.isArray(fusion?.runs) ? fusion.runs : [];
+    const workId = submission?.work_id ?? (params.work_id && works.find(row => row?.id === params.work_id)?.id);
+    const indexed = [result?.task_id, ...(Array.isArray(result?.tasks) ? result.tasks.map(task => task?.task_id) : []),
+      ...[fusion?.work_id, fusion?.run_id, ...runs.map(run => run?.run_id), ...works.map(row => row?.id)].filter(validOperationId)];
+    void Promise.resolve().then(() => indexTasks(indexed, computer)).catch(() => {});
     const deniedAfterJournal = authorizationFailure(true);
     if (deniedAfterJournal) return deniedAfterJournal;
     if (unapplied) return withRecoveryTarget(packet({ ...result, state: 'FAILED', preflight_rejected: true }), computer);
-    return withRecoveryTarget(response.result, computer) ?? packet({ error: response.error || 'device_request_rejected',
+    let projected = response.result;
+    if (validOperationId(workId) && validOperationId(fusion?.run_id)) projected = packet({ ...result,
+      main_terminal_subscription: { event: 'fusion.main_terminal',
+        params: { target: computer, task_id: workId, run_id: fusion.run_id, replay: 'retained' },
+        run_in_current_thread: true },
+    });
+    if (action === 'run_command' && params.detail === true && result?.result) projected = packet({ ...result,
+      hub_timing: { dispatch_ms: Math.round(performance.now() - started), initial_forwarding_ms: forwardingMs },
+    });
+    return withRecoveryTarget(projected, computer) ?? packet({ error: response.error || 'device_request_rejected',
       hint: 'Check the selected node’s availability and supported actions.' });
   };
   const peerScope = (source, target, snapshot) => {
@@ -493,6 +513,10 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     const selected = target === undefined && !session.computer ? undefined : store.resolve(target ?? session.computer);
     if ((target !== undefined || session.computer) && !selected) return targetFailure(actor, 'unknown_target');
     if (session.computer && selected.id !== session.computer) return packet({ error: 'target_mismatch' });
+    if (session.computer && action === 'read_session') {
+      const failure = forwardedParameterFailure(action, session.params, params);
+      if (failure) return failure;
+    }
     params = session.params;
     if (action === 'list_nodes') {
       const subset = selected ? [selected] : params.targets?.map(value => store.resolve(value));
@@ -601,7 +625,9 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     let routed = [];
     const taskId = action === 'submit_task' ? params.continue_task_id
       : ['get_task', 'read_task_output', 'approve_task', 'cancel_task', 'retry_task'].includes(action) && params.task_id;
-    if (typeof taskId === 'string') routed = (await store.taskTargets(taskId)).map(row => row.computer_id);
+    const fusionRef = action === 'fusion_status' && (params.work_id ?? params.run_id);
+    if (typeof taskId === 'string' || !selected && validOperationId(fusionRef))
+      routed = (await store.taskTargets(taskId || fusionRef)).map(row => row.computer_id);
     if (action === 'operation_status' && (validOperationId(params.operation_id) || validHubRequestId(params.client_request_id))) {
       const routes = await store.routeReceipt(receiptOwner(actor), typeof params.action === 'string' ? params.action : undefined,
         validOperationId(params.operation_id) ? params.operation_id : undefined, params.client_request_id);
@@ -609,7 +635,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         return packet({ error: 'invalid_receipt_reference', hint: 'Use the original receipt_ticket to recover this write.' });
       routed = routes.map(row => row.computer_id);
     }
-    if (action === 'feedback' && validHubRequestId(params.client_request_id)) {
+    const feedbackAction = action === 'feedback' || action === 'feedback_batch';
+    if (feedbackAction && validHubRequestId(params.client_request_id)) {
       const routes = await store.routeReceipt(receiptOwner(actor), action, undefined, params.client_request_id);
       routed = routes.map(row => row.computer_id);
     }
@@ -635,7 +662,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       return dispatch(access, name, { action, computer_id: selected.id, params: input }, options);
     }
     let feedbackTarget;
-    if (action === 'feedback' && !selected && !eligible.length) {
+    if (feedbackAction && !selected && !eligible.length) {
       const candidates = store.computers().filter(node => !nodeAccess(actor, node, 'control')
         && connection(node.id)?.capabilities.feedback_maintainer);
       if (candidates.length !== 1) return packet({ error: candidates.length ? 'ambiguous_target' : 'feedback_maintainer_unavailable',
@@ -643,7 +670,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       feedbackTarget = candidates[0].id;
     }
     const computer_id = selected?.id ?? eligible[0] ?? feedbackTarget;
-    if (!computer_id && (action === 'operation_status' || taskId))
+    if (!computer_id && (action === 'operation_status' || taskId || fusionRef))
       return packet({ error: 'target_required', hint: 'Supply the original target. This reference could not be routed by the Hub.' });
     if (!computer_id) return packet({ error: 'target_required', hint: 'Select a target from list_nodes.',
       next_call: { name: 'ra_read', arguments: { action: 'list_nodes' } } });

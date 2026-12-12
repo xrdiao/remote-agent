@@ -1,4 +1,4 @@
-import { nativeSettingChoice, nativeSettingUnavailable } from '../../../agent/setting-feedback.mjs';
+import { nativeSettingChoice, nativeSettingUnavailable, nativeSettingValue } from '../../../agent/setting-feedback.mjs';
 
 export async function preflightCodexCreate(task, { readConfig, readModels, readSpeed }) {
   if (!task.model && !task.effort && !task.fast) return;
@@ -17,6 +17,37 @@ export async function preflightCodexCreate(task, { readConfig, readModels, readS
       && !selected.supportedReasoningEfforts.some(item => item.reasoningEffort === effort))
     throw nativeSettingUnavailable('effort', selected.supportedReasoningEfforts.map(item => ({ value: item.reasoningEffort })));
   if (task.fast) nativeSettingChoice('fast', await readSpeed(selected), task.fast);
+}
+
+export async function inspectCodexTaskSettings(task, io) {
+  const config = await io.readConfig(task.project);
+  const models = await io.readModels(config?.model_provider);
+  const visible = models.filter(model => !model.hidden);
+  if (!visible.length) return { state: 'unobserved' };
+  const id = model => model.model || model.id;
+  const requested = task.model || config?.model;
+  const selected = models.find(model => id(model) === requested || (task.model && model.displayName === requested))
+    || (!requested && models.find(model => model.isDefault));
+  let speeds;
+  try {
+    await preflightCodexCreate(task, { readConfig: () => config, readModels: () => models,
+      async readSpeed(model) { return speeds = await io.readSpeed(model); },
+    });
+  } catch (error) {
+    if (!error.setting_feedback) throw error;
+    return { state: 'unavailable', setting_feedback: error.setting_feedback };
+  }
+  const efforts = selected?.supportedReasoningEfforts?.map(row => row.reasoningEffort);
+  if (!selected || (task.effort && !efforts)) return { state: 'unobserved' };
+  const selection = { model: id(selected), ...(task.effort && { effort: task.effort }) };
+  if (task.fast) {
+    const tier = nativeSettingChoice('fast', speeds, task.fast);
+    selection.fast = tier.value ?? nativeSettingValue(tier);
+  }
+  if (!speeds && !task.thread_id) speeds = await io.readSpeed(selected);
+  return { state: 'available', selection, available: {
+    model: visible.map(id).slice(0, 16), effort: efforts, fast: speeds?.filter(tier => !tier.disabled).map(tier => tier.value ?? nativeSettingValue(tier)),
+  } };
 }
 
 export async function readCodexRoutingSettings(backend, id, diagnostic) {

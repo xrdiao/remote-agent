@@ -405,7 +405,7 @@ async fn observation_worker(core: Arc<Core>) {
             let core = Arc::clone(&core);
             running.spawn(async move {
                 let observation = if request["state"] == "UNKNOWN"
-                    || request["has_message"] == false && request["authority"].is_object() {
+                    || request["needs_receipt"] == true && request["authority"].is_object() {
                     core.observe(request).await.map(|_| ())
                 } else {
                     core.check_task_occupancy(request,true).await.map(|_| ())

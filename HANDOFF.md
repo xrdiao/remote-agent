@@ -1,10 +1,41 @@
 # Remote Agent 当前交接
 
+## 2026-12-12 · v621 会话状态与工作项观察（dev 候选）
+
+- **用户指定下次正式切版时一起清理**。lihe v619 仍保留 Cursor 任务 `53396379-05ea-4151-b5b3-7ae8346098cb`，本次不单独停服或发布。开发树已加入精确队列取消结清，当前源码指纹 `5f842ad54972`。旧 `70e33c37d00e` 补丁不含这项修复。下次带上配套 Rust Core 和驱动，在切版窗口核对这条同 ID 的持久队列取消记录及在途任务，新版启动后核验该 ID 已退出占位、原任务为 `CANCELLED`、原发送回执保留。
+- 隔离脱敏回放通过，相关回归 40/0、Rust 2/0、静态检查通过。证据和相对 v619 的完整候选补丁在 `_shots/release-queue-53396379/`。现场执行及核验见 [切版清理项](docs/repair/v621-state-feedback.md#切版清理项)。
+
+- lihe `dev` 基于 `167f6476`，首轮运行源码指纹 `70e33c37d00e`。已合并 [v620 工作空间与角色图](docs/repair/v620-liquid-workspace.md) 和同期 [原生设置预检、分页提示及反馈修复](docs/repair/v620-feedback-model-overview.md)。固定 Hub 仍为 v619，本轮未发布。
+- 概览按目标会话可见性确认已读，按电脑范围统计。侧栏、Fusion 工作台与角标共享快照和增量，空闲时降低轮询频率。设备页改读 Hub 当前权限，保留手机控制及历史回执。
+- Fusion 按具体工作项显示主控活动，提交与原回执查询返回精确订阅参数。维护端可用 `feedback_batch(op=status)` 找回未完批次。线上两条界面反馈已结案，批次接手与回调两条仍等出批。
+- 首轮候选全量回归发现两处测试未适配现有协议。单独修正测试后复测两组，合并 730 项通过、0 失败、3 跳过。三种宽度操作检查、71 个离线浏览器场景及六类静态检查通过。切版前重新确认 Fusion 主控和普通任务均空闲。待上线后验收手机和真实唤醒。见 [本轮实现与证据](docs/repair/v621-state-feedback.md)。
+
+## 2026-12-12 · v619 Work 批次进度、寻址与事件保留（dev 候选）
+
+- Hub 按已索引的 Fusion 工作项或 run ID 寻址，精确查询回传业务状态、工作阶段及主控终态订阅参数。会话和任务的项目筛选在快速签名分别明确。设置参数错误的示例沿用原 Session ID。
+- 原生 webhook 的内存投影服从持久保留窗口，按订阅范围重放，入队结果跨裁剪重试。短命令详细回执补充 Hub 本次请求和转发计时。线上原两条 Relay 回执为 35/48 ms，Work 端差额未归因。
+- 批次 `be0a54bd` 已按原 ID 结案，4 条 candidate，1 条 explained。补修首次读取进度与从空索引连续发现工作台和工作项。读取记录不代表会话存活。
+- 静态检查通过，5 个相关套件合计 65/0，补验后候选指纹 `3ccbab5cd7b7`。生产仍为 v619。见 [Work 寻址与事件保留](docs/repair/v619-work-routing-retention.md)、`_shots/feedback-be0a54bd/` 及 `_shots/feedback-be0a54bd-progress/`。
+
+## 2026-12-11 · v619 四条反馈复核（dev 候选）
+
+- 历史反馈按原 ID 复核。回执候选保留处理阶段并投影结果 disposition、摘要与时间。v619 的稳定会话 ID、在线出批与凑批进度已上线，补充证据关联两条原历史反馈。
+- 签名 Hub 候选协商二进制分块及双块预取，兼容旧 Relay。隔离 20 ms 注入、16 MiB 中位数 684→329 ms，Hub 应用出站字节减少约 25%。真实 LAN 直传待验证。
+- OCE 三次后台启动原生工具记录均有超时。在原命令回执投影上增加 shell 终态、信号、超时前退出与续查提示。已有物理停机按应用证据验收。
+- 定向回归 46/0，静态检查通过，候选指纹 `57ed34750253`。生产 v619。证据见 [v619 反馈复核](docs/repair/v619-feedback-followup.md) 与 `_shots/feedback-01a27cfe/`。
+
+## 2026-12-11 · v619 固定 Work 正式切换
+
+- main 快进并打 v619，提交 167f6476dc017df7a815f737181b60b425a4b1e3。制品 SHA-256 0a7e13011a02bb6b9ad1a9cd25e2417ab9c7d828fe2fd3d34770e10c2279cb15，MCP 版本 1.0.0+sha256.26f37e1c26f6。固定 Hub 和 lihe Relay 使用正式制品，保留 OAuth 主体、授权及 Relay 配置。lihe 在 PartyMimic Codex 完成后切换，两个服务 NRestarts=0。
+- 冻结源码回归 719/0。正式制品与已验收候选的 932 个清单源码文件及跟踪文档、测试逐字节一致，正式制品 MCP 合约 13/0，反馈与事件定向 5/0。原生接口可发现 feedback_batch 的 flush，默认 5 条或最早一条满 24 小时。
+- 原批次 13f4a366-a4cd-4e7e-9f42-d7afff8162e5 用原结果补交，回执 b70838a3-cd93-43c3-86ea-b70a622a3363。两条结果均有原 ID 的 feedback.resolved。OCE 原订阅接受结果并记录触发。G1 原会话尚无原生订阅，结果事件保留供回放。两个受影响的 webhook 签名密钥均已换新，旧密钥已移除。
+- 固定节点切换证据见 _shots/feedback-combined-release/formal/ 和 sysu 的 /home/sysu/atest/ra-feedback-v619/。Fusion 新终态事件的真实 Work 回放仍待 OCE 会话订阅验收。
+
 ## 2026-12-11 · Fusion 主 Agent 终态回调与恢复（dev 候选）
 
 - 首个真实反馈批次唤醒当前 Work。批次 `13f4a366-a4cd-4e7e-9f42-d7afff8162e5` 的两条反馈分别涉及 Hub 终态推送和 Fusion 重启恢复。
 - dev 增加 `fusion.main_terminal`、重启回收工作项的一次定向恢复，以及活跃和排队主控轮次和 `next_call`。候选静态、Rust Core 2/0、定向回归 66/0。正式 Hub 的事件目录和真实 Work 唤醒待发布验收。见 [Fusion 终态回调与恢复候选](docs/repair/fusion-work-terminal-recovery.md)。
-- 首批结案请求 `3d5a4d86-c14d-4aed-acc9-45c462568263` 被线上旧输入校验拒绝，返回 `invalid_results`。待结果数组校验修复生效后，用 `_shots/feedback-13f4a366/complete-pending.json` 沿原批次结案。
+- 首批结案请求 `3d5a4d86-c14d-4aed-acc9-45c462568263` 被线上旧输入校验拒绝，返回 `invalid_results`。上线后已沿原批次补交，见上方 v619 记录。
 
 ## 2026-12-11 · 在线提前处理反馈（dev）
 
@@ -15,7 +46,7 @@
 
 - 固定 Hub 已上线事件候选 `1.0.0+sha256.0e8a72048f07`，OAuth 主体沿用。MCP initialize 公开原生事件能力，支持反馈批次就绪和按原反馈 ID 投递结果。现有 Hub 拉取订阅沿用已有路径。
 - 单独从原正式候选叠加本轮事件与 Work 派发改动，归档 SHA-256 为 `c80f42066ff83b9d4f0d617ef135054b28ad436331991f573193486af33fbed3`。冻结包回归 715/0，实际隔离 Core 验证第 5 条产生 1 个批次事件，Work 交付后按原身份写入 5 个结果事件。证据在 `_shots/feedback-work-native/`。
-- G1 实验任务已停，lihe Relay 随后切到同一候选并激活 Work 维护。服务稳定，沿用原 OAuth。运行配置为 5 条或最早一条等待 24 小时，目标模型 6.2 Sol、High、Standard。固定 Work 已刷新工具并登记专属会话。两条真实反馈提前出批，宿主记录了该次唤醒；原批次仍等待维护结果。设置与结果回传见 [RA 自我调整](docs/integrations/ra-self-adaptation.md)。
+- G1 实验任务已停，lihe Relay 随后切到同一候选并激活 Work 维护。服务稳定，沿用原 OAuth。运行配置为 5 条或最早一条等待 24 小时，目标模型 6.2 Sol、High、Standard。固定 Work 已刷新工具并登记专属会话。两条真实反馈提前出批，宿主记录了该次唤醒，维护结果已沿原批次补交。设置与结果回传见 [RA 自我调整](docs/integrations/ra-self-adaptation.md)。
 
 ## 2026-12-11 · Hub 会话寻址与反馈处理进度（dev 候选）
 
@@ -77,7 +108,7 @@
 - 旧 Fusion 回执现在补齐 `next_call.target`。真实 Work 新建隔离 Fusion 任务后，原样执行回执的 `next_call` 即可观察状态。Hub 将条件等待限制为 25 秒，实测一次工具往返 34.4 秒后返回运行中，未误报撤权。验收任务已停止并清理。
 - NUC 与 Windows DXR 已上线同一版本并以只读权限接回 Hub。真实 Work 已确认两台可读，Windows 仅开放 `D:\jupyter\remote-agent`。NUC 网络保护、账号、原直连配置保持原样。
 - Linux 冻结包 SHA-256 为 `7fb82aa6ba497497ca9a184ede80386dbdcfd2d013a84ba96776990f54bff00a`。Windows Core SHA-256 为 `0936cbb09339bdcc665a771c582ecba7ee6e6738b14e18f65c07bfca4c73b448`。静态检查通过。发布回归 706 通过、0 失败、3 条条件跳过，Rust Core 164 通过，差分回归 148 通过。
-- 已撤销临时验收节点并停掉临时进程。废弃 v2 Hub 存储退出运行路径，归档保留 184 条历史回执。旧 Cursor 占位 `53396379-05ea-4151-b5b3-7ae8346098cb` 仍保留。原生会话空闲，Core 无法证明原请求已结束或未执行，权威收口拒绝释放。
+- 已撤销临时验收节点并停掉临时进程。废弃 v2 Hub 存储退出运行路径，归档保留 184 条历史回执。旧 Cursor 占位的后续处置见顶部 v621 交接。
 - 冻结包、校验值及 [Work 和部署回执](_shots/fusion-release-20261211/validated/live-rollout.jsonl) 位于 `_shots/fusion-release-20261211/validated/`。
 
 ## 正式 sysu 与 lihe Relay 接回 Hub v3（2026-12-11）

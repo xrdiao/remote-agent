@@ -15,7 +15,7 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
   const node = { public: 'node-key', root: '/relay' }, target = 'rpc-node';
   const reporter = 'reporter', maintainer = 'work-maintainer', other = 'other-user';
   const reportId = 'example-report', project = '/relay/ra-dev';
-  let listener;
+  let listener, oldest = 1, deliveryAttempts = 0;
   const router = {
     async dispatch(access, name, envelope) {
       assert.equal(name, 'ra_read');
@@ -27,9 +27,10 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
       return { content: [{ type: 'text', text: JSON.stringify(data) }] };
     },
     events: {
+      get oldest() { return oldest; },
       subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
       async replay(cursor, filter, limit) {
-        const events = journal.filter(item => item.event_seq > cursor && filter(item)).slice(0, limit);
+        const events = journal.filter(item => item.event_seq >= oldest && item.event_seq > cursor && filter(item)).slice(0, limit);
         return { events, cursor: events.at(-1)?.event_seq ?? cursor };
       },
     },
@@ -49,6 +50,10 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
     assert.match(request.headers['webhook-signature'], /^v1,/);
     const body = JSON.parse(request.body.toString());
     if (request.verify) return { status: 200, body: JSON.stringify({ challenge: body.challenge }) };
+    if (body.data?.attempt_id === 'queued-across-prune' && ++deliveryAttempts === 1) {
+      oldest = journal.length + 1;
+      return { status: 503, body: '' };
+    }
     deliveries.push({ subscription: request.headers['X-MCP-Subscription-Id'], body });
     return { status: 200, body: '' };
   });
@@ -76,8 +81,8 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
   };
   const ready = emit('feedback.batch_ready', maintainer, project, { state: 'ready' });
   listener(ready);
-  const waitFor = async count => {
-    for (let i = 0; i < 30 && deliveries.length < count; i++) await delay(25);
+  const waitFor = async (count, turns = 30) => {
+    for (let i = 0; i < turns && deliveries.length < count; i++) await delay(25);
     assert.equal(deliveries.length, count);
   };
   await waitFor(1);
@@ -110,4 +115,23 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
   await waitFor(4);
   assert.equal(deliveries[3].subscription, replay.id);
   assert.equal(deliveries[3].body.eventId, deliveries[2].body.eventId);
+  oldest = journal.length + 1;
+  await subscribe(reporter, 'feedback.resolved', { task_id: reportId }, 'after-prune');
+  await subscribe(maintainer, terminal, args, 'after-prune-main');
+  await delay(70);
+  assert.equal(deliveries.length, 4, 'a live process no longer replays entries discarded by the journal');
+  const newest = emit(terminal, maintainer, project, { ...event, attempt_id: 'new-attempt' });
+  const newOnly = await subscribe(maintainer, terminal, { ...args, attempt_id: 'new-attempt' }, 'recent');
+  await waitFor(5);
+  assert.equal(deliveries[4].subscription, newOnly.id);
+  assert.equal(deliveries[4].body.data.attempt_id, newest.data.attempt_id);
+
+  const queued = await subscribe(maintainer, terminal, { ...args, attempt_id: 'queued-across-prune' }, 'queued');
+  emit(terminal, maintainer, project, { ...event, attempt_id: 'queued-across-prune' });
+  for (let i = 0; i < 30 && !deliveryAttempts; i++) await delay(25);
+  assert.equal(deliveryAttempts, 1);
+  await subscribe(maintainer, terminal, args, 'after-queued-prune');
+  await waitFor(6, 90);
+  assert.equal(deliveries[5].subscription, queued.id);
+  assert.equal(deliveries[5].body.data.attempt_id, 'queued-across-prune');
 });

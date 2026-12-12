@@ -121,7 +121,7 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
       verifyInfo(info);
       const checkSource = async () => verifyInfo(await read({ agent: 'data' }));
       let { offset, chunkSize } = uploadChunkStatus(device.id, id, { agent: true });
-      const window = { limit: upload.agent.error === 'transfer_source_unavailable' ? 256 * 1024 : undefined };
+      const window = { parallel: 2, limit: upload.agent.error === 'transfer_source_unavailable' ? 256 * 1024 : undefined };
       do {
         const end = Math.min(size, offset + chunkSize);
         const blocks = readPeerBlocks((offset, length) => read({ agent: 'data', offset, length }), offset, end,

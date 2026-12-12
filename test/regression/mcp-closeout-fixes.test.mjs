@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
 import { nativeSettingChoice } from '../../server/agent/setting-feedback.mjs';
-import { preflightCodexCreate } from '../../server/drivers/codex/task/task-settings.mjs';
+import { inspectCodexTaskSettings, preflightCodexCreate } from '../../server/drivers/codex/task/task-settings.mjs';
 import { dispatchCompact, relayToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
 import { DISCOVERY_META } from '../../server/integrations/ra-mcp/protocol.mjs';
 import { phoneNames } from '../../server/integrations/ra-mcp/schemas.mjs';
@@ -393,6 +393,27 @@ test('explicit v2 window receipts keep their legacy Hub identity and remain reco
   }
   assert.equal(updates.length, count);
   assert.equal(windowLookups, lookups);
+});
+
+test('native settings preview returns selectable values for the requested Codex model', async () => {
+  let speedReads = 0;
+  const native = {
+    readConfig: async cwd => { assert.equal(cwd, project); return { model_provider: 'fixture-provider', model: 'fixture' }; },
+    readModels: async provider => {
+      assert.equal(provider, 'fixture-provider');
+      return [{ id: 'fixture', displayName: 'Fixture', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }];
+    },
+    readSpeed: async model => { assert.equal(model.id, 'fixture'); speedReads++; return speed; },
+  };
+  assert.deepEqual(await inspectCodexTaskSettings({ project, model: 'Fixture', effort: 'high', fast: 'Standard' }, native), {
+    state: 'available', selection: { model: 'fixture', effort: 'high', fast: 'default' },
+    available: { model: ['fixture'], effort: ['high'], fast: ['default', 'priority'] },
+  });
+  assert.deepEqual((await inspectCodexTaskSettings({ project, model: 'missing', fast: 'Standard' }, native)).setting_feedback,
+    { kind: 'model', use_native_value: true, available_values: ['fixture'], available_count: 1 });
+  assert.deepEqual((await inspectCodexTaskSettings({ project, model: 'fixture', effort: 'low' }, native)).setting_feedback.available_values, ['high']);
+  assert.equal((await inspectCodexTaskSettings({ project, model: 'fixture', fast: 'unspecified' }, native)).setting_feedback.kind, 'fast');
+  assert.equal(speedReads, 2);
 });
 
 test('new session preflight and existing settings use a unique native value or label', async () => {

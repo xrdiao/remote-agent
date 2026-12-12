@@ -80,8 +80,16 @@ export function presentReceipt(row, detail) {
     if (!detail && snapshot.state === row.state) delete snapshot.state;
     if (!detail && snapshot.updated === row.completedAt) delete snapshot.updated;
   }
-  if (receipt === 'process' && result && (Number.isInteger(result.exit_code) || result.timed_out))
-    snapshot = { ...result, process_state: result.timed_out ? 'timed_out' : result.exit_code === 0 ? 'succeeded' : 'failed' };
+  if (receipt === 'process' && result) {
+    const { exit_code, exit_signal, timed_out } = result;
+    snapshot = { tracking_scope: 'shell', ...result };
+    if (Number.isInteger(exit_code) || exit_signal || timed_out)
+      snapshot.process_state = timed_out ? 'timed_out' : exit_code === 0 ? 'succeeded' : 'failed';
+    if (timed_out) snapshot.hint = (result.shell_exited_before_timeout === true
+      ? 'The shell exited before the deadline, but its output pipes stayed open and RA attempted to stop the process tree. '
+      : 'The command timed out and RA attempted to stop its process tree. ')
+      + 'Check application-owned status for the original run. Use open_terminal for future long commands.';
+  }
   if (!detail && snapshot?.native_error) {
     const { native_error, ...brief } = snapshot;
     snapshot = brief;

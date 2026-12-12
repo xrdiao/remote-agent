@@ -16,6 +16,13 @@ import { workspaceAllowsSession } from '../integrations/ra-mcp/workspace.mjs';
 
 export const nativeTaskLedger = app => AGENT_REGISTRY[app]?.task?.ledger;
 
+export async function checkNativeTaskSettings(task) {
+  const check = AGENT_REGISTRY[task.app]?.desktopTask?.settingsCheck;
+  if (!check) return { state: 'unsupported', reason: 'native_settings_preflight_unavailable' };
+  try { return await check(task); }
+  catch { return { state: 'unobserved', reason: 'native_settings_catalog_unavailable' }; }
+}
+
 export async function resolveSessionWindow(device, { app, thread_id, project_path }) {
   const project = project_path && fs.realpathSync(localFilePath(project_path));
   const sessionSnapshot = () => mcpOverviewSnapshot(device.id, app, { threadId: thread_id, allowSession: workspaceAllowsSession });
@@ -245,6 +252,11 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
       const { adapter, binding, context } = selected(args?.app, 'readProgress', device, args, args?.auth, deps);
       return progressResult(await adapter.readProgress(binding, { args }, context), binding);
     },
+    async readQueueCancellation(device, task) {
+      const entry = resolveRegistry()[task.app];
+      if (!entry?.task?.readQueueCancellation) return null;
+      return entry.task.readQueueCancellation(taskBinding(entry.definition, device, task), task);
+    },
     async readArchivedTaskOccupancy(device, task) {
       const entry = resolveRegistry()[task.app];
       if (!entry?.task?.readArchivedOccupancy) return null;
@@ -336,7 +348,7 @@ export function createNativeTaskRoutes(resolveRegistry = () => AGENT_REGISTRY) {
 export const {
   discoverNativeApps, listNativeSessions, readNativeSession, validateNativeTask,
   createNativeTaskSession, verifyExistingTaskSession, reusableNativeSessions, sendNativeMessage,
-  readNativeSendAcknowledgement, readNativeProgress, readTaskNativeProgress, readArchivedTaskOccupancy, cancelNativeTask,
+  readNativeSendAcknowledgement, readNativeProgress, readTaskNativeProgress, readQueueCancellation, readArchivedTaskOccupancy, cancelNativeTask,
   prepareNativeTaskApproval, prepareNativeTaskQuestion, controlNativeSession,
 } = createNativeTaskRoutes();
 

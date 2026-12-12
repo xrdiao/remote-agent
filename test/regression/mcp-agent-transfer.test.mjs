@@ -323,7 +323,8 @@ async function startNativeSubmitFixture(t) {
 function childRelay(directory, nativeUrl = 'http://127.0.0.1:1') {
   const workspace = path.join(directory, 'workspace');
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
-  const child = fork(fixture, [], {
+  const child = fork(process.env.RA_TRANSFER_LEGACY_SOURCE_FIXTURE && directory.endsWith('relay-source')
+    ? process.env.RA_TRANSFER_LEGACY_SOURCE_FIXTURE : fixture, [], {
     execArgv: process.env.RA_AGENT_NATIVE_OBSERVER_IMPORT ? ['--import', process.env.RA_AGENT_NATIVE_OBSERVER_IMPORT] : [],
     env: { PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, TMPDIR: directory, RA_TRANSFER_FIXTURE_HOME: directory,
       RA_RUST_CORE_BIN: process.env.RA_RUST_CORE_BIN, RA_MCP_TEST_ROOT: workspace, RA_MCP_TASKS_DIR: path.join(directory, 'tasks'), OPENCODE_URL: nativeUrl,
@@ -455,6 +456,42 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
   const small = randomBytes(128 * 1024 + 17);
   fs.writeFileSync(sourceFile('binary.dat'), small);
   fs.writeFileSync(sourceFile('empty'), Buffer.alloc(0));
+
+  if (process.env.RA_TRANSFER_PIPELINE_MEASURE === '1') {
+    const send = WebSocket.prototype.send;
+    let wireBytes = 0, blocks = 0, binaryBlocks = 0;
+    WebSocket.prototype.send = function (raw, ...args) {
+      if (Buffer.isBuffer(raw)) { wireBytes += raw.length; binaryBlocks++; }
+      if (typeof raw !== 'string') return send.call(this, raw, ...args);
+      const frame = JSON.parse(raw);
+      if (frame.type === 'transfer_read' && Number.isInteger(frame.payload?.read?.offset)) {
+        blocks++;
+        setTimeout(() => send.call(this, raw, ...args), 20);
+        return;
+      }
+      if (frame.type === 'transfer_result' && frame.data?.bytes) wireBytes += Buffer.byteLength(raw);
+      return send.call(this, raw, ...args);
+    };
+    try {
+      for (const size of [128 * 1024, 16 * MiB]) {
+        const data = randomBytes(size);
+        fs.writeFileSync(sourceFile('pipeline-benchmark.dat'), data);
+        for (let repeat = 0; repeat < 3; repeat++) {
+          wireBytes = blocks = binaryBlocks = 0;
+          const id = randomUUID(), output = `pipeline-${size}-${repeat}.dat`;
+          const cpu = process.cpuUsage(), begin = performance.now();
+          await start(id, intent('pipeline-benchmark.dat', output));
+          const done = await state(id, 'COMPLETED');
+          const elapsed = performance.now() - begin, usage = process.cpuUsage(cpu);
+          assert.equal(done.sha256, sha(data));
+          readBack(output, data);
+          t.diagnostic('pipeline_sample ' + JSON.stringify({ size, repeat, elapsed_ms: Math.round(elapsed),
+            hub_cpu_ms: Math.round((usage.user + usage.system) / 1000), hub_outbound_bytes: wireBytes, blocks, binary_blocks: binaryBlocks }));
+        }
+      }
+    } finally { WebSocket.prototype.send = send; }
+    return;
+  }
 
   if (observationMeasure) {
     await t.test('Agent-Native real signed observation benchmark', async t => {
@@ -896,6 +933,39 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     const replay = await invoke({ target: dst.id, tool: 'ra_control', action: 'run_command', params: args.params });
     assert.equal(replay.operation_id, lost.operation_id);
     assert.equal(fs.readFileSync(targetFile('hub-disconnect.log'), 'utf8'), 'once\n');
+  });
+
+  await t.test('Hub command receipts distinguish shell timeout, signal and foreground tracking scope', async () => {
+    const params = { cwd: target.workspace, command: 'exec sleep 10', timeout_ms: 125, detail: true,
+      client_request_id: 'hub-command-confirmed-timeout' };
+    const timed = await invoke(control('run_command', params));
+    assert(Number.isInteger(timed.hub_timing?.dispatch_ms));
+    assert(timed.hub_timing.dispatch_ms >= timed.hub_timing.initial_forwarding_ms);
+    assert(timed.hub_timing.initial_forwarding_ms >= timed.result.duration_ms - 5);
+    const stored = await invoke({ target: dst.id, tool: 'ra_read', action: 'operation_status',
+      params: { operation_id: timed.operation_id } });
+    for (const row of [timed, stored]) {
+      assert.equal(row.result.process_state, 'timed_out');
+      assert.equal(row.result.termination_reason, 'timeout');
+      assert.equal(row.result.shell_exit_observed, true);
+      assert.equal(row.result.exit_signal, 'SIGKILL');
+      assert.equal(row.result.shell_exited_before_timeout, false);
+      assert.equal(row.result.tracking_scope, 'shell');
+      assert.match(row.result.hint, /open_terminal/);
+    }
+    const launched = await invoke(control('run_command', { cwd: target.workspace,
+      command: 'sleep 0.2 </dev/null >/dev/null 2>&1 &', client_request_id: 'hub-command-launcher-only' }));
+    assert.equal(launched.result.process_state, 'succeeded');
+    assert.equal(launched.result.tracking_scope, 'shell');
+    assert.equal(launched.result.termination_reason, 'exit');
+    assert.equal(launched.result.shell_exit_observed, true);
+
+    const inherited = await invoke(control('run_command', { ...params,
+      command: 'true && sleep 10 >/dev/null 2>&1 </dev/null &', client_request_id: 'hub-command-inherited-pipe' }));
+    assert.equal(inherited.result.process_state, 'timed_out');
+    assert.equal(inherited.result.exit_code, 0);
+    assert.equal(inherited.result.shell_exited_before_timeout, true);
+    assert.match(inherited.result.hint, /output pipes stayed open/);
   });
 
   if (process.env.RA_TEST_LINUX_LITE !== '1') {
@@ -1354,6 +1424,10 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert.equal((await list()).sessions.find(row => row.thread_id === thread).session_id, session_id);
     const read = { tool: 'ra_read', action: 'read_session', params: { session_id, view: 'summary' } };
     assert.equal((await invoke(read)).error, undefined);
+    const missingKind = await invoke({ ...read, params: { session_id, view: 'settings' } });
+    assert.equal(missingKind.error, 'invalid_kind');
+    assert.deepEqual(missingKind.example?.params, { session_id, view: 'settings', kind: 'model' });
+    assert.equal((await invoke({ ...read, params: missingKind.example.params })).error, undefined);
     assert.equal((await invoke({ ...read, target: src.id })).error, 'target_mismatch');
     assert.equal((await invoke({ ...read, params: { ...read.params, thread_id: thread } })).error, 'invalid_session_ref');
     const message = { tool: 'ra_control', action: 'send_message', params: {
@@ -1467,6 +1541,27 @@ test('agent block retries preserve the original offset and shrink only a timed-o
   for await (const bytes of readPeerBlocks(read, 0, data.length, 'bad digest', {})) buffer.push(bytes);
   assert.deepEqual(calls, [[0, data.length], [0, data.length / 2], [data.length / 2, data.length / 2]]);
   assert.deepEqual(Buffer.concat(buffer), data);
+});
+
+test('prefetched Agent blocks retain ordered digests and retry from the first unread offset', async () => {
+  const { readPeerBlocks } = await import('../../server/http/transfer/peer.mjs');
+  const data = randomBytes(240 * 1024), outputs = [], calls = [];
+  let active = 0, peak = 0;
+  const read = async (offset, length) => {
+    calls.push([offset, length]);
+    peak = Math.max(peak, ++active);
+    try {
+      await delay(offset === 0 ? 10 : 1);
+      if (offset === 0 && length === 96 * 1024) throw Error('transfer_source_unavailable');
+      const bytes = data.subarray(offset, offset + length);
+      return { bytes: bytes.toString('base64'), sha256: sha(bytes) };
+    } finally { active--; }
+  };
+  for await (const bytes of readPeerBlocks(read, 0, data.length, 'bad digest', { limit: 96 * 1024, parallel: 2 }))
+    outputs.push(bytes);
+  assert.equal(peak, 2);
+  assert.deepEqual(calls.slice(0, 4), [[0, 96 * 1024], [96 * 1024, 96 * 1024], [0, 48 * 1024], [48 * 1024, 48 * 1024]]);
+  assert.deepEqual(Buffer.concat(outputs), data);
 });
 
 test('standalone Relay is single-computer and rejects Hub cross-node target fields', async () => {

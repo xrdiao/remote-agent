@@ -106,8 +106,9 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
   const { batchSize = defaultBatchSize, batchMaxWaitMs = defaultBatchMaxWaitMs } = config ?? {};
   let running = false, pending = false, closed = false, batchTimer;
   let advancing = Promise.resolve();
-  const runAdvance = (manual) => {
-    const result = advancing.then(() => advance(manual));
+  // Batch selection, first read and completion update the same coordinator revision.
+  const coordinate = action => {
+    const result = advancing.then(action);
     advancing = result.catch(() => {});
     return result;
   };
@@ -119,7 +120,7 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
       try {
         while (pending && !closed) {
           pending = false;
-          await runAdvance();
+          await coordinate(() => advance());
         }
       } catch (error) {
         console.warn('[ra-feedback] maintainer callback', error.code || error.message);
@@ -222,60 +223,106 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
     pending = true;
   }
 
+  function queueInfo(rows, batch) {
+    const waiting = rows.filter(row => row.kind === 'report' && !row.resolution && !batch?.reports.includes(row.id));
+    const deadline = waiting.reduce((at, row) => Math.min(at, row.at), Infinity) + batchMaxWaitMs;
+    return { pending_count: waiting.length, trigger_count: batchSize, max_wait_ms: batchMaxWaitMs,
+      ...(waiting.length && { deadline_at: deadline }) };
+  }
+
   async function progress(id) {
     const rows = await snapshot();
     const report = rows.find(row => row.id === id && row.kind === 'report');
     if (!report) return;
-    if (report.resolution) return { processing_state: 'resolved' };
+    if (report.resolution) return { processing_state: 'resolved', resolution: {
+      disposition: report.resolution.disposition, summary: report.resolution.summary,
+      ...(Number.isSafeInteger(report.resolvedAt) && { resolved_at: report.resolvedAt }),
+    } };
     if (!config) return { processing_state: 'maintainer_unconfigured' };
     const batch = rows.find(row => row.id === coordinatorId);
-    if (batch?.reports.includes(id))
-      return { processing_state: batch.worker === 'work' ? 'awaiting_work' : batch.taskId ? 'in_maintenance' : 'dispatching' };
-    const waiting = rows.filter(row => row.kind === 'report' && !row.resolution && !batch?.reports.includes(row.id));
-    const oldest = waiting.reduce((at, row) => Math.min(at, row.at), report.at);
-    const deadline = oldest + batchMaxWaitMs;
-    const eligible = waiting.length >= batchSize || Date.now() >= deadline;
+    if (batch?.reports.includes(id)) {
+      if (batch.worker === 'work') return workProgress(batch);
+      return { processing_state: batch.taskId ? 'in_maintenance' : 'dispatching' };
+    }
+    const queue = queueInfo(rows, batch);
+    const due = Date.now() >= queue.deadline_at;
+    const eligible = queue.pending_count >= batchSize || due;
+    const active = batch?.reports.length && batch.worker === 'work' && workProgress(batch);
     return { processing_state: batch?.reports.length ? 'waiting_for_current_batch' : eligible ? 'ready_for_batch' : 'waiting_for_batch',
-      batch: { pending_count: waiting.length, trigger_count: batchSize, max_wait_ms: batchMaxWaitMs,
-        deadline_at: deadline } };
+      batch: { ...queue, ...(active && { deadline_passed: due,
+        current_batch: { processing_state: active.processing_state, ...active.batch } }) } };
+  }
+
+  function workProgress(batch) {
+    const read = Number.isSafeInteger(batch.firstReadAt);
+    return {
+      processing_state: batch.completion ? 'results_received' : read ? 'work_batch_read' : 'awaiting_work',
+      batch: { ready_at: batch.readyAt, ...(read && { first_read_at: batch.firstReadAt }) },
+    };
+  }
+
+  async function workBatch(args, options) {
+    const authorizedWork = () => !closed && !!config?.workPrincipal
+      && options.hubEventOwner === config.workPrincipal && options.authorized?.() === true;
+    if (!authorizedWork()) throw Error('scope_required');
+    if (args.op === 'flush') {
+      if (args.batch_id !== undefined || args.results !== undefined) throw Error('invalid_args');
+      return advance(authorizedWork);
+    }
+    if (args.op === 'status') {
+      if (args.batch_id !== undefined || args.results !== undefined) throw Error('invalid_args');
+      const rows = await snapshot();
+      if (!authorizedWork()) throw Error('device_pairing_revoked');
+      const batch = rows.find(row => row.id === coordinatorId);
+      if (batch && batch.owner !== owner) throw Error('feedback_maintainer_owner_changed');
+      const queue = queueInfo(rows, batch);
+      const now = Date.now();
+      const overdue = queue.pending_count > 0 && now >= queue.deadline_at;
+      const eligible = queue.pending_count >= batchSize || overdue;
+      if (!batch?.reports.length) return { report_count: 0, queue,
+        processing_state: !queue.pending_count ? 'no_pending_feedback' : eligible ? 'ready_for_batch' : 'waiting_for_batch' };
+      if (batch.worker !== 'work' || batch.workPrincipal !== config.workPrincipal) throw Error('scope_required');
+      // Looking up the original batch must not consume it, emit an event or mark it read.
+      return { batch_id: batch.reports[0], report_count: batch.reports.length, ...workProgress(batch),
+        elapsed_ms: Math.max(0, now - batch.readyAt),
+        ...(Number.isSafeInteger(batch.firstReadAt) && { since_first_read_ms: Math.max(0, now - batch.firstReadAt) }),
+        queue: { ...queue, deadline_passed: overdue, ready_after_current: eligible } };
+    }
+    if (!args.batch_id) throw Error('invalid_args');
+    const rows = await snapshot();
+    if (!authorizedWork()) throw Error('device_pairing_revoked');
+    const batch = rows.find(row => row.id === coordinatorId);
+    const lastCompletion = batch?.lastWork?.id === args.batch_id ? batch.lastWork.completion : undefined;
+    const current = batch?.worker === 'work' && batch.workPrincipal === config.workPrincipal && batch.reports[0] === args.batch_id;
+    if (!current && !lastCompletion) throw Error('feedback_batch_not_found');
+    if (args.op === 'read') {
+      if (!current || batch.completion) return { batch_id: args.batch_id, processing_state: 'results_received' };
+      // A read is evidence of retrieval, not a lease or a liveness signal.
+      const opened = Number.isSafeInteger(batch.firstReadAt) ? batch
+        : { ...batch, revision: batch.revision + 1, firstReadAt: Date.now() };
+      if (opened !== batch) await save(opened);
+      if (!authorizedWork()) throw Error('device_pairing_revoked');
+      return { batch_id: args.batch_id, ...workProgress(opened), project_path: batch.project, settings: batch.settings,
+        prompt: batch.prompt, feedback_ids: batch.reports };
+    }
+    if (args.op !== 'complete' || !Array.isArray(args.results)) throw Error('invalid_args');
+    const completion = Object.fromEntries(args.results.map(({ id, disposition, summary }) => [id, { disposition, summary: summary.trim() }]));
+    const prior = current ? batch.completion : lastCompletion;
+    const expected = current ? batch.reports : Object.keys(prior);
+    if (args.results.length !== expected.length || expected.some(id => !Object.hasOwn(completion, id)
+        || !resultKinds.has(completion[id].disposition) || !completion[id].summary))
+      throw Error('invalid_args');
+    const ordered = Object.fromEntries(expected.map(id => [id, completion[id]]));
+    if (prior && expected.some(id => prior[id].disposition !== ordered[id].disposition || prior[id].summary !== ordered[id].summary))
+      throw Error('operation_id_conflict');
+    if (!prior) await save({ ...batch, revision: batch.revision + 1, completion: ordered });
+    wake();
+    return { batch_id: args.batch_id, report_count: expected.length, processing_state: 'results_received' };
   }
 
   const service = {
     progress,
-    async workBatch(args, options) {
-      const authorizedWork = () => !closed && !!config?.workPrincipal
-        && options.hubEventOwner === config.workPrincipal && options.authorized?.() === true;
-      if (!authorizedWork()) throw Error('scope_required');
-      if (args.op === 'flush') {
-        if (args.batch_id !== undefined || args.results !== undefined) throw Error('invalid_args');
-        return runAdvance(authorizedWork);
-      }
-      if (!args.batch_id) throw Error('invalid_args');
-      const rows = await snapshot();
-      if (!authorizedWork()) throw Error('device_pairing_revoked');
-      const batch = rows.find(row => row.id === coordinatorId);
-      const lastCompletion = batch?.lastWork?.id === args.batch_id ? batch.lastWork.completion : undefined;
-      const current = batch?.worker === 'work' && batch.workPrincipal === config.workPrincipal && batch.reports[0] === args.batch_id;
-      if (!current && !lastCompletion) throw Error('feedback_batch_not_found');
-      if (args.op === 'read') {
-        if (!current || batch.completion) return { batch_id: args.batch_id, processing_state: 'results_received' };
-        return { batch_id: args.batch_id, processing_state: 'awaiting_work', project_path: batch.project, settings: batch.settings,
-          prompt: batch.prompt, feedback_ids: batch.reports };
-      }
-      if (args.op !== 'complete' || !Array.isArray(args.results)) throw Error('invalid_args');
-      const completion = Object.fromEntries(args.results.map(({ id, disposition, summary }) => [id, { disposition, summary: summary.trim() }]));
-      const prior = current ? batch.completion : lastCompletion;
-      const expected = current ? batch.reports : Object.keys(prior);
-      if (args.results.length !== expected.length || expected.some(id => !Object.hasOwn(completion, id)
-          || !resultKinds.has(completion[id].disposition) || !completion[id].summary))
-        throw Error('invalid_args');
-      const ordered = Object.fromEntries(expected.map(id => [id, completion[id]]));
-      if (prior && expected.some(id => prior[id].disposition !== ordered[id].disposition || prior[id].summary !== ordered[id].summary))
-        throw Error('operation_id_conflict');
-      if (!prior) await save({ ...batch, revision: batch.revision + 1, completion: ordered });
-      wake();
-      return { batch_id: args.batch_id, report_count: expected.length, processing_state: 'results_received' };
-    },
+    workBatch: (args, options) => coordinate(() => workBatch(args, options)),
     async accept(device, args, options) {
       const description = args.description?.trim();
       if (!description) throw Error('invalid_args');

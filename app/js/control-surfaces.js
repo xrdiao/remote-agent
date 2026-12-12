@@ -155,7 +155,7 @@
   function colors(g) {
     const style=getComputedStyle(document.documentElement);
     const rgb=key=>engine.resolveColor(style.getPropertyValue(key).trim()).slice(0,3);
-    return {base:rgb('--bg'),color:rgb(g.seg?'--s2':'--s1'),panel:rgb('--s1')};
+    return {base:rgb('--ra-lens'),color:rgb(g.seg?'--ra-lens-selected':'--ra-lens-surface'),panel:rgb('--ra-lens-surface')};
   }
   function markBackground(r) {
     if (!r.g.backdrop || !enabled()) return;

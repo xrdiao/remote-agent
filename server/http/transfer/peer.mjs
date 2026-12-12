@@ -33,16 +33,27 @@ function transferStatus(device, id) {
 }
 
 export async function* readPeerBlocks(read, offset, end, invalid = '源电脑分块校验失败，请继续原传输', window) {
-  for (; offset < end;) {
-    const length = Math.min(window?.limit || HUB_TRANSFER_BLOCK, end - offset);
-    let data;
-    try { data = await read(offset, length); }
-    catch (error) {
+  const pending = [];
+  let next = offset;
+  const parallel = window?.parallel ?? 1;
+  while (offset < end) {
+    while (pending.length < parallel && next < end) {
+      const start = next, length = Math.min(window?.limit || HUB_TRANSFER_BLOCK, end - start);
+      const outcome = Promise.resolve().then(() => read(start, length)).then(data => ({ data }), error => ({ error }));
+      pending.push({ length, outcome });
+      next += length;
+    }
+    const { length, outcome } = pending.shift();
+    const { data, error } = await outcome;
+    if (error) {
       if (!window || error.message !== 'transfer_source_unavailable' || length <= 32 * 1024) throw error;
+      await Promise.all(pending.map(block => block.outcome));
+      pending.length = 0;
+      next = offset;
       window.limit = Math.max(32 * 1024, Math.floor(length / 2));
       continue;
     }
-    const bytes = typeof data?.bytes === 'string' && Buffer.from(data.bytes, 'base64');
+    const bytes = Buffer.isBuffer(data?.bytes) ? data.bytes : typeof data?.bytes === 'string' && Buffer.from(data.bytes, 'base64');
     if (!bytes || bytes.length !== length || createHash('sha256').update(bytes).digest('hex') !== data.sha256)
       throw Error(invalid);
     yield bytes;

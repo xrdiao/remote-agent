@@ -3,7 +3,7 @@ import { readScope } from '../../../read-scope.mjs';
 import { routingEffort } from '../../../core/driver.mjs';
 import { CODEX_BACKEND, codexBackend } from '../app-server/state.mjs';
 import { readCodexBackendModels, readCodexBackendSpeedOptions } from '../ui/model-settings.mjs';
-import { preflightCodexCreate, readCodexRoutingSettings } from './task-settings.mjs';
+import { inspectCodexTaskSettings, preflightCodexCreate, readCodexRoutingSettings } from './task-settings.mjs';
 import { cancelExactCodexBackendTurn, prepareCodexBackendInteraction,
   readCodexBackendOccupancy, readCodexBackendTaskProgress } from './task-native.mjs';
 
@@ -41,6 +41,22 @@ export function codexRouteReadback(row, target, actual, readFailed) {
     waiting: state.waiting === 'queue' ? 'queue' : state.waiting ? 'approval_or_input' : 'none',
     ...(row.windowId === CODEX_BACKEND && actual?.routingEvidence ? { native: actual.routingEvidence } : {}),
   };
+}
+
+export async function codexSettingsCheck(task) {
+  const client = codexBackend.client;
+  await client.connect();
+  const native = task.thread_id && await codexBackend.readModelState(task.thread_id);
+  if (task.thread_id && (!native || task.window_id !== CODEX_BACKEND)) return { state: 'unobserved' };
+  return inspectCodexTaskSettings(task, {
+    async readConfig(cwd) {
+      const { config } = await client.request('config/read', { cwd, includeLayers: false });
+      return { ...config, ...(native?.settings?.modelProvider && { model_provider: native.settings.modelProvider }),
+        ...(native?.settings?.model && { model: native.settings.model }) };
+    },
+    readModels: provider => readCodexBackendModels(client, provider),
+    readSpeed: model => readCodexBackendSpeedOptions(client, model),
+  });
 }
 
 export function codexTaskEnvironment() {

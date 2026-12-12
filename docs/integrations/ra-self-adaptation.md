@@ -2,9 +2,9 @@
 
 遇到真实的 RA 缺陷或交互摩擦时，调用 `ra_control` 的 `feedback`，传 `description` 和稳定的 `client_request_id`。在 Hub 上，仅有一台已授权的反馈维护节点时可以省略 `target`。RA 收集同一身份近期的操作引用、目标及版本信息，反馈正文由提交者自由描述。
 
-返回的 `feedback_id` 与原写回执关联。按 `next_call` 订阅既有事件流。Hub 通过 `pull_events` 返回 `feedback.resolved`，直连 Relay 同时支持既有的拉取与 webhook 订阅。结果保留候选、已解释、同一问题与阻塞状态。候选交付的状态不会替代正式发布。
+返回的 `feedback_id` 与原写回执关联。`next_call_kind=pull_subscription` 表示 `next_call` 只建立供 `pull_events` 读取的订阅，不会唤醒 Work。按原 ID 调用 `operation_status` 也能取回未结反馈的订阅参数。Hub 通过 `pull_events` 返回 `feedback.resolved`，直连 Relay 同时支持既有的拉取与 webhook 订阅。结果保留候选、已解释、同一问题与阻塞状态。候选交付的状态不会替代正式发布。
 
-提交回执和按同一 ID 查询的 `operation_status` 同时给出 `result.processing_state`。提交成功后，`waiting_for_batch` 表示正在凑批，`ready_for_batch` 表示已满足阈值，`waiting_for_current_batch` 表示在等当前维护批结束，`dispatching` 表示已选入批次，`in_maintenance` 表示已绑定维护任务，`resolved` 表示已有处理结果。未配置维护者时返回 `maintainer_unconfigured`。暂时无法读取处理进度时显示 `accepted`。等待状态下的 `batch` 提供当前待处理数、触发条数、最长等待毫秒数，以及该批最早反馈的等待截止时间（Unix 毫秒）。
+提交回执和按同一 ID 查询的 `operation_status` 同时给出 `result.processing_state`。提交成功后，`waiting_for_batch` 表示正在凑批，`ready_for_batch` 表示已满足阈值，`waiting_for_current_batch` 表示在等当前维护批结束，`dispatching` 表示已选入批次，`in_maintenance` 表示已绑定维护任务，`resolved` 表示已有处理结果。未配置维护者时返回 `maintainer_unconfigured`。暂时无法读取处理进度时显示 `accepted`。凑批时的 `batch` 提供当前待处理数、触发条数、最长等待毫秒数，以及该批最早反馈的等待截止时间（Unix 毫秒）。
 
 ## 维护任务配置
 
@@ -31,7 +31,20 @@ Core 在同一事务内写入反馈和事件。待处理反馈达到 5 条，或
 
 ## Work 维护与原会话回传
 
+维护端和反馈人可沿原反馈 ID 用 `operation_status` 查看处理阶段。外层 `SUCCEEDED` 只表示反馈提交成功。Work 批次中，`batch.ready_at` 和 `batch.first_read_at` 是 Unix 毫秒时间戳。
+
+| `result.processing_state` | 可确认的进展 |
+| --- | --- |
+| `awaiting_work` | 已生成批次，尚无首次读取记录。旧版运行期间没有记录首次读取的时间。 |
+| `work_batch_read` | RA 已处理维护主体的首次批次读取，保留首次读取时间。手动查询也可以产生这条记录，不能据此推断某个 Work 会话仍在执行。 |
+| `results_received` | 维护结果已提交，正在逐条写回。 |
+| `resolved` | 该条结果已存储，查看 `resolution.disposition` 和 `resolution.summary` 判断交付情况。 |
+
 在承担维护任务的 Relay 配置 `selfAdaptation.workPrincipal`，值为已有控制授权的 Hub OAuth 主体 ID。批次就绪时发布持久事件 `feedback.batch_ready`，维护 Work 用 `ra_control feedback_batch` 读取 `batch_id`，执行该批任务，再按每个原始反馈 ID 提交一次结果。重复提交相同结果会沿原批次收口。
+
+维护会话中断后，在原节点用新的 `client_request_id` 调用 `ra_control feedback_batch`，传 `op: "status"`。该操作返回当前批次、首次读取时间、等待队列和到期情况，不标记已读、不再次发事件。相同请求键返回原查询回执。确认需要接手后用 `next_call` 按原 `batch_id` 读取，再用原反馈 ID 提交结果。`results_received` 表示已收到整批结果，无需重做。
+
+上一批未完成时，后续反馈的 `operation_status` 在 `batch.current_batch` 里显示阻塞批次的进度和时间，`batch.deadline_passed` 表示排队反馈的最早期限已过。首次读取不能证明维护者仍在执行，排队超时也不触发重复派发。
 
 需要提前处理时，使用已配置的 Work 维护主体在固定 Hub 调用 `ra_control feedback_batch`，传 `op: "flush"` 和稳定的 `client_request_id`。有待处理反馈时立即创建一批，并发出正常的 `feedback.batch_ready`。回执返回本批 ID 和条数。已有活动批次时返回该批 ID，空队列时返回 `no_pending_feedback`。常规计数和等待阈值照常生效，调用无需重启 Relay。
 

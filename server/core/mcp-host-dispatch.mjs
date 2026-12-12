@@ -16,7 +16,7 @@ import { checkLateReceipt } from './late-receipts.mjs';
 import { operationLocks as locks, readHostOperationStatus, reconcileLateSend, reconcileSendReceipt } from './host-operation-status.mjs';
 import { listDispatchCapacity } from './dispatch-capacity.mjs';
 import { diagnosticEvent, readTaskDiagnostics, withTaskDiagnostic } from '../agent/task-diagnostics.mjs';
-import { discoverNativeApps, sendNativeMessage, controlNativeSession } from './native-apps.mjs';
+import { checkNativeTaskSettings, discoverNativeApps, sendNativeMessage, controlNativeSession } from './native-apps.mjs';
 
 import { getValidDevice, operationFence, operationMatches, operationReceipt, readOwnedOperation, readCurrentOperation as record,
   writeCurrentOperation as persist, persistOperationOutcome } from './operation-receipt.mjs';
@@ -172,7 +172,7 @@ async function exec(device,name,args,options) {
     });
   }
   if (name === 'list_app_capabilities') {
-    const { detail, app, include_sessions = false, include_models = false } = args;
+    const { detail, app, include_sessions = false, include_models = false, settings_check } = args;
     if (include_models && !app) throw Error('invalid_args');
     const catalog = await discoverNativeApps(device.id, workspaceAllowsSession, undefined, app ? [app] : undefined,
       { view: detail ? 'detail' : 'summary', includeSessions: include_sessions, signal: options?.signal });
@@ -189,7 +189,11 @@ async function exec(device,name,args,options) {
       entry.dispatch = { ...counts, dispatchable };
     }
     const models = include_models ? await nativeModelCatalog(app) : undefined;
-    return { ...catalog, ...(options?.selectedProject && { workspace: options.selectedProject }), ...(models && { models }) };
+    const settings = settings_check && await checkNativeTaskSettings({
+      ...settings_check, app, project: options?.selectedProject?.root,
+    });
+    return { ...catalog, ...(args.project_path !== undefined && options?.selectedProject && { workspace: options.selectedProject }),
+      ...(models && { models }), ...(settings && { settings_check: { app, ...settings } }) };
   }
   const controlAuth={scope:'ra:control',allowSession:workspaceAllowsSession,clientRequestId:options?.clientRequestId,
     assertDevice:()=>getValidDevice(device.id)};

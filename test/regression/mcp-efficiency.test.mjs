@@ -176,6 +176,7 @@ test('run_command isolates stdout and stderr, preserves exit code, and never rep
   const args = { cwd: dir, command: "printf 'one\\n'; printf 'error\\n' >&2; printf x >> marker; exit 7", client_request_id: 'short-once' };
   const first = await good('control', 'run_command', args);
   assert.deepEqual({ ...first.result, duration_ms: 0 }, { stdout: 'one\n', stderr: 'error\n', exit_code: 7,
+    tracking_scope: 'shell', shell_exit_observed: true, exit_signal: null, termination_reason: 'exit',
     timed_out: false, duration_ms: 0, stdout_truncated: false, stderr_truncated: false, process_state: 'failed' });
   assert(first.result.duration_ms >= 0);
   const same = await good('control', 'run_command', args);

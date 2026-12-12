@@ -193,7 +193,7 @@ export async function readTransferRange(ticket, peer, offset, length) {
 }
 
 
-export async function readAgentTransferSource(deviceId, peer, actor, read, authorized, signal) {
+export async function readAgentTransferSource(deviceId, peer, actor, read, authorized, signal, { binary = false } = {}) {
   const check = () => {
     signal?.throwIfAborted();
     if (!authorized() || !listDevices().some(device => device.id === deviceId && !needsTotp(device)))
@@ -238,7 +238,7 @@ export async function readAgentTransferSource(deviceId, peer, actor, read, autho
           received += bytesRead;
         }
         await verify();
-        return { bytes: bytes.toString('base64'), sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+        return { bytes: binary ? bytes : bytes.toString('base64'), sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
       }
       const sha256 = grant?.agent.sha256 ?? await hashTransferFile(handle, stat, { signal, check });
       await verify();

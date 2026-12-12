@@ -12,6 +12,7 @@ import { agyOverview } from '../../server/drivers/agy/overview.mjs';
 import { claudeOverviewHooks } from '../../server/drivers/claude/overview.mjs';
 import { claudeCode } from '../../server/drivers/claude/state.mjs';
 import { fusionState, fusionProject, newFusionRun } from '../../server/fusion/state.mjs';
+import { readFusion } from '../../server/fusion/mcp-host.mjs';
 import { fusionControllerView } from '../../server/fusion/presenter.mjs';
 import { FusionRunner } from '../../server/fusion/runner.mjs';
 import { fusionTargets } from '../../server/project-windows.mjs';
@@ -141,4 +142,28 @@ test('stopping one work keeps other prompts, and stopping the whole Fusion works
   assert.equal(run.works[1].planId, '');
   assert.deepEqual(run.questions.map(row => row.id), ['history-question']);
   assert.equal(fusionControllerView(run).overview.state, 'err');
+});
+
+test('a different main attempt in the same run cannot turn a delivered work into a reconcile request', async () => {
+  const a = randomUUID(), b = randomUUID(), c = randomUUID(), attempt = randomUUID();
+  const { run } = workspace({ projectScoped: true, status: 'waiting',
+    works: [a, b, c].map(id => ({ id, status: id === a ? 'completed' : 'running', title: id, plans: [], deliveries: [] })),
+    attempts: [{ id: attempt, kind: 'main', app: 'agy', workId: b, workExecutions: [{ workId: c }],
+      status: 'unknown', submission: 'accepted', native: { turnId: 'other-work' } }],
+  }, 'agy', randomUUID());
+  const read = work_id => readFusion({ id: 'fixture-owner' }, { run_id: run.id, work_id });
+  const delivered = await read(a);
+  assert.equal(delivered.run_status, 'waiting');
+  assert.equal(delivered.work_id, a);
+  assert.equal(delivered.work_status, 'completed');
+  assert.equal(delivered.work_phase, 'delivered');
+  assert.deepEqual(delivered.main_activity, []);
+  assert.equal(delivered.next_call, undefined);
+  for (const id of [b, c]) {
+    const pending = await read(id);
+    assert.equal(pending.work_phase, 'blocked');
+    assert.equal(pending.main_activity[0].attempt_id, attempt);
+    assert.equal(pending.main_activity[0].work_id, id);
+    assert.equal(pending.next_call.arguments.params.op, 'reconcile');
+  }
 });

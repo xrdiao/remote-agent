@@ -76,12 +76,11 @@ const RaCoreUI = (() => {
     return body;
   }
 
-  async function snapshot(owner, signal, originId = '') {
-    const data = await get(owner, 'snapshot' + (originId ? '?' + new URLSearchParams({ originId }) : ''), signal);
+  async function snapshot(owner, signal) {
+    const data = await get(owner, 'snapshot', signal);
     if (data.version !== 1 || !Array.isArray(data.nodes) || !data.nodes.some(node => node.kind === 'local' && node.id === owner.id)
-      || !Array.isArray(data.origins) || !Array.isArray(data.activations)) throw fail('invalid_snapshot');
-    return { ...data, origins: data.origins.filter(row => ownOrigin(owner, row)),
-      activations: data.activations.filter(row => row.originId === originId) };
+      || !Array.isArray(data.origins)) throw fail('invalid_snapshot');
+    return { ...data, origins: data.origins.filter(row => ownOrigin(owner, row)) };
   }
 
   function originHistory(owner, found) {
@@ -119,25 +118,11 @@ const RaCoreUI = (() => {
         const next = state.origins.find(row => row.id === state.originId)
           || current || state.origins[0];
         if (next) loadWork(state, next.id);
-      } else {
-        let scoped = data, accessOrigin = null;
-        if (current) {
-          try {
-            scoped = await snapshot(owner, controller.signal, current.id);
-            if (selectedOrigin(scoped.origins, binding.app, binding.thread)?.id !== current.id) throw fail('origin_stale');
-            accessOrigin = current;
-          } catch (error) {
-            if (error.code !== 'origin_unavailable') throw error;
-          }
-        }
-        if (view !== state || controller.signal.aborted) return;
-        state.data = scoped;
-        state.accessOrigin = accessOrigin;
-      }
+      } else state.data = data;
     } catch (error) {
       if (!controller.signal.aborted) {
         snapshots.delete(cacheKey);
-        state.data = state.accessOrigin = null;
+        state.data = null;
         state.error = errorText(error);
       }
     } finally {
@@ -264,13 +249,13 @@ const RaCoreUI = (() => {
     const records = view?.workLoading ? 'loading' : view?.workError ? 'error' : 'ready';
     return html`<section key="ra-work" class="ra-section" data-ra-work=${viewState()} data-ra-records=${records} data-ra-source=${view?.id || ''}
       aria-labelledby="ra-work-title">
-      ${heading('ra-work-title', '关联跨设备操作')}
+      ${heading('ra-work-title', '跨设备操作记录')}
       ${status && html`<${Markup} as="div" content=${status}/>`}${picker}
       ${view?.workLoading && html`<p class="ra-status" role="status">${tr('正在读取操作记录…')}</p>`}
       ${view?.workError && html`<p class="ra-status ra-error" role="status">${view.workError}</p>`}
       ${operations.length ? html`<div class="ra-grid ra-receipts">${operations.map(rowCard)}</div>`
         : !status && !view?.workLoading && !view?.workError && html`<p class="ra-status" role="status">
-          ${tr(origins.length ? '这个会话暂无关联操作。' : '暂无可读取的原会话。打开概览中的会话卡片以查看跨设备操作。')}
+          ${tr(origins.length ? '这个会话暂无关联操作。' : '暂无可读取的历史回执。')}
         </p>`}
     </section>`;
   }
@@ -289,13 +274,6 @@ const RaCoreUI = (() => {
     }).join('')}</ul>` : '';
   }
 
-  function activationInfo(row) {
-    if (!row) return tr('远端授权待核验');
-    const state = row.state === 'active' && row.expiresAt <= Date.now() ? 'expired' : row.state;
-    return [tr(labels[state] || '状态待确认'), `${tr('授权核验')} ${displayTime(row.grantVerifiedAt)}`,
-      `${tr('到期')} ${displayTime(row.expiresAt)}`, `${tr('用量')} ${row.uses}/${row.maxUses}`].join(' · ');
-  }
-
   function deviceInfo(id, entries = ovList) {
     const entry = entries.find(row => row.id === id), node = view?.data?.nodes.find(row => row.id === id);
     const link = entry?.c && linkForComputerKey(entry.c.key);
@@ -309,20 +287,12 @@ const RaCoreUI = (() => {
     return { id, entry, node, state, availability, platform, overview, name: nodeName(id, entries) };
   }
 
-  function deviceWorkspaces({ id, node }) {
-    const workspaces = node?.workspaces || [];
-    if (!workspaces.length) {
-      return view?.data && id !== view.id ? `<p data-ra-registration="unregistered">${tr('远端工作区')} · ${stateBadge('unregistered')}</p>` : '';
-    }
-    return workspaces.map(workspace => {
-      const activation = view.data.activations.find(row => row.nodeId === id && row.workspaceId === workspace.id);
-      const registered = workspace.state === 'registered';
-      return `<div class="ra-workspace" data-ra-workspace="${esc(workspace.id)}" data-ra-registration="${registered ? 'registered' : 'unavailable'}">
-        <p>${tr('远端工作区')} · ${tr(registered ? '已登记' : '不可用')}</p>
-        <p class="ovRaw">${esc(workspace.id)}</p>
-        ${capabilities(workspace.capabilities, !registered)}${message(activationInfo(activation))}
-        ${activation?.actions.length ? message(activation.actions.map(actionLabel).join(' · ')) : ''}</div>`;
-    }).join('');
+  function hubAccess(entry) {
+    if (!entry?.c?.hub) return '';
+    const row = globalThis.RaBridge.readHubGraph()?.computers.find(row => row.id === entry.id);
+    const label = row?.effective_access === 'none' || row?.inbound === 'off' ? '不可用'
+      : entry.c.hubReadOnly ? '只读' : row?.effective_access === 'control' ? '可控' : '待核验';
+    return 'Hub · ' + tr(label);
   }
 
   function deviceChips(device) {
@@ -342,9 +312,9 @@ const RaCoreUI = (() => {
   }
 
   function deviceCard(device, sourceCard = false) {
-    const { html, Markup } = globalThis.RaBridge?.overviewViews;
+    const { html } = globalThis.RaBridge?.overviewViews;
     const { id, node, name, state, availability, platform, entry } = device;
-    const workspace = deviceWorkspaces(device);
+    const access = hubAccess(entry);
     const retry = state === 'auth' ? ['auth', '重新授权'] : state === 'offline' && entry?.c ? ['retry', '重新连接'] : null;
     const control = (event, label, dialog = true, cls = 'ra-control') => html`
       <button type="button" class=${cls} data-ov=${event} data-id=${id} aria-haspopup=${dialog ? 'dialog' : null}>${label}</button>`;
@@ -355,16 +325,13 @@ const RaCoreUI = (() => {
         <span class="ra-label" data-state=${state}>${tr(labels[state] || '状态待确认')}</span>
       </div>
       ${node?.kind === 'local' && deviceChips(device)}
-      ${node?.workspaces?.length ? html`<details class="ra-device-workspaces">
-        <summary>${tr('远端工作区')} · ${node.workspaces.length}${state === 'online' && node.kind === 'peer' ? ' · ' + ovT('跨机已连') : ''}</summary>
-        <${Markup} as="div" content=${workspace}/>
-      </details>` : workspace && html`<${Markup} as="div" content=${workspace}/>`}
+      ${access && html`<p class="ra-status">${access}</p>`}
       <div class="ra-controls">
 
         ${sourceCard && control('ra-phone', tr('手机控制'), true, 'ra-control ra-primary')}
         ${retry && control(retry[0], tr(retry[1]), false)}
         ${control('ra-device-detail', tr('查看详情'))}
-        ${node?.workspaces?.length > 0 && control('ra-device-scope', tr('Scope / Armed'))}
+        ${access && control('ra-hub', tr('打开 Hub 管理'))}
         ${sourceCard && control('ra-graph', ovT('图形视图 ↗'), false, 'ra-control ra-graph-jump')}
       </div>
     </article>`;
@@ -425,10 +392,12 @@ const RaCoreUI = (() => {
       </article>
       ${caps.length ? `<article class="ra-card"><strong>${esc(tr('本机能力'))}</strong>
         ${capabilities(caps, availability === 'unavailable')}</article>` : ''}
-      <article class="ra-card"><strong>${esc(tr('工作区与权限'))}</strong>
-        ${node?.knownIncomingGrants > 0 ? message(`${tr('本机发出的授权')} · ${node.knownIncomingGrants}`) : ''}
-        ${deviceWorkspaces(device)}
-        <div class="ra-controls">${detailButton('scope', '查看 Scope / Armed')}</div></article>`);
+      ${entry?.c?.hub || id === view?.id ? `<article class="ra-card"><strong>${esc(tr('工作区与权限'))}</strong>
+        ${entry?.c?.hub ? message(hubAccess(entry)) : ''}
+        <div class="ra-controls">
+          ${entry?.c?.hub ? detailButton('hub', '打开 Hub 管理') : ''}
+          ${id === view?.id ? detailButton('scope', '手机限时远控（Armed）') : ''}
+        </div></article>` : ''}`);
     page.addEventListener('click', event => {
       switch (event.target.closest('[data-ra-device-action]')?.dataset.raDeviceAction) {
         case 'diagnose': showConnectionDetails(id); return checkComputerConnection(id);
@@ -436,30 +405,20 @@ const RaCoreUI = (() => {
         case 'reconnect': closeSheet(); return reconnectComputer(id);
         case 'files': return openComputerFiles(id);
         case 'terminal': closeSheet(); return openComputerTerminal(id);
+        case 'hub': return globalThis.RaBridge.openHubManagement();
         case 'scope': return deviceScope(device);
       }
     });
   }
 
   function deviceScope(device) {
-    const { id, name } = device;
+    const { id } = device;
     if (!device.entry && !device.node) return;
     const sourceId = view?.id;
     const isSource = sourceId === id;
     const canManage = ovList.some(entry => entry.id === sourceId && entry.c && !entry.foreign);
     const nativePhone = isSource && canManage && typeof window.AgentRemoteApp?.openPhoneControl === 'function';
-    const targets = isSource
-      ? (view?.data?.nodes || []).filter(node => node.workspaces?.length)
-      : [];
-    const workspaces = isSource ? targets.map(node => `<div class="ra-scope-workspace"><h4 class="ovRaw">${esc(nodeName(node.id))}</h4>
-      ${deviceWorkspaces({ id: node.id, node })}</div>`).join('') : deviceWorkspaces(device);
-    const page = devicePage('ra-device-scope', tr('Scope / Armed'), () => deviceDetail(id), `
-      <article class="ra-card"><strong>${esc(tr('电脑工作区权限'))}</strong>
-        <p class="ovRaw">${esc(name)}</p>
-        ${viewStatus()}
-        ${view?.accessOrigin ? message(`${tr('激活所属会话')} · ${ref(view.accessOrigin)}`) : ''}
-        ${workspaces || (view?.data ? message(tr('暂无已登记的远端工作区。')) : '')}
-        </article>
+    const page = devicePage('ra-device-scope', tr('手机控制'), () => deviceDetail(id), `
       ${isSource ? `<article class="ra-card"><strong>${esc(tr('手机限时远控（Armed）'))}</strong>
         ${message(tr('请在被控 Android 手机查看限时远控状态和到期时间。'))}
         <div class="ra-controls">
@@ -540,5 +499,5 @@ const RaCoreUI = (() => {
     return JSON.parse(JSON.stringify({ id, level, loading, error, data, originId, operations, workLoading, workError }));
   }
 
-  return { sync, work, devices, deviceDetail, deviceScope: id => deviceScope(deviceInfo(id)), refresh, selectOrigin, operation, readSnapshot };
+  return { sync, work, devices, deviceDetail, refresh, selectOrigin, operation, readSnapshot };
 })();

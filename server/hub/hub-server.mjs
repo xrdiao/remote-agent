@@ -13,7 +13,7 @@ import { nativeDirectory } from './native.mjs';
 import { createMobileGateway } from './mobile-gateway.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
 import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
-  hubDigest, hubPacket, hubSecret, hubUnknown, isDesktopAction, signHubFrame, validComputerId,
+  decodeHubTransferBlock, encodeHubTransferBlock, hubDigest, hubPacket, hubSecret, hubUnknown, isDesktopAction, signHubFrame, validComputerId,
   validOperationId, validTransferRead, verifyHubFrame } from './protocol.mjs';
 
 const buildView = value => value && typeof value.package_version === 'string'
@@ -32,7 +32,8 @@ function discoveredCapabilities(capabilities) {
     return Array.isArray(value) && value.length <= 128 ? [...new Set(value.filter(action => isDesktopAction(action) && allowed.has(action)))] : [];
   };
   return { ra_read: listed('ra_read'), ra_control: listed('ra_control'), receipt_lookup: true,
-    ...(capabilities?.agent_transfer === true && { agent_transfer: true }),
+    ...(capabilities?.agent_transfer === true && { agent_transfer: true,
+      ...(capabilities.agent_transfer_binary === true && { agent_transfer_binary: true }) }),
     canonical_write: capabilities?.canonical_write === true,
     ...(capabilities?.feedback_maintainer === true && { feedback_maintainer: true }),
     file_transfer: capabilities?.file_transfer === true,
@@ -200,7 +201,15 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
     send(ws, { type: 'challenge', protocol_version: HUB_VERSION, nonce });
     ws.on('message', async (raw, binary) => {
       if(closing)return;
-      if (binary) return close(4400, 'invalid_frame');
+      if (binary) {
+        if (!peer?.capabilities.agent_transfer_binary || connection(peer.id) !== peer)
+          return close(4400, 'invalid_frame');
+        const block = decodeHubTransferBlock(raw);
+        if (!block) return close(4400, 'invalid_frame');
+        const settle = peer.pending.get(block.request_id);
+        if (settle?.transferLength === block.data.bytes.length) settle(block);
+        return;
+      }
       try {
         const frame = JSON.parse(raw.toString());
         if (peer) {
@@ -352,16 +361,22 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
               actorRef = actor ? hubDigest(JSON.stringify([peer.key,actor.event_owner??actor.client]))
                 : frame.delegation ? hubDigest(JSON.stringify([peer.key,router.authority.decode(frame.delegation)?.subject.id])) : hubDigest(peer.key);
             }
-            if (!source?.capabilities.file_transfer || read.agent && !source.capabilities.agent_transfer || peer.transferReads >= 4)
+            if (!source?.capabilities.file_transfer || read.agent && !source.capabilities.agent_transfer || peer.transferReads >= 8)
               return reply({ error: read.agent ? 'transfer_source_unavailable' : '源电脑离线、未授权传输或正忙' });
+            const binary = peer.capabilities.agent_transfer_binary && source.capabilities.agent_transfer_binary
+              && read.agent === 'data' && Number.isInteger(read.offset);
             peer.transferReads++;
             try {
-              const result = await source.request({ destination: peer.id, read, ...(actorRef && { actorRef }) }, undefined, 'transfer_read');
+              const result = await source.request({ destination: peer.id, read, ...(actorRef && { actorRef }),
+                ...(binary && { binary: true }) }, undefined, 'transfer_read');
               if (!result || connection(computer_id) !== source)
                 return reply({ error: read.agent ? 'transfer_source_unavailable' : '未收到源电脑传输回执' });
               if (read.agent && !agentAuthorized()) return reply({ error: 'transfer_authorization_lost' });
               const { data, error } = result;
-              return reply(error ? { error } : { data });
+              if (error) return reply({ error });
+              if (!binary) return reply({ data });
+              if (!Buffer.isBuffer(data?.bytes)) return reply({ error: 'transfer_source_unavailable' });
+              return ws.send(encodeHubTransferBlock(request_id, data));
             } finally { peer.transferReads--; }
           }
           if (frame.type !== 'result' || !peer.pending.has(frame.request_id)) return;
@@ -475,6 +490,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
               settle.detail = frame.arguments?.params?.detail === true;
               settle.response = response;
             }
+            if (purpose === 'transfer_read' && frame.binary) settle.transferLength = frame.read.length;
             queue.set(request_id, settle);
             signal?.addEventListener('abort', abort, { once: true });
             try { ws.send(wire); }

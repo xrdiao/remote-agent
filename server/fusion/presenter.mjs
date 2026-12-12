@@ -69,7 +69,7 @@ function fusionWorkPhase(run, work, tasks, attention) {
   if (['stopped', 'stopping'].includes(work.status)) return work.status;
   if (work.status === 'awaiting_user' || attention.some(row => !row.workId || row.workId === work.id)) return 'awaiting_input';
   if (tasks.some(task => task.status === 'unknown')
-      || run.attempts.some(attempt => attempt.kind === 'main' && attempt.workId === work.id && attempt.status === 'unknown'))
+      || run.attempts.some(attempt => attempt.kind === 'main' && attempt.status === 'unknown' && !attempt.endedAt && fusionAttemptWorkIds(run, attempt).includes(work.id)))
     return 'blocked';
   if (tasks.some(task => ['queued', 'preparing', 'submitting', 'running', 'stopping'].includes(task.status))) return 'executing';
   if (run.status === 'blocked') return 'blocked';

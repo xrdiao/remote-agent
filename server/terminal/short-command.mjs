@@ -75,8 +75,8 @@ export async function runShortCommand(shell, env, { cwd, command, timeoutMs = co
     });
     const stdout = capture(child.stdout), stderr = capture(child.stderr);
     return await new Promise((resolve, reject) => {
-      let timer, cleanupTimer, timedOut = false, aborted = false, finished = false;
-      const finish = (exitCode, error) => {
+      let timer, cleanupTimer, timedOut = false, aborted = false, finished = false, exitedBeforeTimeout = false;
+      const finish = (exitCode, exitSignal, error) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
@@ -85,9 +85,12 @@ export async function runShortCommand(shell, env, { cwd, command, timeoutMs = co
         if (aborted) return reject(Object.assign(Error('request_cancelled'), { outcomeUnknown: !!child.pid }));
         if (error) return reject(Error('terminal_command_unavailable', { cause: error }));
         const out = stdout(), err = stderr();
-        resolve({ stdout: out.text, stderr: err.text, exit_code: exitCode, timed_out: timedOut,
+        const observed = Number.isInteger(exitCode) || typeof exitSignal === 'string';
+        resolve({ stdout: out.text, stderr: err.text, exit_code: exitCode, exit_signal: exitSignal, timed_out: timedOut,
+          tracking_scope: 'shell', shell_exit_observed: observed,
+          termination_reason: timedOut ? 'timeout' : exitSignal ? 'signal' : observed ? 'exit' : 'unconfirmed',
           duration_ms: Math.round(performance.now() - started), stdout_truncated: out.truncated, stderr_truncated: err.truncated,
-          ...(timedOut && { timeout_ms: timeoutMs,
+          ...(timedOut && { timeout_ms: timeoutMs, shell_exited_before_timeout: exitedBeforeTimeout,
             timeout_parameter: { name: 'timeout_ms', minimum: commandTimeout.minimum, maximum: commandTimeout.maximum } }) });
       };
       const terminate = () => {
@@ -96,14 +99,15 @@ export async function runShortCommand(shell, env, { cwd, command, timeoutMs = co
         cleanupTimer = setTimeout(() => {
           child.stdout.destroy();
           child.stderr.destroy();
-          finish(child.exitCode);
+          finish(child.exitCode, child.signalCode);
         }, 250);
       };
       const abort = () => { aborted = true; terminate(); };
       timer = setTimeout(() => { timedOut = true; terminate(); }, timeoutMs);
       signal?.addEventListener('abort', abort, { once: true });
-      child.once('error', error => finish(null, error));
-      child.once('close', code => finish(code));
+      child.once('exit', () => { exitedBeforeTimeout = !timedOut; });
+      child.once('error', error => finish(null, null, error));
+      child.once('close', (code, signal) => finish(code, signal));
       if (signal?.aborted) abort();
     });
   } finally { active--; }

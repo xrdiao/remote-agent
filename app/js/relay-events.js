@@ -58,7 +58,13 @@ function receiveRelayEvent(link, event, handshake) {
   else if (m.t === 'termSent' || m.t === 'termError' && m.action === 'termSend') receiveTerminalReceipt(m, link.expectedId);
   if (m.t === 'attached' || !wasReady && computerBindingReady(link) || link.metadata.has(m.t)) saveComputerResume(link);
   if (m.t === 'attached' || m.t === 'chat') deliverDeferredOperations(link);
-  if (link.authed && ['auth', 'agentCatalog', 'agents', 'sessionLibrary'].includes(m.t)) {
+  let statusChanged = false;
+  if (link.authed && currentNavigation && !m.cached && m.chat && ['attached', 'chat'].includes(m.t)) {
+    const state = JSON.stringify([m.sel, m.chat.thread, !!m.chat.busy, !!m.chat.waiting, m.chat.run?.id, m.chat.run?.status]);
+    statusChanged = state !== link.overviewState;
+    link.overviewState = state;
+  }
+  if (link.authed && (statusChanged || ['auth', 'agentCatalog', 'agents', 'sessionLibrary'].includes(m.t))) {
     const entry = ovList.find(row => row.id === expectedId);
     if (entry) ovFetch(entry, true);
   }

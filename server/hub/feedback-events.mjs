@@ -8,8 +8,8 @@ const sourceNames = new Set([...subscriptionNames, 'feedback.received']);
 
 export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery }) {
   const records = new Map();
-  const resolved = new Set();
-  let consumer;
+  const byCursor = new Map();
+  let consumer, oldest = 1, trimming;
   const isWebhookEvent = event => event.type === 'task_event' && sourceNames.has(event.data?.name)
     && event.source_key && event.data.hub_event_owner && event.data.project_path
     && event.data.app && Number.isSafeInteger(event.data.at);
@@ -22,21 +22,28 @@ export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery
       summary: data.summary, app: data.app, project: data.project_path, at: data.at, sourceKey: event.source_key,
       computerId: event.computer_id, cursor: event.event_seq, ...(fusion && { runId: data.run_id, attemptId: data.attempt_id }) };
     const key = scopeKey(task.computerId, task.taskId);
-    if (task.name === 'feedback.resolved') resolved.add(key);
     const entries = records.get(key) ?? new Map();
     records.set(key, entries);
     const occurrenceKey = fusion ? JSON.stringify([task.name, task.attemptId]) : task.name;
-    if ((entries.get(occurrenceKey)?.cursor ?? -1) < task.cursor) entries.set(occurrenceKey, task);
+    const previous = entries.get(occurrenceKey);
+    if (previous && previous.cursor >= task.cursor) return previous;
+    if (previous) byCursor.delete(previous.cursor);
+    entries.set(occurrenceKey, task);
+    byCursor.set(task.cursor, { task, key, occurrenceKey });
     return task;
   };
   const deliverable = task => subscriptionNames.has(task.name)
-    && (task.name !== 'feedback.batch_ready' || !resolved.has(scopeKey(task.computerId, task.taskId)));
-  const unsubscribe = router.events.subscribe(event => {
-    if (isWebhookEvent(event)) {
-      const task = remember(event);
-      if (deliverable(task)) consumer?.publish(task);
+    && (task.name !== 'feedback.batch_ready' || !records.get(scopeKey(task.computerId, task.taskId))?.has('feedback.resolved'));
+  const trim = () => trimming ??= Promise.resolve().then(async () => {
+    oldest = await router.events.oldest;
+    for (const [cursor, { key, occurrenceKey }] of byCursor) {
+      if (cursor >= oldest) break;
+      byCursor.delete(cursor);
+      const entries = records.get(key);
+      entries.delete(occurrenceKey);
+      if (!entries.size) records.delete(key);
     }
-  });
+  }).finally(() => { trimming = undefined; });
   const loaded = (async () => {
     let cursor = 0;
     while (true) {
@@ -46,16 +53,37 @@ export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery
       cursor = page.cursor;
     }
   })();
+  const unsubscribe = router.events.subscribe(event => {
+    if (!isWebhookEvent(event)) return;
+    void loaded.then(trim).then(() => {
+      if (event.event_seq < oldest) return;
+      const task = remember(event);
+      if (deliverable(task)) consumer?.publish(task);
+    }).catch(() => console.warn('[ra-events] Hub event projection unavailable'));
+  });
 
   return createMcpEvents({
     auth, delivery, file: path.join(dataDir, 'feedback-webhooks.json'), taskScopes: () => [], fusionRuns: () => [],
     taskEventPort: {
-      async pendingEvents() {
+      async pendingEvents(only) {
         await loaded;
-        return [...records.values()].flatMap(entries => [...entries.values()].filter(deliverable));
+        await trim();
+        const filters = only?.filters;
+        const source = filters?.task_id
+          ? records.get(scopeKey(filters.target, filters.task_id))?.values() ?? []
+          : (function* () { for (const { task } of byCursor.values()) yield task; })();
+        const result = [];
+        for (const task of source) {
+          if (!deliverable(task) || only && (task.name !== only.name || task.owner !== only.owner.device
+              || task.computerId !== filters.target || filters.project_path && task.project !== filters.project_path
+              || filters.run_id && task.runId !== filters.run_id || filters.attempt_id && task.attemptId !== filters.attempt_id)) continue;
+          result.push(task);
+        }
+        return result;
       },
       async resolveTaskScopes(owner, id, node) {
         await loaded;
+        await trim();
         const found = [...(records.get(scopeKey(node, id))?.values() ?? [])].filter(task => task.owner === owner);
         if (found.length) return found;
         // The reporter can subscribe before the Relay's signed event batch arrives.
@@ -71,6 +99,7 @@ export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery
       names: subscriptionNames,
       async authorizeFusionWork(access, filters, options) {
         await loaded;
+        await trim();
         const target = filters.target, owner = access.device.id;
         const retained = records.get(scopeKey(target, filters.task_id));
         if ([...(retained?.values() ?? [])].some(task => task.name === FUSION_MAIN_TERMINAL

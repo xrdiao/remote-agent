@@ -246,8 +246,30 @@ function fusionSessionTimeline(run, roles, actions, extraMessages) {
   return entries.length ? '<ol class="fs-timeline">' + entries.map(row => '<li class="fs-' + esc(['dispatch', 'delivery'].includes(row.tone) || Object.hasOwn(fusionMessageKinds, row.tone) ? row.tone : 'info')
     + '">' + row.html + '</li>').join('') + '</ol>' : '<p class="fs-hint">暂无协作记录</p>';
 }
+// Each node selects the same role as the tab and the full status row below.
+function fusionRoleMap(roles) {
+  const workers = [...roles.values()].filter(role => role.id !== 'main');
+  if (!workers.length) return '';
+  const node = role => {
+    const app = role.tasks.at(-1)?.app;
+    const name = app && OV_AGENT[app];
+    const icon = name && typeof ovAg === 'function' ? ovAg(app)
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="5" r="3.5"/><circle cx="5" cy="18" r="3.5"/><circle cx="19" cy="18" r="3.5"/><path d="m10 8-4 7m8-7 4 7"/></svg>';
+    const title = [role.label, name, role.status].filter(Boolean).join(' · ');
+    return `<button type="button" class="fs-node fs-state-${esc(role.state)}" data-fs-role="${esc(role.id)}" title="${esc(title)}" aria-label="${esc(title)}">
+      <i class="fs-dot"></i>${icon}<span class="fs-node-label">${esc(name || role.label)}</span></button>`;
+  };
+  const links = workers.map((_, i) => {
+    const x = 300 * (i + .5) / workers.length;
+    return `<path d="M150 0 C150 25 ${x} 14 ${x} 42"/>`;
+  });
+  return `<div class="fs-map-scroll"><div class="fs-map" style="--fs-size:${workers.length}">
+    ${node(roles.get('main'))}<svg viewBox="0 0 300 42" fill="none" preserveAspectRatio="none" aria-hidden="true">${links.join('')}</svg>
+    <div class="fs-leaves">${workers.map(node).join('')}</div>
+  </div></div>`;
+}
 function fusionSessionOverview(run, roles, actions, messages) {
-  return '<section aria-label="协作总览"><h3>角色状态</h3><div class="fs-roles">'
+  return '<section aria-label="协作总览">' + fusionRoleMap(roles) + '<h3>角色状态</h3><div class="fs-roles">'
     + [...roles.values()].map(role => '<button type="button" class="fs-role fs-state-' + role.state + '" data-fs-role="' + esc(role.id) + '">'
       + '<span class="fs-role-head"><strong><i class="fs-dot"></i><span>' + esc(role.label) + '</span></strong><small>' + esc([role.status, role.duration, role.messages.length + '条'].filter(Boolean).join(' · ')) + '</small></span>'
       + (role.progress ? '<span class="fs-role-summary">' + esc(role.progress) + '</span>' : '') + '</button>').join('')

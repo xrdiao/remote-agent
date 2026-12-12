@@ -19,6 +19,13 @@ fn active(task: &Value) -> bool {
     matches!(string(task, "state"), Some("ACKNOWLEDGED" | "RUNNING" | "WAITING"))
 }
 
+// A queue acknowledgement can precede creation of a native message.
+fn queue_only(task: &Value) -> bool {
+    task["state"] == "ACKNOWLEDGED" && task["native_queued"] == true
+        && string(task, "native_message_id").is_none() && task["native_turn_id"].is_null()
+        && string(task, "native_request_id").is_some() && task["native_request_id"] == task["native_queue_id"]
+}
+
 fn source_authority<'a>(task: &'a Value, operation: &'a Value) -> Result<Authority<'a>> {
     let saved = &task["rust_dispatch"]["authority"];
     let authorization_ref = if string(operation, "operation_owner").is_some() { "paired-hub-peer" } else { "maintenance" };
@@ -85,7 +92,7 @@ impl Ledger {
 
     pub fn occupancy_request(&self, id: &str, automatic: bool) -> Result<Option<Value>> {
         let Some(task) = task_row(&self.db,id)?.filter(active) else { return Ok(None); };
-        if string(&task,"thread_id").is_none() || string(&task,"native_message_id").is_none() {
+        if string(&task,"thread_id").is_none() || (string(&task,"native_message_id").is_none() && !queue_only(&task)) {
             return Ok(None);
         }
         let operation = task_operation(&self.db,&task)?;
@@ -113,13 +120,20 @@ impl Ledger {
             && observed["task_id"] == id && observed["operation_id"] == request["operation_id"]
             && observed["attempt_id"] == request["attempt_id"] && observed["thread_id"] == task["thread_id"]
             && observed["native_request_id"] == task["native_request_id"]);
-        let exact = proof.is_some() && observed["exact"] == true
+        let queued = queue_only(&task);
+        let queue_cancelled = queued && observed["native_queue_id"] == task["native_queue_id"] && observed["state"] == "CANCELLED"
+            && observed["occupancy"] == "queue_cancelled" && operation["rust_managed"] == true
+            && operation["task_id"] == task["task_id"] && operation["request_id"] == task["native_request_id"];
+        let exact = proof.is_some() && observed["exact"] == true && (!queued || queue_cancelled)
             && observed["native_message_id"] == task["native_message_id"]
             && (task["native_turn_id"].is_null() || observed["native_turn_id"] == task["native_turn_id"]);
         let terminal = exact && matches!(string(observed,"state"),Some("COMPLETED" | "FAILED" | "CANCELLED"));
         let occupied = proof.is_some() && (observed["occupancy"] == "active"
             || exact && matches!(string(observed,"state"),Some("RUNNING" | "WAITING")));
-        let basis = if terminal { Some("native_terminal") }
+        let basis = if queued {
+            // Neither an idle session nor a missing queue record proves cancellation.
+            terminal.then_some("native_queue_cancelled")
+        } else if terminal { Some("native_terminal") }
             else if occupied || proof.is_none() { None }
             else { match string(observed,"occupancy") {
                 Some("archived") => Some("native_archived"),
@@ -137,7 +151,10 @@ impl Ledger {
             else if occupied { "active" } else { "unconfirmed" };
         if active(&task) && basis.is_some() {
             let mut current = task_row(&tx,id)?.ok_or(Error::invalid("task_not_found"))?;
-            if active(&current) {
+            if queued {
+                if current["state"] != "CANCELLED" { return Err(Error::invalid("task_occupancy_unconfirmed")); }
+                current["native_queued"] = json!(false);
+            } else if active(&current) {
                 set_task_state(&mut current, "UNKNOWN")?;
                 current["pending"] = Value::Null;
                 current["note"] = json!(basis);
@@ -158,6 +175,7 @@ impl Ledger {
                 "initiator":caller,"client_request_id":key,"native_request_id":task["native_request_id"],
                 "native_turn_id":task["native_turn_id"]});
             current["occupancy_release"] = evidence;
+            if queued { current["occupancy_release"]["native_queue_id"] = task["native_queue_id"].clone(); }
             current["updated"] = json!(now);
             state = required(&current,"state")?.to_owned();
             tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",params![id,state,current.to_string()])?;

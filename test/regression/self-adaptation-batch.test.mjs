@@ -64,10 +64,16 @@ test('default batch accumulates five reports and reuses the native session for t
   assert.deepEqual(await readFeedbackProgress('one'), { processing_state: 'in_maintenance' });
   await f.report('six');
   assert.equal((await readFeedbackProgress('six')).processing_state, 'waiting_for_current_batch');
-  await f.complete('task-1', ['one', 'two', 'three', 'four', 'five']);
+  await f.complete('task-1', ['one', 'three', 'four', 'five']);
   assert.equal(f.submissions.length, 1);
   assert.equal(f.documents.get('six').resolution, undefined);
-  assert.deepEqual(await readFeedbackProgress('one'), { processing_state: 'resolved' });
+  assert.deepEqual(await readFeedbackProgress('one'), { processing_state: 'resolved', resolution: {
+    disposition: 'explained', summary: 'Reviewed evidence', resolved_at: f.documents.get('one').resolvedAt,
+  } });
+  assert.deepEqual(await readFeedbackProgress('two'), { processing_state: 'resolved', resolution: {
+    ...f.documents.get('two').resolution, resolved_at: f.documents.get('two').resolvedAt,
+  } });
+  assert.equal((await readFeedbackProgress('two')).resolution.disposition, 'blocked');
   assert.equal((await readFeedbackProgress('six')).processing_state, 'waiting_for_batch');
   for (const id of ['seven', 'eight', 'nine', 'ten']) await f.report(id);
   assert.equal(f.submissions.length, 2);
@@ -127,6 +133,39 @@ test('a ready Work batch bypasses native dispatch and settles the original feedb
   assert.equal(f.submissions.length, 0);
 });
 
+test('the first authorized Work read persists once and never claims that a worker is live', async t => {
+  const f = fixture(t, { workPrincipal: 'maintainer', batchSize: 2 });
+  const stop = f.start();
+  await f.report('a');
+  await f.report('b');
+  const ready = f.documents.get('maintainer');
+  const read = { op: 'read', batch_id: 'a' };
+  const auth = { hubEventOwner: 'maintainer', authorized: () => true };
+  await assert.rejects(handleFeedbackBatch(read, { ...auth, hubEventOwner: 'other' }), /scope_required/);
+  assert.deepEqual(await readFeedbackProgress('b'), { processing_state: 'awaiting_work', batch: { ready_at: ready.readyAt } });
+  const [first, second] = await Promise.all([handleFeedbackBatch(read, auth), handleFeedbackBatch(read, auth)]);
+  const progress = await readFeedbackProgress('b');
+  assert.equal(progress.processing_state, 'work_batch_read');
+  assert.equal(progress.batch.ready_at, ready.readyAt);
+  assert.ok(Number.isSafeInteger(progress.batch.first_read_at));
+  assert.deepEqual(first.batch, progress.batch);
+  assert.deepEqual(second.batch, progress.batch);
+  assert.equal(f.documents.get('maintainer').revision, ready.revision + 1);
+  stop();
+  f.start();
+  await nextTurn();
+  assert.deepEqual(await readFeedbackProgress('a'), progress);
+  const results = ['a', 'b'].map(id => ({ id, disposition: 'candidate', summary: 'tested' }));
+  await Promise.all([handleFeedbackBatch(read, auth), handleFeedbackBatch({ op: 'complete', batch_id: 'a', results }, auth)]);
+  await nextTurn();
+  assert.equal((await readFeedbackProgress('a')).processing_state, 'resolved');
+  await f.report('c');
+  await f.report('d');
+  assert.equal((await readFeedbackProgress('c')).processing_state, 'awaiting_work');
+  assert.equal((await handleFeedbackBatch(read, auth)).processing_state, 'results_received');
+  assert.equal((await readFeedbackProgress('d')).batch.first_read_at, undefined);
+});
+
 test('authorized flush opens one Work batch online and leaves the next batch on the normal policy', async t => {
   const f = fixture(t, { workPrincipal: 'work-maintainer' });
   const auth = { hubEventOwner: 'work-maintainer', authorized: () => true };
@@ -160,5 +199,53 @@ test('authorized flush opens one Work batch online and leaves the next batch on 
   assert.equal(progress.processing_state, 'waiting_for_batch');
   assert.equal(progress.batch.trigger_count, 5);
   assert.equal(progress.batch.max_wait_ms, 86400000);
+  assert.equal(f.submissions.length, 0);
+});
+
+test('Work can resume the original batch after restart without a second issue, read or automatic completion', async t => {
+  const f = fixture(t, { workPrincipal: 'maintenance', batchSize: 2 });
+  const auth = { hubEventOwner: 'maintenance', authorized: () => true };
+  const status = () => handleFeedbackBatch({ op: 'status' }, auth);
+  const stop = f.start();
+  assert.equal((await status()).processing_state, 'no_pending_feedback');
+  await f.report('a');
+  assert.equal((await status()).processing_state, 'waiting_for_batch');
+  await f.report('b');
+  const initial = f.documents.get('maintainer');
+  const ready = await status();
+  assert.equal(ready.processing_state, 'awaiting_work');
+  assert.equal(ready.batch_id, 'a');
+  assert.equal(ready.report_count, 2);
+  assert.equal(ready.batch.first_read_at, undefined);
+  assert.equal(f.documents.get('maintainer').revision, initial.revision);
+  await assert.rejects(handleFeedbackBatch({ op: 'status' }, { ...auth, hubEventOwner: 'reporter' }), /scope_required/);
+  await assert.rejects(handleFeedbackBatch({ op: 'status', batch_id: 'a' }, auth), /invalid_args/);
+  const read = await handleFeedbackBatch({ op: 'read', batch_id: ready.batch_id }, auth);
+  const revision = f.documents.get('maintainer').revision;
+  await f.report('c');
+  stop();
+  f.documents.set('c', { ...f.documents.get('c'), at: Date.now() - 48 * 60 * 60 * 1000 });
+  f.start();
+  await nextTurn();
+  const recovered = await status();
+  assert.equal(recovered.batch_id, ready.batch_id);
+  assert.equal(recovered.processing_state, 'work_batch_read');
+  assert.equal(recovered.queue.pending_count, 1);
+  assert.equal(recovered.queue.deadline_passed, true);
+  assert.equal(recovered.queue.ready_after_current, true);
+  assert.ok(recovered.since_first_read_ms >= 0);
+  assert.equal(recovered.prompt, undefined);
+  const waiting = await readFeedbackProgress('c');
+  assert.equal(waiting.processing_state, 'waiting_for_current_batch');
+  assert.equal(waiting.batch.deadline_passed, true);
+  assert.deepEqual(waiting.batch.current_batch, { processing_state: 'work_batch_read', ...read.batch });
+  assert.deepEqual(await handleFeedbackBatch({ op: 'read', batch_id: recovered.batch_id }, auth), read);
+  assert.equal(f.documents.get('maintainer').revision, revision);
+  await handleFeedbackBatch({ op: 'complete', batch_id: recovered.batch_id,
+    results: read.feedback_ids.map(id => ({ id, disposition: 'candidate', summary: 'verified' })) }, auth);
+  await nextTurn();
+  assert.equal((await readFeedbackProgress('b')).processing_state, 'resolved');
+  assert.equal((await status()).batch_id, 'c');
+  assert.equal((await status()).processing_state, 'awaiting_work');
   assert.equal(f.submissions.length, 0);
 });

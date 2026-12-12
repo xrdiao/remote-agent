@@ -111,7 +111,9 @@ impl Ledger {
     pub fn next_dispatch_observation(&self, after: i64) -> Result<Option<(i64, Value)>> {
         let mut stmt = self.db.prepare_cached(
             "SELECT rowid,id,json_extract(payload,'$.rust_dispatch.authority'),state,
-                    coalesce(json_extract(payload,'$.native_message_id'),'')<>'' FROM tasks
+                    coalesce(json_extract(payload,'$.native_message_id'),'')=''
+                    AND (coalesce(json_extract(payload,'$.native_queued'),0)<>1
+                      OR coalesce(json_extract(payload,'$.rust_native_checkpoint'),0)=1) FROM tasks
              WHERE rowid>?1 AND archived=0
                AND (state IN ('ACKNOWLEDGED','RUNNING','WAITING')
                  OR (state='UNKNOWN' AND json_extract(payload,'$.rust_recovery_pending')=1
@@ -120,9 +122,9 @@ impl Ledger {
         )?;
         let row: Option<(i64, String, Option<String>, String, bool)> = stmt.query_row([after],
             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).optional()?;
-        row.map(|(rowid,id,authority,state,has_message)| {
+        row.map(|(rowid,id,authority,state,needs_receipt)| {
             let authority = authority.map(parse).transpose()?;
-            Ok((rowid,json!({"authority":authority,"task_id":id,"state":state,"has_message":has_message})))
+            Ok((rowid,json!({"authority":authority,"task_id":id,"state":state,"needs_receipt":needs_receipt})))
         }).transpose()
     }
 }

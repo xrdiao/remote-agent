@@ -117,9 +117,8 @@ export async function readHostOperationStatus(device, scope, id, { operationOwne
   if (row.name === 'feedback' && row.result?.feedback_id === id) {
     const progress = await readFeedbackProgress(id);
     if (progress) {
-      const { processing_state, batch } = progress;
       const { batch: previousBatch, ...result } = row.result;
-      row = { ...row, result: { ...result, processing_state, ...(batch && { batch }) } };
+      row = { ...row, result: { ...result, ...progress } };
     }
   }
   getValidDevice(device.id);

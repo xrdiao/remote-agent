@@ -113,6 +113,15 @@ export function createPersistentPromptQueue({
       authorize(row);
       return store(row);
     },
+    readQueueCancellation(binding, task) {
+      const id = task.native_queue_id;
+      if (!id || id !== task.native_request_id || binding.app !== app || task.transport !== binding.transportId
+          || promoting.has(id) || runtime.active.has(binding.threadId)) return null;
+      const row = load().get(id);
+      if (row?.state !== 'CANCELLED' || !row.binding || !same(row.binding, binding) || row.binding.app !== app
+          || row.binding.transportId !== binding.transportId || row.binding.windowId !== binding.windowId) return null;
+      return { exact: true, native_queue_id: id, state: 'CANCELLED', occupancy: 'queue_cancelled' };
+    },
     list: binding => [...load().values()].filter(row => same(row.binding, binding) &&
       ['QUEUED','SUBMITTING','UNKNOWN'].includes(row.state)).map(view),
     action(binding, id, action, text) {

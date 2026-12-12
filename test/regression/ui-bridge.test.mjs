@@ -65,3 +65,18 @@ test('UI modules register their public capabilities and use the same sheet, stor
   assert.deepEqual(actions, ['render', 'render', ['open', 'ov-graph-detail', 'fixture details'],
     ['patch', sheet, 'fixture card'], 'close']);
 });
+
+test('Fusion and overview changes share one live paint even with no snapshot readers', () => {
+  const { context, actions } = fixture();
+  const frames = [];
+  context.requestAnimationFrame = fn => frames.push(fn);
+  const source = read('ui-store.js');
+  vm.runInContext(source.slice(0, source.indexOf('export {')), context);
+  for (const name of ['ra-ui:fusion', 'ra-ui:fusion', 'ra-ui:overview-dirty'])
+    context.document.dispatchEvent(new Event(name));
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.deepEqual(actions, ['render']);
+  context.document.dispatchEvent(new Event('ra-ui:overview'));
+  assert.equal(frames.length, 0);
+});

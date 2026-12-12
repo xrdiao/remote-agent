@@ -2,7 +2,7 @@ import { backgroundCodex, codexDriver, codexOverview, codexTask, codexUi } from 
 import { backendCodexUsage } from './ui/account-usage.mjs';
 import { codexBackend, readCodexImage } from './app-server/index.mjs';
 import { createPhoneConversation } from './phone-conversation.mjs';
-import { codexTaskEnvironment, codexRouteReadback, evaluateCodexBackend } from './task/environment.mjs';
+import { codexSettingsCheck, codexTaskEnvironment, codexRouteReadback, evaluateCodexBackend } from './task/environment.mjs';
 
 const watch = {
   listWindows: () => codexBackend.threads.size ? [
@@ -14,7 +14,8 @@ const watch = {
 export default () => ({ driver: codexDriver, overview: codexOverview, implementation: codexUi,
   chatImages: { scheme: 'codex-file:', read: readCodexImage },
   phoneConversation: createPhoneConversation,
-  desktopTask: { environment: codexTaskEnvironment, routingReadback: codexRouteReadback, evaluateBackground: evaluateCodexBackend },
+  desktopTask: { environment: codexTaskEnvironment, routingReadback: codexRouteReadback,
+    evaluateBackground: evaluateCodexBackend, settingsCheck: codexSettingsCheck },
   task: codexTask, discover: codexDriver.runtime.discover,
   fusionQuota: options => backendCodexUsage(undefined, options), fusion: { backend: backgroundCodex },
   lifecycle: { close: () => codexBackend.close(), ready: () => codexBackend.client.ready, watch } });

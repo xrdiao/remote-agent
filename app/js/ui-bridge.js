@@ -20,11 +20,16 @@ globalThis.RaBridge = (() => {
   return Object.freeze({
     snapshotKeys: Object.freeze(Object.keys(readers)),
     serializeSnapshot: key => JSON.stringify(readers[key]()),
-    observeSnapshots(onChange) {
+    observeSnapshots(onChange, scheduleOverview) {
       document.addEventListener('ra-ui:overview', () => onChange('overview', 'raCore'));
       document.addEventListener('ra-ui:chat', () => onChange('chat'));
-      document.addEventListener('ra-ui:fusion', () => onChange('fusion', 'chat'));
+      document.addEventListener('ra-ui:fusion', () => {
+        onChange('fusion', 'chat');
+        scheduleOverview();
+      });
+      document.addEventListener('ra-ui:overview-dirty', scheduleOverview);
     },
+    renderOverview: () => ovRender(),
     patchOverviewCard: (node, content) => ovPatch(node, content),
     translateOverview: value => ovT(value),
     escapeText: value => esc(value),

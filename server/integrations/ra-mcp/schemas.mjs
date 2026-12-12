@@ -40,7 +40,7 @@ const sessionListInput = {
   app: sess.app,
   active_only: { type: 'boolean' },
   detail: { type: 'boolean', default: false },
-  workspace: text(2048),
+  workspace: { ...text(2048), description: 'Filter sessions by workspace. Task listings use project_path and may specify project_match.' },
   limit: { ...integer(1, SESSION_PAGE_LIMIT), default: DEFAULT_LIST_PAGE_SIZE },
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
@@ -140,7 +140,7 @@ export const definitions=[
   withPolicy(tool('list_agents','Discover native agents available on this paired computer.'), { internal: true }),
   withPolicy(taskTool('get_host_resources', 'Read host hardware and ready Agents. Set detail=true for all Agents, installed models and skills.', { detail }), { linuxLite: true, observe: true, projection: 'hostResources' }),
   withPolicy(taskTool('list_cluster_overview', 'Collect cross-node resource diagnostics with explicit live probes. Use list_nodes for target selection and get_host_resources for one computer.', { detail }), { linuxLite: true, observe: true }),
-  withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or read a work item by work_id alone. Use wait_ms to wait for delivery or a blocker. The view includes the current phase, Worker results and delivery. Set detail=true for native evidence.',
+  withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or select a work item by work_id. The Hub routes indexed IDs and requires target when no route is known. Use wait_ms to wait for delivery or a blocker. The view separates work status and phase from the run status. Set detail=true for native evidence.',
     { run_id: operation.operation_id, project_path: text(1024), work_id: operation.operation_id, detail,
       wait_ms: integer(0, FUSION_STATUS_WAIT_MS) }), { observe: true }),
   taskTool('fusion_submit', 'Submit a goal to Fusion. Supply project_path to find or create a workbench, or run_id to use its main session. Pass work_id alone to resume the same work. The receipt links to fusion_status for results.', {
@@ -170,8 +170,8 @@ export const definitions=[
     native_action: { type: 'object', description: 'Compatibility payload for older next_call responses.' }, ...operation,
   }, ['run_id', 'operation_id'], mutation),
   withPolicy(taskTool('list_sessions','List authorized local sessions by recent activity, 10 per page by default. active_only includes running or waiting sessions. Use next_cursor with the same filters and limit.',sessionListInput), { projection: 'sessionPage' }),
-  withPolicy(taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. For view=settings, kind is required: model, effort, fast or permission. Use returned native values, not display labels. History is paged with next_before as before.',
-    {...sess,detail,summary:{type:'boolean',default:false},view:{type:'string',enum:['history','summary','settings','queue','actions'],default:'history'},...setting,if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30},before:text(2048)},Object.keys(sess)), { session: true, inferWindow: true, projection: 'session', versioned: true, observe: true }),
+  withPolicy(taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. For view=settings, kind is required: model, effort, fast or permission. Use returned native values, not display labels. Only view=history accepts limit and before. Use next_before as before.',
+    {...sess,detail,summary:{type:'boolean',default:false},view:{type:'string',enum:['history','summary','settings','queue','actions'],default:'history'},...setting,if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30,description:'History view only. Maximum messages on this page.'},before:{...text(2048),description:'History view only. Pass the previous next_before cursor.'}},Object.keys(sess)), { session: true, inferWindow: true, projection: 'session', versioned: true, observe: true }),
   withPolicy(taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now. Grok Build supports idle and queue. Claude now requests text-only native priority next on a compatible SDK turn, including a turn owned by this task caller. Read the original operation_status for native_append with same_turn or next_turn and the native result UUID. UNKNOWN preserves the original ID for readback. Devin now may interrupt. Unsupported modes fail. For task events, use submit_task with the same thread_id.',{...sess,message:taskOptional(16000),when,...operation,
     attachments:{type:'array',maxItems:4,items:text(256000),description:'Claude direct send only. Inline PNG/JPEG/GIF/WebP or UTF-8 text data URLs.'},
     file_references:{type:'array',maxItems:8,items:text(1024),description:'Claude direct send only. Relative paths in the bound project, read through native approval.'}}, [...Object.keys(sess),'message','operation_id'],mutation), { session: true }),
@@ -215,13 +215,13 @@ export const definitions=[
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
   taskTool('feedback', 'Describe a real RA defect, friction, redundancy or missing capability encountered during your work. RA attaches recent operation references and the running build. Optional, continue your original work after reporting.',
     { ...operation, description: text(2000) }, ['description', 'operation_id'], mutation),
-  taskTool('feedback_batch', 'An authorized Work maintainer reads or completes a batch by batch_id. Use op=flush without batch_id to start one pending batch early and emit feedback.batch_ready. The regular batch policy is unchanged.',
-    { ...operation, op: { type: 'string', enum: ['read', 'complete', 'flush'] }, batch_id: operation.operation_id,
+  taskTool('feedback_batch', 'Work maintainer: op=status with a fresh client_request_id finds the active batch and queue without marking it read. Use op=read or complete with the original batch_id. Use op=flush without batch_id to start one pending batch early and emit feedback.batch_ready.',
+    { ...operation, op: { type: 'string', enum: ['status', 'read', 'complete', 'flush'] }, batch_id: operation.operation_id,
       results: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false,
         required: ['id', 'disposition', 'summary'], properties: { id: operation.operation_id,
           disposition: { type: 'string', enum: ['candidate', 'explained', 'duplicate', 'blocked'] }, summary: text(1200) } } } },
     ['op', 'operation_id'], mutation),
-  withPolicy(taskTool('run_command','Run a short non-interactive shell command with cwd inside the authorized terminal scope. Commands run with the host account’s OS permissions. Capture stdout and stderr separately (up to 64 KiB each). The receipt state is RA operation status; result.process_state and exit_code describe the command. Set timeout_ms to 1–60000 ms (default 15000). On timeout, the result reports the effective timeout_ms and adjustable range.',
+  withPolicy(taskTool('run_command','Run a short non-interactive shell command with cwd inside the authorized terminal scope. Commands run with the host account’s OS permissions. Capture stdout and stderr separately (up to 64 KiB each). The result tracks the shell exit code or signal. Detached child processes and application artifacts have their own lifecycle. Set timeout_ms to 1–60000 ms (default 15000); on timeout RA attempts to stop the shell process tree. Use open_terminal for longer commands and read_terminal for progress.',
     { cwd: { ...text(1024), description: 'Existing directory on the target host, absolute within the authorized terminal scope or relative to its paired root. Use . for that root.' },
       command: text(8192), timeout_ms: commandTimeout, ...operation },
     ['cwd', 'command', 'operation_id'], mutation), { host: true, receipt: 'process' }),
@@ -232,6 +232,9 @@ export const definitions=[
   withPolicy(taskTool('list_app_capabilities', 'Read native readiness and task modes. Select app to inspect one driver. Supply project_path to resolve an authorized workspace on this target. Set detail=true for native action evidence.',
     { detail, app: sess.app, if_version: versionCondition,
       project_path: taskInput.project_path, include_models: { type: 'boolean', description: 'Read the selected app’s native model catalog. Requires app.' },
+      settings_check: { type: 'object', additionalProperties: false, minProperties: 1,
+        description: 'Check explicit native model, effort or fast values for the selected app without opening a session.',
+        properties: { model: taskInput.model, effort: taskInput.effort, fast: taskInput.fast } },
       include_sessions: { type: 'boolean', default: false } }), { versioned: true, observe: true, projection: 'appCapabilities' }),
   withPolicy(taskTool('list_task_unknown_sources','Count current UNKNOWN task records owned by this paired device, grouped by app, phase, timing window and reason. Historical records without an origin report legacy. Does not read or mutate native sessions.',{app:sess.app},[]), { internal: true }),
   withPolicy(taskTool('list_dispatch_capacity','Read scheduler seats by app. Available seats do not imply native readiness. Use list_app_capabilities for executability. Set detail=true for holders and evidence.',{app:sess.app,detail},[]), { internal: true }),
@@ -376,6 +379,11 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
     if (phoneNames.has(def.name) && (schema.type === 'array' || schema.type === 'object')) continue;
     if (schema.type === 'object') {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid_'+name);
+      if (name === 'settings_check' && (!args.app || !Object.keys(value).length || Object.entries(value).some(([key, setting]) => {
+        const field = schema.properties[key];
+        return !Object.hasOwn(schema.properties, key) || typeof setting !== 'string' || !setting.length
+          || setting.length > field.maxLength || setting.includes('\0');
+      }))) throw Object.assign(Error('invalid_args'), { fields: ['settings_check'] });
       continue;
     }
     if (schema.type === 'array') {
@@ -426,7 +434,8 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
   }
   if (def.name === 'read_session') {
     const view = args.view ?? (args.summary ? 'summary' : 'history');
-    if (view !== 'history' && (args.before || args.limit !== undefined)) throw Error('invalid_view');
+    if (view !== 'history' && (args.before !== undefined || args.limit !== undefined))
+      throw Object.assign(Error('invalid_view'), { fields: ['before', 'limit'].filter(key => args[key] !== undefined) });
     if ((view === 'settings') !== (args.kind !== undefined)) throw Error('invalid_kind');
   }
   if (def.name === 'read_file' && args.end_line !== undefined && args.end_line < (args.start_line ?? 1))

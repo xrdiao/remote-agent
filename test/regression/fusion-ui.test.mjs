@@ -27,26 +27,31 @@ test('Fusion renders an Agent result and delivery as escaped, read-only content'
   assert.doesNotMatch(html, /<(?:button|input|form)\b/);
 });
 
-test('opening a failed session or using its read action clears only that turn from attention', async () => {
+test('only the matching live session or explicit read action clears a failed turn from attention', async () => {
   const source = read('js/overview.js');
   const data = new Map(), effects = [], handlers = new Map();
   const element = { addEventListener: (type, handler) => handlers.set(type, handler), setAttribute() {}, querySelector: () => element };
   const noop = () => {};
   const run = { status: 'error', id: 'failure-1', completedAt: 1000 };
-  const native = { threadId: 'thread', projectId: 'project', app: 'claude', statusKnown: true, run };
+  const native = { win: 'claude', windowId: 'main', threadId: 'thread', projectId: 'project', app: 'claude', statusKnown: true, run };
   const context = vm.createContext({
-    $: () => element, window: { addEventListener: noop }, document: { addEventListener: noop }, navigator: {},
+    $: () => element, window: { addEventListener: noop }, document: { addEventListener: noop, visibilityState: 'visible', body: { classList: {
+      contains: key => context.visible && key === 'conv', add: () => { context.visible = true; },
+    } } }, navigator: {}, mode: 'chat', visible: false, history: { pushState: noop }, autosize: noop, ovVisible: noop,
+    authed: true, windowReady: true, selectedConversation: { navigation: null },
+    currentComputer: () => ({ id: 'local', windowId: 'main', threadId: 'thread' }),
     store: { get: key => data.get(key) || null, set: (key, value) => data.set(key, value) },
     addEventListener: noop, agentNames: { claude: 'Claude' }, I18N: { lang: 'zh', tr: text => text }, agentSessionCommon: () => true,
     resumeComputerConnections: noop, suspendComputerConnections: noop,
     sheetKind: 'agent-actions', closeSheet: noop, currentApp: 'claude', projectEntry: null, native,
-    paint: () => effects.push('render'), open: target => effects.push(target),
+    paint: () => effects.push('render'), noop,
   });
   vm.runInContext(read('js/ui-helpers.js') + '\n' + source.slice(0, source.indexOf('\novLayout();')) + `
     const entry = { id: 'local', foreign: true };
     ovList = [entry];
     ovSt.set(entry.id, { fetched: true, dataStatus: 'online', first: new Map(), data: { sessions: [native] } });
-    ovRender = paint; ovOpen = open;`, context);
+    ovRender = paint; ovSaveHistory = noop; ovReleaseComposer = noop;
+    ovOpen = (target, diff, read) => { ovOpening = { target, diff, read, phase: 'opening' }; };`, context);
   vm.runInContext(read('js/notify.js'), context);
   const row = () => vm.runInContext('ovRecs()[0]', context);
   const readClick = async () => {
@@ -54,9 +59,24 @@ test('opening a failed session or using its read action clears only that turn fr
     await handlers.get('click')({ target: { closest: () => ({ dataset: { agentAction: 'read' } }) } });
   };
   assert.equal(row().state, 'err');
-  vm.runInContext("ovOpenSession(ovRecs()[0].key, 'opened')", context);
+  const open = () => vm.runInContext('ovOpenSession(ovRecs()[0].key, ovTarget(ovRecs()[0]))', context);
+  open();
+  assert.equal(row().state, 'err');
+  vm.runInContext("ovNavigationChanged({ target: ovOpening.target }, 'error', 'offline')", context);
+  assert.equal(row().state, 'err');
+  assert.equal(data.has('ov-stopped-seen'), false);
+  assert.deepEqual(effects.splice(0), ['render']);
+  open();
+  native.run = { ...run, id: 'arrived-while-opening' };
+  vm.runInContext('ovShowConversation()', context);
+  assert.equal(row().state, 'err');
+  assert.equal(data.has('ov-stopped-seen'), false);
+  context.visible = false;
+  native.run = run;
+  open();
+  vm.runInContext('ovShowConversation()', context);
+  assert.equal(context.visible, true);
   assert.equal(row().state, 'idle');
-  assert.deepEqual(effects.splice(0), ['render', 'opened']);
   assert.equal(JSON.parse(data.get('ov-stopped-seen'))[row().key], 'failure-1');
 
   native.run = { ...run, id: 'failure-2' };
@@ -103,4 +123,22 @@ test('the thinking title wraps while its disclosure stays fixed and notices are 
   assert.match(declaration('.thinking .tha'), /flex: none/);
   assert.match(declaration('.thinking .tha'), /white-space: nowrap/);
   assert.match(declaration('.msg.notice'), /width: fit-content; max-width: 100%/);
+});
+
+test('Fusion uses recent summaries on cold start and never resurrects removed or empty workspace runs', () => {
+  const computer = { id: 'local', key: 'link' };
+  const entry = { id: computer.id, c: computer };
+  const run = { id: 'r', status: 'awaiting_user' };
+  const context = vm.createContext({ ovList: [entry], updateFusionSession() {}, ovS: {}, sheetKind: '', entry, run, computer, Event, document: new EventTarget(),
+    ovSt: new Map([[computer.id, { data: { fusion: [run] } }]]), I18N: { tr: String } });
+  vm.runInContext(read('js/fusion.js'), context);
+  const count = () => vm.runInContext('fusionAttentionCount()', context);
+  const send = message => context.receiveFusion({ computer: computer.id, ...message }, { authed: true, computer });
+  assert.equal(count(), 1);
+  send({ t: 'fusionUpdate', run: { ...run, removedAt: 123 } });
+  assert.equal(count(), 0);
+  send({ t: 'fusionUpdate', run: { ...run, overview: { state: 'wait' } } });
+  assert.equal(count(), 1);
+  send({ t: 'fusionWorkspace', runs: [] });
+  assert.equal(count(), 0);
 });

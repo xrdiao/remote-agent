@@ -9,7 +9,7 @@ import { DATA_DIR, addDevice, computerId, computerName, findDevice as findPaired
   needsTotp, removeDevice, updateDevice } from '../../lib/auth.mjs';
 import { dispatchHubFrame, hubAdapterCapabilities } from '../integrations/ra-mcp/hub-adapter.mjs';
 import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION, MAX_HUB_FRAME,
-  allowsPeerTool, hubDigest, hubKeyPair, hubObject, hubPacket, hubUnknown, parseHubUrl, signHubFrame,
+  allowsPeerTool, decodeHubTransferBlock, encodeHubTransferBlock, hubDigest, hubKeyPair, hubObject, hubPacket, hubUnknown, parseHubUrl, signHubFrame,
   validComputerId, validHubSecret, validOperationId, validPeerInvocation, validPeerScope, validTransferRead, verifyHubFrame } from './protocol.mjs';
 import { hubPrivateDirectory } from './storage.mjs';
 import { hubPkceChallenge } from './enrollment.mjs';
@@ -22,7 +22,7 @@ export const hubIdentityCapabilities = ({ mobile, platform = process.platform, t
   ...tools, peer_invocation: true,
   ...(feedbackMaintainer && { feedback_maintainer: true }),
   ...(mobile && { mobile_proxy: 'enabled' }),
-  file_transfer: true, ...(agentTransferSupported(platform) && { agent_transfer: true }),
+  file_transfer: true, ...(agentTransferSupported(platform) && { agent_transfer: true, agent_transfer_binary: true }),
 });
 const paired = id => listDevices().find(device => device.id === id && !needsTotp(device));
 const allowedScopes = new Set(['ra:read', 'ra:control', 'ra:read ra:control', 'ra:control ra:read']);
@@ -123,7 +123,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     const ws = socket = new WebSocket(current.url, { ca: tls?.ca, followRedirects: false, handshakeTimeout: 6000, maxPayload: MAX_HUB_FRAME });
     const abort = new AbortController();
     const send = frame => {
-      if (socket === ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame), () => {});
+      if (socket === ws && ws.readyState === WebSocket.OPEN)
+        ws.send(Buffer.isBuffer(frame) ? frame : JSON.stringify(frame), () => {});
     };
     let nonce, registered = false, collecting = false, lastSnapshot, lastSnapshotAt = 0;
     let eventCursor=0,eventReading=false,eventBatch,eventSent=0;
@@ -257,8 +258,14 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
       reconnect.unref();
     });
     ws.on('message', async (raw, binary) => {
-      if (binary || socket !== ws) return;
+      if (socket !== ws) return;
       lastHeard = performance.now();
+      if (binary) {
+        const block = registered && decodeHubTransferBlock(raw);
+        const settle = block && transferPending.get(block.request_id);
+        if (settle && settle.lengthBytes === block.data.bytes.length) settle(block);
+        return;
+      }
       let frame, payload;
       try {
         frame = JSON.parse(raw.toString());
@@ -319,13 +326,15 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
               error: read.agent ? 'transfer_source_unavailable' : '读取源电脑传输数据超时',
             }), read.agent === 'open' ? HUB_REQUEST_TIMEOUT + 1000 : 16000);
             const cancel = () => transferPending.get(request_id)?.({ error: 'transfer_cancelled' });
-            transferPending.set(request_id, ({ error, data, disconnected }) => {
+            const settle = ({ error, data, disconnected }) => {
               clearTimeout(timeout);
               signal?.removeEventListener('abort', cancel);
               transferPending.delete(request_id);
               if (disconnected) reject(Error(read.agent ? 'transfer_source_unavailable' : 'Hub 已断开，请继续原传输'));
               else if (error) reject(Error(error)); else resolve(data);
-            });
+            };
+            if (read.agent === 'data' && Number.isInteger(read.offset)) settle.lengthBytes = read.length;
+            transferPending.set(request_id, settle);
             signal?.addEventListener('abort', cancel, { once: true });
             if (signal?.aborted) return cancel();
             send({ type: 'transfer_read', request_id, computer_id, read, ...(authorization && { authorization }), ...(delegation && {delegation}) });
@@ -429,19 +438,21 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           const { ticket, offset, length } = payload.read;
           try {
             const { transferDownloadInfo, readTransferRange, readAgentTransferSource } = await import('../http/transfer.mjs');
+            const binaryBlock = payload.binary === true && payload.read.agent === 'data' && Number.isInteger(offset);
             let data;
             if (payload.read.agent) {
               if (!/^[a-f0-9]{64}$/.test(payload.actorRef || '')) return;
               const authorized = () => socket === ws && Boolean(findDevice(current.deviceId));
               const deadline = AbortSignal.timeout(Math.max(1, payload.expires - Date.now()));
               data = await readAgentTransferSource(current.deviceId, payload.destination, payload.actorRef, payload.read,
-                authorized, AbortSignal.any([abort.signal, deadline]));
+                authorized, AbortSignal.any([abort.signal, deadline]), { binary: binaryBlock });
             } else if (offset === undefined) data = await transferDownloadInfo(ticket, payload.destination);
             else {
               const bytes = await readTransferRange(ticket, payload.destination, offset, length);
               data = { bytes: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex') };
             }
-            send({ type: 'result', request_id: payload.request_id, data });
+            send(binaryBlock ? encodeHubTransferBlock(payload.request_id, data)
+              : { type: 'result', request_id: payload.request_id, data });
           } catch (error) {
             const message = !payload.read.agent || /^[a-z][a-z0-9_]+$/.test(error.message) ? error.message
               : error.name === 'TimeoutError' ? 'transfer_source_unavailable' : 'transfer_source_changed';
