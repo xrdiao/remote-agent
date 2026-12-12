@@ -122,7 +122,11 @@ test('the shared control assets use the installed app shell version and are serv
   const { serveApp } = await import('../../server/http/static.mjs');
   const version = source('js/core.js').match(/const APP_VERSION = 'v(\d+)'/)[1];
   const html = source('index.html'), shell = source('sw.js');
-  for (const asset of ['glass-tokens.css', 'glass-fields.css', 'glass-controls.css', 'glass-composer.css', 'js/control-surfaces.js', 'vendor/liquid-glass-engine.mjs']) {
+  // driver-appearance.css is served dynamically by the daemon.
+  const styles = Array.from(html.matchAll(/href="(css\/[^"?]+\.css)\?/g), match => match[1])
+    .filter(asset => asset !== 'css/driver-appearance.css');
+  assert(styles.includes('css/liquid.css') && styles.includes('css/fusion-session.css'));
+  for (const asset of [...styles, 'glass-tokens.css', 'glass-fields.css', 'glass-controls.css', 'glass-composer.css', 'js/control-surfaces.js', 'vendor/liquid-glass-engine.mjs']) {
     const ref = asset + '?v=' + version;
     assert(html.includes('"' + ref + '"'), ref);
     assert(shell.includes("'" + ref + "'"), ref);

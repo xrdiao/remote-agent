@@ -85,7 +85,7 @@ export function json(req, res, status, obj) {
 export function serveApp(res, name) {
   let rel;
   try { rel = decodeURIComponent(String(name)).replace(/^\/+/, ''); } catch { return false; }
-  if (!/^(?:css\/(?:tokens|base|components|overview|chat|graph|legacy-compat|screen|overlays|phone-control|motion)\.css|vendor\/(?:jsQR\.js|xterm\.(?:js|css|LICENSE\.txt)|(?:preact|htm|d3-overview)\.(?:mjs|LICENSE\.txt)|liquid-glass-engine\.mjs)|pdfjs\/(?:(?:cmaps|standard_fonts|wasm)\/)?[A-Za-z0-9._-]+|katex\/fonts\/[A-Za-z0-9._-]+|katex\/[A-Za-z0-9._-]+|(?:js|markdown-it)\/[A-Za-z0-9._-]+|[A-Za-z0-9._-]+)$/.test(rel)) return false;
+  if (!/^(?:css\/(?:tokens|base|components|overview|chat|fusion-session|graph|liquid|legacy-compat|screen|overlays|phone-control|motion)\.css|vendor\/(?:jsQR\.js|xterm\.(?:js|css|LICENSE\.txt)|(?:preact|htm|d3-overview)\.(?:mjs|LICENSE\.txt)|liquid-glass-engine\.mjs)|pdfjs\/(?:(?:cmaps|standard_fonts|wasm)\/)?[A-Za-z0-9._-]+|katex\/fonts\/[A-Za-z0-9._-]+|katex\/[A-Za-z0-9._-]+|(?:js|markdown-it)\/[A-Za-z0-9._-]+|[A-Za-z0-9._-]+)$/.test(rel)) return false;
   const file = path.join(APP_DIR, rel);
   const type = MIME[path.extname(file)];
   if (!type || !file.startsWith(APP_DIR + path.sep) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
