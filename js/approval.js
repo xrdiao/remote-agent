@@ -72,15 +72,15 @@ $('next').onclick = () => perform('next', {});
 $('refresh').onclick = refresh;
 $('close').onclick = () => perform('close', {});
 $('copy').onclick = async () => {
-  try { await navigator.clipboard.writeText($('pairingCode').value); $('status').textContent = '配对码已复制。'; }
-  catch { $('pairingCode').select(); $('status').textContent = '请复制已选中的配对码。'; }
+  try { await navigator.clipboard.writeText($('enrollmentLink').value); $('status').textContent = '登记链接已复制。'; }
+  catch { $('enrollmentLink').select(); $('status').textContent = '请复制已选中的登记链接。'; }
 };
 async function start() {
   if (!credential) return end('请在电脑上运行 npm run pair。');
   try {
     const data = await request('info');
     expires = data.expires;
-    $('pairingCode').value = data.pairingCode;
+    $('enrollmentLink').value = data.link;
     $('groupName').textContent = data.groupName;
     drawQr(data.qr); clock = setInterval(tick, 1000); tick();
     await refresh();

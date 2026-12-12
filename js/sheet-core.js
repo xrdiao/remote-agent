@@ -220,7 +220,10 @@ document.addEventListener('focusin', event => {
 let askDone = null;
 registerSheetLifecycle('phone-control', { leave: () => closePhoneControl() });
 registerSheetLifecycle('ask', { leave: () => askDone?.(false) });
-const confirmationScope = () => JSON.stringify([currentComputer()?.key, connGen, viewSel, mode]);
+const confirmationScope = () => {
+  const computer = currentComputer();
+  return JSON.stringify([computer?.key, computer?.device, connGen, viewSel, mode, selectedConversation.serial]);
+};
 function ask(question, ok = '确定', scoped = false, alternate = '') {
   askDone?.(false);
   const owner = scoped ? confirmationScope() : '';

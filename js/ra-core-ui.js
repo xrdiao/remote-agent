@@ -2,11 +2,8 @@
 const RaCoreUI = (() => {
   const tr = I18N.tr;
   const path = '/api/ra-core/';
-  const defaultAction = 'list-files', ttlSeconds = 300, maxUses = 1, cacheTtl = 20000;
-  const fileActions = new Set(['list-files', 'read-file', 'create-file', 'save-file']);
-  const textActions = new Set(['create-file', 'save-file', 'send-terminal']);
+  const cacheTtl = 20000;
   const workRefreshMs = 5000;
-  const writeLabels = { activate: '核验并激活', invoke: '列出工作区文件', revoke: '撤销激活' };
   const digest = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
   const actions = {
     'list-files': '列出工作区文件', 'read-file': '读取文件', 'create-file': '创建文件', 'save-file': '保存文件',
@@ -42,23 +39,9 @@ const RaCoreUI = (() => {
     invalid_workspace_path: '请输入工作区内的相对路径，不允许上级目录、绝对路径或空路径。',
     invalid_workspace_text: '输入内容无效或超过操作大小限制。',
   };
-  const snapshots = new Map(), submissions = new Map(), uncertainInvokes = new Map(), detached = new Set();
-  let view = null, access = null, preferredOrigin = '';
+  const snapshots = new Map();
+  let view = null;
   const actionLabel = id => tr(actions[id] || id);
-  const bytes = value => new TextEncoder().encode(value).length;
-  const operationArgs = state => {
-    const action = state.action;
-    if (!Object.hasOwn(actions, action)) return null;
-    const path = fileActions.has(action) ? state.path ?? (action === 'list-files' ? '.' : '') : null;
-    if (fileActions.has(action) && (typeof path !== 'string' || !path || bytes(path) > 1024
-      || /[\\\u0000-\u001f\u007f]/.test(path) || /^[a-z]:/i.test(path)
-      || (path !== '.' || action !== 'list-files') && path.split('/').some(part => !part || part === '.' || part === '..'))) return null;
-    const text = textActions.has(action) ? state.text ?? '' : null;
-    if (textActions.has(action) && (typeof text !== 'string' || text.includes('\0')
-      || bytes(text) > (fileActions.has(action) ? 32768 : 8192)
-      || !fileActions.has(action) && (!text.trim() || /[\x00-\x08\x0b-\x1f\x7f]/.test(text)))) return null;
-    return { ...(fileActions.has(action) ? { path } : {}), ...(textActions.has(action) ? { text } : {}) };
-  };
   const errorText = error => {
     const code = error?.code || error;
     return errors[code] ? tr(errors[code]) : /^[a-z][a-z0-9_]+$/.test(code || '')
@@ -93,24 +76,11 @@ const RaCoreUI = (() => {
     return body;
   }
 
-  async function snapshot(owner, signal, originId = '') {
-    const data = await get(owner, 'snapshot' + (originId ? '?' + new URLSearchParams({ originId }) : ''), signal);
+  async function snapshot(owner, signal) {
+    const data = await get(owner, 'snapshot', signal);
     if (data.version !== 1 || !Array.isArray(data.nodes) || !data.nodes.some(node => node.kind === 'local' && node.id === owner.id)
-      || !Array.isArray(data.origins) || !Array.isArray(data.activations)) throw fail('invalid_snapshot');
-    return { ...data, origins: data.origins.filter(row => ownOrigin(owner, row)),
-      activations: data.activations.filter(row => row.originId === originId) };
-  }
-
-  async function mutate(owner, event, value, signal, beforeSend) {
-    const target = path + event, body = JSON.stringify(value);
-    const headers = { 'content-type': 'application/json', ...await entryHeaders(owner, 'POST', target, body) };
-    signal.throwIfAborted();
-    const timeout = AbortSignal.timeout(20000);
-    beforeSend();
-    // After dispatch, keep reading the original response even if the sheet closes.
-    const response = await fetch(owner.relay + target, { method: 'POST', headers, body, cache: 'no-store', signal: timeout });
-    const reply = await response.json();
-    return { value: reply, ok: response.ok, error: response.status === 401 ? 'unauthorized' : reply.error || 'request_failed' };
+      || !Array.isArray(data.origins)) throw fail('invalid_snapshot');
+    return { ...data, origins: data.origins.filter(row => ownOrigin(owner, row)) };
   }
 
   function originHistory(owner, found) {
@@ -145,29 +115,14 @@ const RaCoreUI = (() => {
       if (level === 'fusion') {
         state.data = data;
         state.origins = [...new Map([...data.origins, ...originHistory(owner)].map(row => [row.id, row])).values()];
-        const next = state.origins.find(row => row.id === state.originId) || state.origins.find(row => row.id === preferredOrigin)
+        const next = state.origins.find(row => row.id === state.originId)
           || current || state.origins[0];
-        preferredOrigin = '';
         if (next) loadWork(state, next.id);
-      } else {
-        let scoped = data, accessOrigin = null;
-        if (current) {
-          try {
-            scoped = await snapshot(owner, controller.signal, current.id);
-            if (selectedOrigin(scoped.origins, binding.app, binding.thread)?.id !== current.id) throw fail('origin_stale');
-            accessOrigin = current;
-          } catch (error) {
-            if (error.code !== 'origin_unavailable') throw error;
-          }
-        }
-        if (view !== state || controller.signal.aborted) return;
-        state.data = scoped;
-        state.accessOrigin = accessOrigin;
-      }
+      } else state.data = data;
     } catch (error) {
       if (!controller.signal.aborted) {
         snapshots.delete(cacheKey);
-        state.data = state.accessOrigin = null;
+        state.data = null;
         state.error = errorText(error);
       }
     } finally {
@@ -193,7 +148,6 @@ const RaCoreUI = (() => {
       state.operations = rows.operations.filter(row => row.origin?.id === originId && ownOrigin(state.owner, row.origin));
       state.workError = '';
       if (state.operations.length) originHistory(state.owner, state.operations[0].origin);
-      reconcileInvokes(state.operations);
     } catch (error) {
       if (!signal.aborted) state.workError = errorText(error);
     } finally {
@@ -208,7 +162,6 @@ const RaCoreUI = (() => {
   }
 
   function sync(nav, entries) {
-    if (access && !locked(access)) detachAccess(access);
     const visible = document.visibilityState === 'visible' && !document.body.classList.contains('conv');
     const level = visible && ['devices', 'fusion'].includes(nav.level) ? nav.level : '';
     const id = level ? nav.comp || currentComputer()?.id : '';
@@ -296,13 +249,13 @@ const RaCoreUI = (() => {
     const records = view?.workLoading ? 'loading' : view?.workError ? 'error' : 'ready';
     return html`<section key="ra-work" class="ra-section" data-ra-work=${viewState()} data-ra-records=${records} data-ra-source=${view?.id || ''}
       aria-labelledby="ra-work-title">
-      ${heading('ra-work-title', '关联跨设备操作')}
+      ${heading('ra-work-title', '跨设备操作记录')}
       ${status && html`<${Markup} as="div" content=${status}/>`}${picker}
       ${view?.workLoading && html`<p class="ra-status" role="status">${tr('正在读取操作记录…')}</p>`}
       ${view?.workError && html`<p class="ra-status ra-error" role="status">${view.workError}</p>`}
       ${operations.length ? html`<div class="ra-grid ra-receipts">${operations.map(rowCard)}</div>`
         : !status && !view?.workLoading && !view?.workError && html`<p class="ra-status" role="status">
-          ${tr(origins.length ? '这个会话暂无关联操作。' : '暂无可读取的原会话。打开概览中的会话卡片以查看跨设备操作。')}
+          ${tr(origins.length ? '这个会话暂无关联操作。' : '暂无可读取的历史回执。')}
         </p>`}
     </section>`;
   }
@@ -321,13 +274,6 @@ const RaCoreUI = (() => {
     }).join('')}</ul>` : '';
   }
 
-  function activationInfo(row) {
-    if (!row) return tr('远端授权待核验');
-    const state = row.state === 'active' && row.expiresAt <= Date.now() ? 'expired' : row.state;
-    return [tr(labels[state] || '状态待确认'), `${tr('授权核验')} ${displayTime(row.grantVerifiedAt)}`,
-      `${tr('到期')} ${displayTime(row.expiresAt)}`, `${tr('用量')} ${row.uses}/${row.maxUses}`].join(' · ');
-  }
-
   function deviceInfo(id, entries = ovList) {
     const entry = entries.find(row => row.id === id), node = view?.data?.nodes.find(row => row.id === id);
     const link = entry?.c && linkForComputerKey(entry.c.key);
@@ -341,20 +287,12 @@ const RaCoreUI = (() => {
     return { id, entry, node, state, availability, platform, overview, name: nodeName(id, entries) };
   }
 
-  function deviceWorkspaces({ id, node }) {
-    const workspaces = node?.workspaces || [];
-    if (!workspaces.length) {
-      return view?.data && id !== view.id ? `<p data-ra-registration="unregistered">${tr('远端工作区')} · ${stateBadge('unregistered')}</p>` : '';
-    }
-    return workspaces.map(workspace => {
-      const activation = view.data.activations.find(row => row.nodeId === id && row.workspaceId === workspace.id);
-      const registered = workspace.state === 'registered';
-      return `<div class="ra-workspace" data-ra-workspace="${esc(workspace.id)}" data-ra-registration="${registered ? 'registered' : 'unavailable'}">
-        <p>${tr('远端工作区')} · ${tr(registered ? '已登记' : '不可用')}</p>
-        <p class="ovRaw">${esc(workspace.id)}</p>
-        ${capabilities(workspace.capabilities, !registered)}${message(activationInfo(activation))}
-        ${activation?.actions.length ? message(activation.actions.map(actionLabel).join(' · ')) : ''}</div>`;
-    }).join('');
+  function hubAccess(entry) {
+    if (!entry?.c?.hub) return '';
+    const row = globalThis.RaBridge.readHubGraph()?.computers.find(row => row.id === entry.id);
+    const label = row?.effective_access === 'none' || row?.inbound === 'off' ? '不可用'
+      : entry.c.hubReadOnly ? '只读' : row?.effective_access === 'control' ? '可控' : '待核验';
+    return 'Hub · ' + tr(label);
   }
 
   function deviceChips(device) {
@@ -374,9 +312,9 @@ const RaCoreUI = (() => {
   }
 
   function deviceCard(device, sourceCard = false) {
-    const { html, Markup } = globalThis.RaBridge?.overviewViews;
+    const { html } = globalThis.RaBridge?.overviewViews;
     const { id, node, name, state, availability, platform, entry } = device;
-    const workspace = deviceWorkspaces(device);
+    const access = hubAccess(entry);
     const retry = state === 'auth' ? ['auth', '重新授权'] : state === 'offline' && entry?.c ? ['retry', '重新连接'] : null;
     const control = (event, label, dialog = true, cls = 'ra-control') => html`
       <button type="button" class=${cls} data-ov=${event} data-id=${id} aria-haspopup=${dialog ? 'dialog' : null}>${label}</button>`;
@@ -387,16 +325,13 @@ const RaCoreUI = (() => {
         <span class="ra-label" data-state=${state}>${tr(labels[state] || '状态待确认')}</span>
       </div>
       ${node?.kind === 'local' && deviceChips(device)}
-      ${node?.workspaces?.length ? html`<details class="ra-device-workspaces">
-        <summary>${tr('远端工作区')} · ${node.workspaces.length}${state === 'online' && node.kind === 'peer' ? ' · ' + ovT('跨机已连') : ''}</summary>
-        <${Markup} as="div" content=${workspace}/>
-      </details>` : workspace && html`<${Markup} as="div" content=${workspace}/>`}
+      ${access && html`<p class="ra-status">${access}</p>`}
       <div class="ra-controls">
-        ${sourceCard && control('ra-peer', tr('电脑互控'), true, 'ra-control ra-primary')}
+
         ${sourceCard && control('ra-phone', tr('手机控制'), true, 'ra-control ra-primary')}
         ${retry && control(retry[0], tr(retry[1]), false)}
         ${control('ra-device-detail', tr('查看详情'))}
-        ${node?.workspaces?.length > 0 && control('ra-device-scope', tr('Scope / Armed'))}
+        ${access && control('ra-hub', tr('打开 Hub 管理'))}
         ${sourceCard && control('ra-graph', ovT('图形视图 ↗'), false, 'ra-control ra-graph-jump')}
       </div>
     </article>`;
@@ -457,10 +392,12 @@ const RaCoreUI = (() => {
       </article>
       ${caps.length ? `<article class="ra-card"><strong>${esc(tr('本机能力'))}</strong>
         ${capabilities(caps, availability === 'unavailable')}</article>` : ''}
-      <article class="ra-card"><strong>${esc(tr('工作区与权限'))}</strong>
-        ${node?.knownIncomingGrants > 0 ? message(`${tr('本机发出的授权')} · ${node.knownIncomingGrants}`) : ''}
-        ${deviceWorkspaces(device)}
-        <div class="ra-controls">${detailButton('scope', '查看 Scope / Armed')}</div></article>`);
+      ${entry?.c?.hub || id === view?.id ? `<article class="ra-card"><strong>${esc(tr('工作区与权限'))}</strong>
+        ${entry?.c?.hub ? message(hubAccess(entry)) : ''}
+        <div class="ra-controls">
+          ${entry?.c?.hub ? detailButton('hub', '打开 Hub 管理') : ''}
+          ${id === view?.id ? detailButton('scope', '手机限时远控（Armed）') : ''}
+        </div></article>` : ''}`);
     page.addEventListener('click', event => {
       switch (event.target.closest('[data-ra-device-action]')?.dataset.raDeviceAction) {
         case 'diagnose': showConnectionDetails(id); return checkComputerConnection(id);
@@ -468,30 +405,20 @@ const RaCoreUI = (() => {
         case 'reconnect': closeSheet(); return reconnectComputer(id);
         case 'files': return openComputerFiles(id);
         case 'terminal': closeSheet(); return openComputerTerminal(id);
+        case 'hub': return globalThis.RaBridge.openHubManagement();
         case 'scope': return deviceScope(device);
       }
     });
   }
 
   function deviceScope(device) {
-    const { id, name } = device;
+    const { id } = device;
     if (!device.entry && !device.node) return;
     const sourceId = view?.id;
     const isSource = sourceId === id;
     const canManage = ovList.some(entry => entry.id === sourceId && entry.c && !entry.foreign);
     const nativePhone = isSource && canManage && typeof window.AgentRemoteApp?.openPhoneControl === 'function';
-    const targets = isSource
-      ? (view?.data?.nodes || []).filter(node => node.workspaces?.length)
-      : [];
-    const workspaces = isSource ? targets.map(node => `<div class="ra-scope-workspace"><h4 class="ovRaw">${esc(nodeName(node.id))}</h4>
-      ${deviceWorkspaces({ id: node.id, node })}</div>`).join('') : deviceWorkspaces(device);
-    const page = devicePage('ra-device-scope', tr('Scope / Armed'), () => deviceDetail(id), `
-      <article class="ra-card"><strong>${esc(tr('电脑工作区权限'))}</strong>
-        <p class="ovRaw">${esc(name)}</p>
-        ${viewStatus()}
-        ${view?.accessOrigin ? message(`${tr('激活所属会话')} · ${ref(view.accessOrigin)}`) : ''}
-        ${workspaces || (view?.data ? message(tr('暂无已登记的远端工作区。')) : '')}
-        ${canManage ? `<div class="ra-controls">${detailButton('peer', '管理电脑互控')}</div>` : ''}</article>
+    const page = devicePage('ra-device-scope', tr('手机控制'), () => deviceDetail(id), `
       ${isSource ? `<article class="ra-card"><strong>${esc(tr('手机限时远控（Armed）'))}</strong>
         ${message(tr('请在被控 Android 手机查看限时远控状态和到期时间。'))}
         <div class="ra-controls">
@@ -501,11 +428,10 @@ const RaCoreUI = (() => {
         <p class="ra-status" data-ra-phone-status role="status"></p></article>` : ''}`);
     page.addEventListener('click', event => {
       switch (event.target.closest('[data-ra-device-action]')?.dataset.raDeviceAction) {
-        case 'peer': return showPeerTasks(sourceId);
         case 'phone': return showPhoneControl(sourceId);
         case 'native-phone':
           try {
-            openPhoneHost(peerRelay(device.entry.c));
+            openPhoneHost(pairedComputerRelay(device.entry.c));
           } catch (error) {
             page.querySelector('[data-ra-phone-status]').textContent = error.message;
           }
@@ -567,306 +493,11 @@ const RaCoreUI = (() => {
     if (control) copyText(control.parentElement.querySelector('[data-ra-copy-value]').textContent, control, false);
   });
 
-  const submissionKey = (owner, app, thread) => JSON.stringify([owner.id, owner.device, app, thread]);
-  const submitted = $('raSubmitted');
-  function paintSubmitted() {
-    const rows = [...detached];
-    submitted.hidden = !rows.length;
-    submitted.innerHTML = rows.map((request, index) => `<article class="ra-card">
-      <div role="status">
-        <strong>${esc(tr(request.label || writeLabels[request.event]))} · ${esc(tr(labels[request.status] || '已发送，等待中继回执…'))}</strong>
-        <p class="ovRaw">${esc(ref(request.origin))} · ${esc(request.origin.computerId)} → ${esc(request.node)} · ${esc(request.workspace)}</p>
-        ${request.id ? message(`${tr('操作 ID')} · ${request.id}`) : ''}
-        ${request.detail ? message(request.detail, request.status !== 'SUCCEEDED') : ''}
-      </div>${request.status ? `<button type="button" class="ra-control" data-ra-dismiss="${index}">${tr('关闭')}</button>` : ''}</article>`).join('');
-  }
-  submitted.onclick = event => {
-    const index = event.target.closest('[data-ra-dismiss]')?.dataset.raDismiss;
-    if (index === undefined) return;
-    detached.delete([...detached][Number(index)]);
-    paintSubmitted();
-  };
-
-  function reconcileInvokes(operations) {
-    let repaint = false;
-    for (const [activationId, request] of uncertainInvokes) {
-      const row = operations.find(row => row.id === request.id && row.origin.id === request.origin.id
-        && row.nodeId === request.node && row.workspaceId === request.workspace);
-      if (!row || row.state === 'RESERVED' || row.state === 'STARTED') continue;
-      uncertainInvokes.delete(activationId);
-      request.status = labels[row.state] ? row.state : 'UNKNOWN';
-      request.detail = row.error ? errorText(row.error) : summary(row);
-      repaint ||= detached.has(request);
-    }
-    if (repaint) paintSubmitted();
-  }
-
-  const accessOpen = state => sheetKind === 'ra-core-access' && $('sheet').classList.contains('open') && state.root.isConnected;
-  function locked(state) {
-    const current = currentComputer();
-    return accessOpen(state) && document.visibilityState === 'visible' && !document.body.classList.contains('conv')
-      && ovS.level === state.level && ovS.comp === state.comp && ovS.proj === state.project && ovS.open === state.card && ovComposerReady(state.card)
-      && current?.id === state.owner.id && current.key === state.owner.key && current.token === state.owner.token && current.device === state.owner.device
-      && ws === state.socket && ws.readyState === 1 && connGen === state.generation && selectedConversation.serial === state.navigation && viewSel === state.selection
-      && currentApp === state.app && lastChat?.thread === state.target.threadId && winTargetReady(state.target);
-  }
-
-  function detachAccess(state) {
-    state.controller.abort();
-    state.observer?.disconnect();
-    if (access === state) access = null;
-    if (accessOpen(state)) {
-      state.stale = true;
-      paintAccess(state);
-    }
-    if (state.request?.sent && !detached.has(state.request)) {
-      detached.add(state.request);
-      paintSubmitted();
-    }
-  }
-
-  function supported(workspace) {
-    return [...new Set((workspace.capabilities || []).filter(cap => cap.availability !== 'unavailable')
-      .flatMap(cap => cap.actions || []).filter(value => Object.hasOwn(actions, value)))];
-  }
-
-  function choices(data) {
-    return data?.nodes.filter(node => node.kind === 'peer').flatMap(node =>
-      (node.workspaces || []).filter(workspace => workspace.state === 'registered' && supported(workspace).length)
-        .map(workspace => ({ node, workspace }))) || [];
-  }
-
-  function paintAccess(state) {
-    if (!accessOpen(state)) return;
-    const { root, origin, row, result } = state;
-    root.dataset.raOrigin = state.data && !state.stale ? origin.id : '';
-    root.dataset.raAccess = state.stale ? 'blocked' : state.loading ? 'loading' : state.data ? 'ready' : 'blocked';
-    if (state.stale) {
-      root.innerHTML = message(tr('原会话已切换，请在对应卡片重新打开。'), true);
-      return;
-    }
-    const available = choices(state.data);
-    const targets = available.filter(({ node }) => node.id === state.node);
-    const selected = targets.find(({ workspace }) => workspace.id === state.workspace)?.workspace;
-    const allowed = selected ? supported(selected) : [];
-    const activation = state.data?.activations.find(value => value.nodeId === state.node && value.workspaceId === state.workspace);
-    const active = activation?.state === 'active' && activation.expiresAt > Date.now() && activation.uses < activation.maxUses;
-    const uncertain = uncertainInvokes.get(activation?.id);
-    const canInvoke = active && activation.actions.includes(state.action) && !uncertain && !!operationArgs(state);
-    const blocked = state.loading || state.request || !origin || !state.data, disabled = blocked ? ' disabled' : '';
-    const canActivate = !blocked && allowed.includes(state.action)
-      && !active && !state.attempted && activation?.state !== 'stale';
-    const control = (event, label, enabled, primary = false) =>
-      `<button type="button" class="ra-control${primary ? ' ra-primary' : ''}" data-ra-access-action="${event}"${enabled ? '' : ' disabled'}>${tr(label)}</button>`;
-    root.innerHTML = `<p class="ra-status ovRaw">${esc(state.title || state.target.threadId)} · ${esc(appName(state.app))} · ${esc(nodeName(state.owner.id))}</p>
-      <p class="ra-status ra-identity ovRaw">${esc(state.target.threadId)}</p>
-      ${state.loading ? message(tr('正在核对原会话与远端工作区…')) : ''}
-      ${!state.loading && !available.length && state.data ? message(tr('没有可选的已登记工作区。可在电脑互控中管理登记和授权。')) : ''}
-      ${available.length ? `<div class="ra-fields">
-        <label>${tr('目标电脑')}<select data-ra-choice="node"${disabled}><option value="">${tr('选择目标电脑')}</option>${[...new Set(available.map(({ node }) => node.id))].map(id =>
-          `<option value="${esc(id)}"${id === state.node ? ' selected' : ''}>${esc(nodeName(id))}</option>`).join('')}</select></label>
-        <label>${tr('工作区')}<select data-ra-choice="workspace"${blocked || !targets.length ? ' disabled' : ''}><option value="">${tr('选择工作区')}</option>${targets.map(({ workspace }) =>
-          `<option value="${esc(workspace.id)}"${workspace.id === state.workspace ? ' selected' : ''}>${esc(workspace.id)}</option>`).join('')}</select></label>
-        <label>${tr('授权动作')}<select data-ra-choice="action"${blocked || !state.workspace ? ' disabled' : ''}><option value="">${tr('选择动作')}</option>
-          ${allowed.map(value => `<option value="${esc(value)}"${state.action === value ? ' selected' : ''}>${esc(actionLabel(value))}</option>`).join('')}</select></label>
-        ${fileActions.has(state.action) ? `<label>${tr('工作区相对路径')}<input type="text" data-ra-arg="path" value="${esc(state.path ?? (state.action === 'list-files' ? '.' : ''))}" maxlength="1024" placeholder="${tr('例如：notes/report.txt')}"${disabled}></label>` : ''}
-        ${textActions.has(state.action) ? `<label>${tr(state.action === 'send-terminal' ? '终端输入' : '文件正文')}<textarea data-ra-arg="text" rows="3" maxlength="${fileActions.has(state.action) ? 32768 : 8192}"${disabled}>${esc(state.text || '')}</textarea></label>` : ''}
-        </div>${state.workspace ? message(activationInfo(activation)) : ''}
-        ${activation?.actions?.length ? message(activation.actions.map(actionLabel).join(' · ')) : ''}
-        ${state.action && !active ? message(tr('仅授权选中的操作一次，有效期 5 分钟；执行前再次确认目标与输入。')) : ''}
-        <div class="ra-controls">${control('activate', '核验并激活', canActivate, true)}
-          ${active || row ? control('invoke', state.action ? '执行操作 · ' + actions[state.action] : '执行操作', !blocked && canInvoke && !state.attempted, true) : ''}
-          ${activation && !['revoked', 'expired'].includes(activation.state) ? control('revoke', '撤销激活', !blocked) : ''}
-        </div>` : ''}
-      ${state.request ? message(tr(state.request.sent ? '已发送，等待中继回执…' : '正在签名，请求尚未发送…')) : ''}
-      ${uncertain && !state.error ? message(`${errorText('peer_outcome_unknown')} · ${tr('操作 ID')} ${uncertain.id}`, true) : ''}
-      ${state.error ? message(state.error, true) : ''}${row ? receipt(row, result) : ''}
-      <div class="ra-controls ra-details">${control('reload', '刷新授权状态', !state.request && !state.loading)}
-        ${control('peer', '管理电脑互控', !state.request)}${state.attempted || uncertain ? control('work', '在工作中查看', !state.request) : ''}</div>`;
-  }
-
-  async function loadAccess(state) {
-    state.loading = true;
-    state.error = '';
-    paintAccess(state);
-    try {
-      const data = await snapshot(state.owner, state.controller.signal);
-      if (!locked(state)) return;
-      const origin = selectedOrigin(data.origins, state.app, state.target.threadId);
-      if (state.origin && state.origin.id !== origin?.id) throw fail('origin_stale');
-      if (!origin) throw fail('origin_unavailable');
-      state.origin = origin;
-      const scoped = await snapshot(state.owner, state.controller.signal, origin.id);
-      if (!locked(state)) return;
-      if (selectedOrigin(scoped.origins, state.app, state.target.threadId)?.id !== origin.id) throw fail('origin_stale');
-      state.data = scoped;
-    } catch (error) {
-      state.data = null;
-      if (!state.controller.signal.aborted) state.error = errorText(error);
-    } finally {
-      state.loading = false;
-      if (locked(state)) paintAccess(state);
-    }
-  }
-
-  async function changeAccess(state, event) {
-    if (access !== state || !locked(state) || !state.origin || state.request || state.loading || !state.data) return;
-    const { owner, origin, node, workspace, key } = state, originId = origin.id;
-    if (submissions.has(key)) return;
-    const scoped = state.data.activations.find(row => row.nodeId === node && row.workspaceId === workspace);
-    const target = choices(state.data).find(row => row.node.id === node && row.workspace.id === workspace);
-    const selectedAction = state.action, args = operationArgs(state);
-    if (event !== 'revoke' && (!target || !supported(target.workspace).includes(selectedAction))) return;
-    const active = scoped?.state === 'active' && scoped.expiresAt > Date.now() && scoped.uses < scoped.maxUses;
-    const scope = { originId, nodeId: node, workspaceId: workspace };
-    let body;
-    if (event === 'activate' && !active && !state.attempted && scoped?.state !== 'stale') body = { ...scope, actions: [selectedAction], ttlSeconds, maxUses };
-    if (event === 'revoke' && scoped && !['revoked', 'expired'].includes(scoped.state)) body = { originId, activationId: scoped.id };
-    if (event === 'invoke' && active && scoped.actions.includes(selectedAction) && args && !state.attempted && !uncertainInvokes.has(scoped.id)) {
-      body = { ...scope, activationId: scoped.id, operationId: `${Date.now()}-${crypto.randomUUID()}`, action: selectedAction, args };
-    }
-    if (!body) return paintAccess(state);
-    const request = state.request = { event, origin, node, workspace, id: body.operationId,
-      label: event === 'invoke' ? actions[selectedAction] : writeLabels[event] };
-    state.error = '';
-    paintAccess(state);
-    try {
-      const reply = mutate(owner, event, body, state.controller.signal, () => {
-        const connection = linkForComputerKey(owner.key);
-        if (access !== state || !locked(state) || state.request !== request || submissions.has(key)
-          || !connection?.authed || connection.socket !== state.socket || connection.relay !== owner.relay
-          || state.origin !== origin || !ownOrigin(owner, origin)
-          || selectedOrigin(state.data?.origins || [], state.app, state.target.threadId)?.id !== originId
-          || state.node !== node || state.workspace !== workspace || state.action !== selectedAction
-          || event === 'invoke' && JSON.stringify(operationArgs(state)) !== JSON.stringify(args)) throw fail('origin_stale');
-        submissions.set(key, request);
-        request.sent = true;
-        if (event === 'invoke') state.attempted = true;
-        queueMicrotask(() => {
-          if (access === state && locked(state)) paintAccess(state);
-        });
-      });
-      const { value, ok, error } = await reply;
-      let recorded = false;
-      if (event === 'invoke') {
-        const row = value.operation;
-        if (row?.id === body.operationId && row.origin?.id === originId && ownOrigin(owner, row.origin)
-          && row.nodeId === node && row.workspaceId === workspace && row.action === selectedAction) {
-          state.row = row;
-          state.result = row.state === 'SUCCEEDED' ? value.result : null;
-          request.status = labels[row.state] ? row.state : 'UNKNOWN';
-          request.detail = row.error ? errorText(row.error) : summary(row);
-          recorded = true;
-          if (Number.isSafeInteger(row.useNumber)) {
-            scoped.uses = Math.max(scoped.uses, row.useNumber);
-            if (scoped.uses >= scoped.maxUses) scoped.state = 'exhausted';
-          }
-        } else if (ok) throw fail('peer_outcome_unknown');
-      } else if (ok) {
-        const row = value.activation;
-        if (row?.originId !== originId || row.nodeId !== node || row.workspaceId !== workspace) throw fail('invalid_activation');
-        state.data.activations = [...state.data.activations.filter(value => value.nodeId !== node || value.workspaceId !== workspace), row];
-        request.status = 'SUCCEEDED';
-        request.detail = activationInfo(row);
-      }
-      if (!ok && !recorded) {
-        const ambiguous = ['peer_outcome_unknown', 'ra_core_unavailable', 'request_failed'].includes(error) || event === 'invoke' && error === 'unauthorized';
-        request.status = ambiguous ? 'UNKNOWN' : 'FAILED';
-        if (ambiguous && event === 'invoke') uncertainInvokes.set(body.activationId, request);
-        state.error = request.detail = errorText(error);
-      }
-    } catch (error) {
-      if (request.sent) {
-        request.status = 'UNKNOWN';
-        if (event === 'invoke') uncertainInvokes.set(body.activationId, request);
-        state.error = request.detail = event === 'invoke' ? errorText('peer_outcome_unknown') : tr('请求已发送。请刷新原会话的授权状态以核对结果。');
-        state.data = null;
-      } else if (!state.controller.signal.aborted) {
-        state.error = errorText(error);
-      }
-    } finally {
-      const attached = access === state && locked(state);
-      if (!attached) detachAccess(state);
-      state.request = null;
-      if (request.sent) {
-        submissions.delete(key);
-        if (event === 'invoke') originHistory(owner, origin);
-      }
-      if (attached) paintAccess(state);
-      if (detached.has(request)) paintSubmitted();
-      if (request.sent && view?.level === 'fusion' && view.owner?.id === owner.id && view.owner.device === owner.device && view.originId === originId) {
-        loadWork(view, originId, true);
-      }
-    }
-  }
-
-  function open(row, target) {
-    const connection = source(ovList.find(entry => entry.id === row.comp));
-    if (!connection || row.host || !target.threadId) return;
-    const key = submissionKey(connection.owner, row.app, target.threadId);
-    if (submissions.has(key)) return;
-    openSheet('ra-core-access', `<h3>${tr('跨设备操作')}</h3><div data-ra-access></div>`);
-    const root = $('sheet').querySelector('[data-ra-access]');
-    const state = access = { root, key, owner: connection.owner, socket: connection.link.socket, card: row.key, title: row.title, app: row.app,
-      level: ovS.level, comp: ovS.comp, project: ovS.proj,
-      target: { ...target }, generation: connGen, navigation: selectedConversation.serial, selection: viewSel, controller: new AbortController() };
-    state.observer = new MutationObserver(() => {
-      if (!accessOpen(state)) detachAccess(state);
-    });
-    state.observer.observe($('sheet'), { attributes: true, attributeFilter: ['class', 'data-kind'], childList: true });
-    if (!locked(state)) return detachAccess(state);
-    root.oninput = event => {
-      if (!locked(state) || state.request) return;
-      const name = event.target.dataset.raArg;
-      if (!['path', 'text'].includes(name)) return;
-      state[name] = event.target.value;
-      const invoke = root.querySelector('[data-ra-access-action="invoke"]');
-      const activation = state.data?.activations.find(row => row.nodeId === state.node && row.workspaceId === state.workspace);
-      if (invoke) invoke.disabled = !operationArgs(state) || state.attempted || uncertainInvokes.has(activation?.id)
-        || activation?.state !== 'active' || !activation.actions.includes(state.action)
-        || activation.expiresAt <= Date.now() || activation.uses >= activation.maxUses;
-    };
-    root.onchange = event => {
-      if (!locked(state) || state.request) return;
-      const arg = event.target.dataset.raArg;
-      if (['path', 'text'].includes(arg)) {
-        // Blur can fire during mousePressed on the submit button. Replacing
-        // innerHTML here would destroy that button before mouseReleased.
-        state[arg] = event.target.value;
-        return;
-      }
-      const name = event.target.dataset.raChoice;
-      if (name === 'node') { state.node = event.target.value; state.workspace = state.action = ''; }
-      if (name === 'workspace') { state.workspace = event.target.value; state.action = ''; }
-      if (name === 'action') {
-        state.action = event.target.value;
-        state.path = state.action === defaultAction ? '.' : '';
-        state.text = '';
-      }
-      paintAccess(state);
-      root.querySelector(`[data-ra-choice="${name}"]`)?.focus({ preventScroll: true });
-    };
-    root.onclick = event => {
-      if (!locked(state) || state.request) return;
-      const command = event.target.closest('[data-ra-access-action]')?.dataset.raAccessAction;
-      if (command === 'reload') return loadAccess(state);
-      if (command === 'peer') return showPeerTasks(state.owner.id);
-      if (command === 'work') {
-        preferredOrigin = state.origin.id;
-        closeSheet();
-        store.set('ov-level', 'fusion');
-        return ovMove({ level: 'fusion', comp: state.owner.id, proj: null, open: null });
-      }
-      if (['activate', 'revoke', 'invoke'].includes(command)) changeAccess(state, command);
-    };
-    loadAccess(state);
-  }
-
   function readSnapshot() {
     if (!view) return null;
     const { id, level, loading, error, data, originId, operations, workLoading, workError } = view;
     return JSON.parse(JSON.stringify({ id, level, loading, error, data, originId, operations, workLoading, workError }));
   }
 
-  return { sync, work, devices, deviceDetail, deviceScope: id => deviceScope(deviceInfo(id)), refresh, selectOrigin, operation, open, readSnapshot };
+  return { sync, work, devices, deviceDetail, refresh, selectOrigin, operation, readSnapshot };
 })();

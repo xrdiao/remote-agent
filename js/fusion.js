@@ -11,6 +11,7 @@ const fusionStatus = value => I18N.tr(({
 
 function sendFusionRead(computer, message) {
   const entry = ovList.find(value => value.id === computer);
+  if (entry?.c?.hubReadOnly) return false;
   const link = entry?.c && linkForComputerKey(entry.c.key);
   if (!link?.authed || link.socket.readyState !== 1) return false;
   link.send({ ...message, computer });
@@ -18,25 +19,45 @@ function sendFusionRead(computer, message) {
 }
 function refreshFusionWorkspace() {
   for (const entry of ovList) {
-    if (!ovS.comp || entry.id === ovS.comp) sendFusionRead(entry.id, { t: 'fusionWorkspace', requestId: crypto.randomUUID() });
+    if (ovS.comp && entry.id !== ovS.comp) continue;
+    const current = fusionWorkspaces.get(entry.id);
+    if (!current || current.error || current.partial) sendFusionRead(entry.id, { t: 'fusionWorkspace', requestId: crypto.randomUUID() });
   }
+}
+// The HTTP overview carries only recent summaries. An authenticated workspace
+// snapshot replaces it (including an explicitly empty result) until reconnect.
+function fusionRunsFor(entry) {
+  const workspace = fusionWorkspaces.get(entry.id);
+  if (workspace && !workspace.error && !entry.c?.hubReadOnly) return workspace.runs;
+  return (ovSt.get(entry.id)?.data?.fusion || []).filter(run => !run.removedAt).map(run => {
+    if (run.overview?.state) return run;
+    const state = ['awaiting_user', 'awaiting_input'].includes(run.status) ? 'wait'
+      : ['blocked', 'failed', 'stopped'].includes(run.status) ? 'err'
+      : run.works?.total && run.works.done === run.works.total ? 'done'
+      : run.tasks?.running || ['running', 'recovering', 'stopping'].includes(run.status) ? 'run' : 'idle';
+    return { ...run, overview: { state } };
+  });
 }
 function fusionAttentionCount() {
   return ovList.filter(entry => !ovS.comp || entry.id === ovS.comp).reduce((total, entry) =>
-    total + (fusionWorkspaces.get(entry.id)?.runs || []).filter(run => run.overview.state === 'wait').length, 0);
+    total + fusionRunsFor(entry).filter(run => run.overview.state === 'wait').length, 0);
+}
+function fusionWorkbenchTarget(entry, run) {
+  return run.main?.target || { computer: entry.id, win: 'fusion', windowId: 'fusion', threadId: run.id };
 }
 function fusionWorkbenchTile(entry, run) {
   const { html, Markup } = globalThis.RaBridge.overviewViews;
   const offline = ovComputerStatus(entry) !== 'online';
+  const disabled = offline || !!entry.c?.hubReadOnly;
   const state = run.overview.state;
   const label = offline ? I18N.tr('未连接') : state === 'done' ? fusionStatus('delivered') : fusionStatus(run.status);
-  const target = run.main?.target || { computer: entry.id, win: 'fusion', windowId: 'fusion', threadId: run.id };
+  const target = fusionWorkbenchTarget(entry, run);
   const progress = run.tasks?.total ? run.tasks : run.works;
-  const context = [entry.name, run.project.name, OV_AGENT[run.main.app]].filter(Boolean).join(' · ');
+  const context = [entry.name, run.project?.name, OV_AGENT[run.main?.app]].filter(Boolean).join(' · ');
   return html`<article key=${run.id} class="fusion-workbench-item">
     <button type="button" class=${'ov-tile ov-session ov-compact fusion-workbench ov-st-' + state}
       style=${'--p:' + (progress?.total ? progress.done / progress.total * 100 : 0) + '%'}
-      data-ov="open" data-t=${JSON.stringify(target)} disabled=${offline}>
+      data-ov="open" data-t=${JSON.stringify(target)} disabled=${disabled}>
       <span class="ov-card-surface" aria-hidden="true"></span>
       <${Markup} class="ov-logo" content=${ovAg('fusion')}/>
       <span class="ov-state"><span class="ov-badge">${label}</span></span>
@@ -46,7 +67,7 @@ function fusionWorkbenchTile(entry, run) {
       <span class="ov-foot">${ovSeg(run.overview.counts || {})}<span class="ov-num">${progress?.done || 0}<small>/${progress?.total || 0}</small></span></span>
     </button>
     <button type="button" class="fusion-workbench-details" data-fusion-observe=${run.id}
-      data-computer=${entry.id} aria-haspopup="dialog" disabled=${offline}>${I18N.tr('任务与进度')} ›</button>
+      data-computer=${entry.id} aria-haspopup="dialog" disabled=${disabled}>${I18N.tr('任务与进度')} ›</button>
   </article>`;
 }
 function fusionBoard() {
@@ -55,7 +76,7 @@ function fusionBoard() {
   return html`<section key="fusion-board" class="fusion-board ra-section">
     <div class="ra-section-head"><h2>${I18N.tr('自主编排')}</h2></div>
     ${computers.map(entry => {
-      const workspace = fusionWorkspaces.get(entry.id), runs = workspace?.runs || [];
+      const workspace = fusionWorkspaces.get(entry.id), runs = fusionRunsFor(entry);
       const group = 'fusion:' + entry.id;
       const open = (ovComputerStatus(entry) === 'online') !== ovExpanded.has(group);
       return html`<section key=${entry.id} class="ov-computer">
@@ -63,7 +84,7 @@ function fusionBoard() {
           <span class="lbl"><strong class="ovRaw">${entry.name}</strong><small>${runs.length} ${I18N.tr('个工作台')}</small></span>
         </button></div>
         ${open && html`<div class="ov-board fusion-grid">${runs.length ? runs.map(run => fusionWorkbenchTile(entry, run))
-          : html`<p class="hint">${I18N.tr(workspace?.error || (workspace ? '暂无工作台' : '正在读取工作台…'))}</p>`}</div>`}
+          : html`<p class="hint">${I18N.tr(workspace?.error || (workspace || entry.c?.hubReadOnly ? '暂无工作台' : '正在读取工作台…'))}</p>`}</div>`}
       </section>`;
     })}
     ${!computers.length && html`<p class="hint">${I18N.tr('还没有配对的电脑')}</p>`}
@@ -82,7 +103,7 @@ function fusionObservationHtml(run) {
     ${run.blockedReason ? `<p class="hint ovRaw">${esc(run.blockedReason)}</p>` : ''}
     ${workflow.works.map(work => `<section class="fusion-observer-work" data-fusion-work="${esc(work.id)}">
       <div class="fusion-observer-heading"><h4>${esc(work.title)}</h4><span class="tag">${esc(fusionStatus(work.phase))}</span></div>
-      ${work.goal && work.goal !== work.title ? $`<p>${esc(work.goal)}</p>$` : ''}
+      ${work.goal && work.goal !== work.title ? `<p>${esc(work.goal)}</p>` : ''}
       ${(tasks.get(work.id) || []).map(task => `<div class="fusion-observer-task">
         <div><strong>${esc(task.goal)}</strong><small>${esc([OV_AGENT[task.app] || task.app, fusionStatus(task.status)].filter(Boolean).join(' · '))}</small></div>
         ${task.error ? `<p>${esc(task.error)}</p>` : task.result ? `<p>${esc(task.result)}${task.result_truncated ? '…' : ''}</p>` : ''}
@@ -125,7 +146,8 @@ function receiveFusion(message, link) {
   const computer = link.computer.id;
   const selected = sheetKind === 'fusion-observer' && fusionObservation?.computer === computer ? fusionObservation : null;
   if (message.t === 'auth') {
-    if (link.authed && ovS.level === 'fusion' && (!ovS.comp || ovS.comp === computer))
+    if (link.authed) fusionWorkspaces.delete(computer);
+    if (link.authed && !link.computer.hubReadOnly)
       sendFusionRead(computer, { t: 'fusionWorkspace', requestId: crypto.randomUUID() });
     if (link.authed && selected) sendFusionRead(computer, {
       t: 'fusionRead', runId: selected.runId, requestId: selected.requestId,
@@ -133,11 +155,14 @@ function receiveFusion(message, link) {
     return false;
   }
   if (!['fusionWorkspace', 'fusionUpdate', 'fusionState', 'fusionError'].includes(message.t)) return false;
-  if (!link.authed || message.computer !== computer) return true;
+  if (!link.authed || link.computer.hubReadOnly || message.computer !== computer) return true;
   if (message.t === 'fusionWorkspace') fusionWorkspaces.set(computer, { runs: message.runs || [] });
   if (message.t === 'fusionUpdate') {
-    const run = message.run, workspace = fusionWorkspaces.get(computer);
-    if (!workspace || !run) return true;
+    const run = message.run, entry = ovList.find(row => row.id === computer);
+    if (!entry || !run) return true;
+    const snapshot = fusionWorkspaces.get(computer);
+    const workspace = snapshot && !snapshot.error ? snapshot : { runs: fusionRunsFor(entry), partial: true };
+    fusionWorkspaces.set(computer, workspace);
     workspace.runs = [...(run.removedAt ? [] : [run]), ...workspace.runs.filter(row => row.id !== run.id)]
       .sort((a, b) => b.updated - a.updated);
     if (run.removedAt && selected?.runId === run.id) closeSheet();

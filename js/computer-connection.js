@@ -190,10 +190,15 @@ function authenticateComputerSocket(link, m, { computer, relay, socket, expected
   link.phase = m.id !== expectedId ? 'identity' : m.ok ? 'ready' : 'auth';
   if (link.authed) {
     socket.settingsContract = m.settingsContract;
+    socket.commandApi = m.commandApi;
     link.retryFailures = 0; link.retryProbe = false;
-    socket.sendCommand = signedCommands(socket, '/ws', m.commandSession, error => {
+    const signCommand = signedCommands(socket, '/ws', m.commandSession, error => {
       if (current()) { link.error = error.message; closeSocket(socket, 'proof'); }
     });
+    socket.sendCommand = message => {
+      if (link.computer.hubReadOnly && !hubDisplayAllowed(link.computer, message)) return;
+      return signCommand(message);
+    };
     recordComputerConnection(link, 'authenticated', { resumed: !!m.resumed });
     link.failure = null;
     pingTimer ||= setInterval(heartbeat, COMPUTER_PING_MS);
@@ -203,10 +208,19 @@ function authenticateComputerSocket(link, m, { computer, relay, socket, expected
       if (saved?.binding.id === m.selection.id && saved.binding.windowId === m.selection.windowId && saved.binding.threadId === m.selection.threadId)
         link.binding = { ...saved.binding, chat: chatBySel.get(`${expectedId}|${saved.binding.sel}`), ready: false, cached: true };
     } else computerResumes.delete(expectedId);
-    if (!link.receive && !(mode === 'terminal' && currentComputer()?.key === computer.key)) preloadComputerSocket(link);
+    if (link.computer.hubReadOnly) link.finishFirstScreen();
+    else if (!link.receive && !(mode === 'terminal' && currentComputer()?.key === computer.key)) preloadComputerSocket(link);
     if (computerBackgroundAt !== null) link.send({ t: 'visible', v: false, watching: false, background: true });
     replayDesktopOperations(link);
   }
   else link.finishFirstScreen();
   return true;
+}
+
+function pairedComputerRelay(computer) {
+  const owner = computer && loadComputers().find(row => row.id === computer.id && row.key === computer.key);
+  const linked = owner && linkForComputerKey(owner.key);
+  const relay = linked?.authed ? linked.relay : owner?.relay;
+  if (!owner || !relay) throw new Error(I18N.tr('电脑未连接'));
+  return { ...owner, relay };
 }

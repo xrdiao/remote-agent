@@ -5,6 +5,7 @@ function receiveRelayEvent(link, event, handshake) {
   link.lastRx = Date.now();
   stopComputerProbe(link);
   const wasReady = computerBindingReady(link);
+  if (m.t === 'commandResult') return receiveCommandResult(link, m);
   if (m.t === 'operation') return receiveDesktopOperation(link, m);
   if (m.t === 'auth' && !authenticateComputerSocket(link, m, handshake)) return;
   if (receiveFusion(m, link)) return;
@@ -57,7 +58,13 @@ function receiveRelayEvent(link, event, handshake) {
   else if (m.t === 'termSent' || m.t === 'termError' && m.action === 'termSend') receiveTerminalReceipt(m, link.expectedId);
   if (m.t === 'attached' || !wasReady && computerBindingReady(link) || link.metadata.has(m.t)) saveComputerResume(link);
   if (m.t === 'attached' || m.t === 'chat') deliverDeferredOperations(link);
-  if (link.authed && ['auth', 'agentCatalog', 'agents', 'sessionLibrary'].includes(m.t)) {
+  let statusChanged = false;
+  if (link.authed && currentNavigation && !m.cached && m.chat && ['attached', 'chat'].includes(m.t)) {
+    const state = JSON.stringify([m.sel, m.chat.thread, !!m.chat.busy, !!m.chat.waiting, m.chat.run?.id, m.chat.run?.status]);
+    statusChanged = state !== link.overviewState;
+    link.overviewState = state;
+  }
+  if (link.authed && (statusChanged || ['auth', 'agentCatalog', 'agents', 'sessionLibrary'].includes(m.t))) {
     const entry = ovList.find(row => row.id === expectedId);
     if (entry) ovFetch(entry, true);
   }
@@ -171,11 +178,16 @@ function receiveForegroundEvent(link, m, resumed = false) {
   }
   else if (m.t === 'thought') onThought(m);
   else if (m.t === 'revertConfirm') {
+    if (link.socket !== ws || m.sel && m.sel !== viewSel ||
+        m.navigationId != null && m.navigationId !== selectedConversation.serial) return;
+    const owner = confirmationScope(), sel = viewSel, socket = link.socket;
+    const current = () => owner === confirmationScope() && ws === socket;
     (async () => {
-      const ok = await ask(m.title ? `${m.title}${m.body ? '\n' + m.body : ''}` : '确认回退？', '确认回退');
-      if (!ok) return send({ t: 'revertCancel' });
-      const apply = m.apply === null || m.apply === undefined ? undefined : await ask('同时撤销这些文件改动吗？\n取消 = 只回退对话，保留文件', '撤销文件');
-      send({ t: 'revertOk', ...(apply === undefined ? {} : { apply }) });
+      const ok = await ask(m.title ? `${m.title}${m.body ? '\n' + m.body : ''}` : '确认回退？', '确认回退', true);
+      if (!current()) return;
+      if (!ok) return send({ t: 'revertCancel', sel });
+      const apply = m.apply === null || m.apply === undefined ? undefined : await ask('同时撤销这些文件改动吗？\n取消 = 只回退对话，保留文件', '撤销文件', true);
+      if (current()) send({ t: 'revertOk', sel, ...(apply === undefined ? {} : { apply }) });
     })();
   }
   else if (m.t === 'trunc') scTrunc(m.from);

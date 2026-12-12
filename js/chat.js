@@ -7,7 +7,7 @@ itemsEl.addEventListener('click', async e => {
   const branch = e.target.closest('[data-claude-fork]');
   if (branch && agentFlag(currentApp, 'chat', 'openForkedThread')) {
     const sel = viewSel, id = lastChat?.thread;
-    if (id && await ask('从这轮的原生消息分叉会话？', '分叉') && sel === viewSel && lastChat?.thread === id)
+    if (id && await ask('从这轮的原生消息分叉会话？', '分叉', true) && sel === viewSel && lastChat?.thread === id)
       send({ t: 'sessionManage', action: 'fork', id, sel, upToMessageId: branch.dataset.claudeFork });
     return;
   }
@@ -22,8 +22,9 @@ itemsEl.addEventListener('click', async e => {
   }
   const rv = e.target.closest('[data-revert]');
   if (rv) {
-    if (!await ask('回退到这条消息？之后的对话和文件改动会被撤销。', '回退')) return;
-    send({ t: 'revert', i: rv.dataset.revert });
+    const owner = confirmationScope(), sel = viewSel, i = rv.dataset.revert;
+    if (!await ask('回退到这条消息？之后的对话和文件改动会被撤销。', '回退', true) || owner !== confirmationScope()) return;
+    send({ t: 'revert', i, sel });
     return;
   }
   const tr = e.target.closest('[data-ttoggle]');
@@ -977,7 +978,7 @@ function paintSessions(chat) {
 $('sessBar').onclick = async e => {
   const x = e.target.closest('[data-sessx]');
   if (x) {
-    if (!await ask(`关闭会话标签「${x.closest('.sessTab').querySelector('.sessChip').title}」？\n会话本身不会删除，之后还能从「会话」里重新打开。`, '关闭')) return;
+    if (!await ask(`关闭会话标签「${x.closest('.sessTab').querySelector('.sessChip').title}」？\n会话本身不会删除，之后还能从「会话」里重新打开。`, '关闭', true)) return;
     status('正在关闭会话标签…');
     return send({ t: 'closeTab', id: x.dataset.sessx });
   }

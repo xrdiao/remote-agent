@@ -34,25 +34,27 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <title>Remote Agent</title>
-<link rel="stylesheet" href="css/tokens.css?v=617">
-<link rel="stylesheet" href="css/base.css?v=617">
-<link rel="stylesheet" href="css/components.css?v=617">
-<link rel="stylesheet" href="css/overview.css?v=617">
-<link rel="stylesheet" href="css/chat.css?v=617">
-<link rel="stylesheet" href="css/fusion-session.css?v=617">
-<link rel="stylesheet" href="css/driver-appearance.css?v=617">
-<link rel="stylesheet" href="css/graph.css?v=617">
-<link rel="stylesheet" href="css/screen.css?v=617">
-<link rel="stylesheet" href="css/overlays.css?v=617">
-<link rel="stylesheet" href="css/motion.css?v=617">
-<link rel="stylesheet" href="css/phone-control.css?v=617">
-<link rel="modulepreload" href="vendor/preact.mjs?v=617">
-<link rel="modulepreload" href="vendor/htm.mjs?v=617">
+<link rel="stylesheet" href="css/tokens.css?v=621">
+<link rel="stylesheet" href="css/base.css?v=621">
+<link rel="stylesheet" href="css/components.css?v=621">
+<link rel="stylesheet" href="css/overview.css?v=621">
+<link rel="stylesheet" href="css/chat.css?v=621">
+<link rel="stylesheet" href="css/fusion-session.css?v=621">
+<link rel="stylesheet" href="css/driver-appearance.css?v=621">
+<link rel="stylesheet" href="css/graph.css?v=621">
+<link rel="stylesheet" href="css/screen.css?v=621">
+<link rel="stylesheet" href="css/overlays.css?v=621">
+<link rel="stylesheet" href="css/motion.css?v=621">
+<link rel="stylesheet" href="css/phone-control.css?v=621">
+<link rel="modulepreload" href="vendor/preact.mjs?v=621">
+<link rel="modulepreload" href="vendor/htm.mjs?v=621">
 <link rel="stylesheet" href="vendor/xterm.css?v=6.0.0">
-<link rel="stylesheet" href="glass-tokens.css?v=617">
-<link rel="stylesheet" href="glass-fields.css?v=617">
-<link rel="stylesheet" href="glass-controls.css?v=617">
-<link rel="stylesheet" href="glass-composer.css?v=617">
+<link rel="stylesheet" href="glass-tokens.css?v=621">
+<link rel="stylesheet" href="glass-fields.css?v=621">
+<link rel="stylesheet" href="glass-controls.css?v=621">
+<link rel="stylesheet" href="glass-composer.css?v=621">
+<link rel="stylesheet" href="css/liquid.css?v=621">
+<link rel="modulepreload" href="vendor/liquid-glass-engine.mjs?v=621">
 </head>
 <body>
 <nav id="rail" aria-label="导航"></nav>
@@ -224,10 +226,12 @@
     </div>
     <div class="ov-batch" id="ovBatch" hidden></div>
     <nav class="ov-levels" id="ovTabs" aria-label="主导航"></nav>
+    <button type="button" id="ovNew" data-ov="workspace-new" aria-haspopup="dialog" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+    </button>
   </div>
   <div class="ov-toasts" id="ovToasts"></div>
 </div>
-<aside id="raSubmitted" hidden></aside>
 <div id="shade" aria-hidden="true"></div>
 <div id="sheet" inert></div>
 
@@ -255,7 +259,7 @@
 
 <div id="gate">
   <div id="gateHeader"><span class="gateBrand"><img src="icon-192.png" alt="">Remote Agent</span><div id="gateLang" aria-label="语言 / Language"><button data-lang="zh">中</button><span>|</span><button data-lang="en">EN</button><button type="button" id="gateMenu" aria-label="菜单">⋯</button></div></div>
-  <div class="pairHero"><h2>连接电脑</h2><p id="gateLead" hidden>确认授权，即可安全连接</p><p id="pairIntro">在电脑端运行 npm run pair，<br>然后扫描二维码或输入配对码进行连接。</p></div>
+  <div class="pairHero"><h2>连接电脑</h2><p id="gateLead" hidden>确认授权，即可安全连接</p><p id="pairIntro">在电脑端运行 npm run pair，<br>然后扫描二维码或粘贴登记链接进行连接。</p></div>
   <div class="pairControls">
   <div id="gateStatus" hidden><span id="gateStatusIcon" aria-hidden="true"></span><h3 id="gateStatusTitle"></h3><p id="gateStatusDetail" hidden></p><div id="gateCode" hidden></div></div>
   <div id="gateMsg"></div>
@@ -280,61 +284,60 @@
   <div class="scannerShade"></div>
   <div class="scannerNav"><button id="scannerBack" aria-label="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg></button><h2 id="scannerTitle">扫码连接</h2></div>
   <div class="scannerContent"><div class="scannerFrame"><i></i><i></i><i></i><i></i><span class="scanLine"></span></div><p class="scannerHint">扫描电脑端 npm run pair 生成的二维码</p><p id="scannerMessage" role="status"></p><button id="scannerAlbum"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="2"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></span>从相册识别</button></div>
-  <button id="scannerManual">手动输入配对码 <span aria-hidden="true">›</span></button>
+  <button id="scannerManual">粘贴登记链接 <span aria-hidden="true">›</span></button>
   <input id="scannerFile" type="file" accept="image/*" hidden>
 </div>
 
-<script src="js/agent-catalog.js?v=617"></script>
-<script src="i18n.js?v=617"></script>
-<script src="js/shared-rules.js?v=617"></script>
-<script src="js/ui-helpers.js?v=617"></script>
-<script src="js/core.js?v=617"></script>
-<script src="js/gate.js?v=617"></script>
-<script src="js/scanner.js?v=617"></script>
-<script src="js/auth.js?v=617"></script>
-<script src="js/hub-mobile.js?v=617"></script>
-<script src="js/fusion.js?v=617"></script>
-<script src="js/net.js?v=617"></script>
-<script src="js/computer-connection.js?v=617"></script>
-<script src="js/command-transport.js?v=617"></script>
-<script src="js/desktop-operations.js?v=617"></script>
-<script src="js/connection-resume.js?v=617"></script>
-<script src="js/session-selection.js?v=617"></script>
-<script src="js/relay-events.js?v=617"></script>
-<script src="js/source-ref.js?v=617"></script>
-<script src="js/peers.js?v=617"></script>
-<script src="js/phone-control.js?v=617"></script>
-<script src="js/sheet-core.js?v=617"></script>
-<script src="js/sheet-agents.js?v=617"></script>
-<script src="js/sheet-menus.js?v=617"></script>
-<script src="js/sheet-devices.js?v=617"></script>
-<script src="js/sheet-usage.js?v=617"></script>
-<script src="js/sheet-main-menu.js?v=617"></script>
-<script src="js/notify.js?v=617"></script>
-<script src="js/ra-core-ui.js?v=617"></script>
-<script src="js/overview.js?v=617"></script>
-<script src="js/mode.js?v=617"></script>
+<script src="js/agent-catalog.js?v=621"></script>
+<script src="i18n.js?v=621"></script>
+<script src="js/shared-rules.js?v=621"></script>
+<script src="js/ui-helpers.js?v=621"></script>
+<script src="js/core.js?v=621"></script>
+<script src="js/gate.js?v=621"></script>
+<script src="js/scanner.js?v=621"></script>
+<script src="js/auth.js?v=621"></script>
+<script src="js/hub-mobile.js?v=621"></script>
+<script src="js/fusion.js?v=621"></script>
+<script src="js/net.js?v=621"></script>
+<script src="js/computer-connection.js?v=621"></script>
+<script src="js/command-transport.js?v=621"></script>
+<script src="js/desktop-operations.js?v=621"></script>
+<script src="js/connection-resume.js?v=621"></script>
+<script src="js/session-selection.js?v=621"></script>
+<script src="js/relay-events.js?v=621"></script>
+<script src="js/source-ref.js?v=621"></script>
+<script src="js/phone-control.js?v=621"></script>
+<script src="js/sheet-core.js?v=621"></script>
+<script src="js/sheet-agents.js?v=621"></script>
+<script src="js/sheet-menus.js?v=621"></script>
+<script src="js/sheet-devices.js?v=621"></script>
+<script src="js/sheet-usage.js?v=621"></script>
+<script src="js/sheet-main-menu.js?v=621"></script>
+<script src="js/notify.js?v=621"></script>
+<script src="js/ra-core-ui.js?v=621"></script>
+<script src="js/overview.js?v=621"></script>
+<script src="js/mode.js?v=621"></script>
 <script src="markdown-it/markdown-it-15.0.3.min.js"></script>
-<script src="js/markdown.js?v=617"></script>
-<script src="js/chat.js?v=617"></script>
-<script src="js/chat-transcript.js?v=617"></script>
-<script src="js/fusion-session.js?v=617"></script>
-<script src="js/history.js?v=617"></script>
-<script src="js/files.js?v=617"></script>
-<script src="js/transfer.js?v=617"></script>
-<script src="js/screen.js?v=617"></script>
+<script src="js/markdown.js?v=621"></script>
+<script src="js/chat.js?v=621"></script>
+<script src="js/chat-transcript.js?v=621"></script>
+<script src="js/fusion-session.js?v=621"></script>
+<script src="js/history.js?v=621"></script>
+<script src="js/files.js?v=621"></script>
+<script src="js/transfer.js?v=621"></script>
+<script src="js/screen.js?v=621"></script>
 <script src="vendor/xterm.js?v=6.0.0"></script>
-<script src="js/terminal.js?v=617"></script>
-<script src="js/composer-operations.js?v=617"></script>
-<script src="js/composer.js?v=617"></script>
-<script src="js/latency.js?v=617"></script>
-<script src="js/image-editor.js?v=617"></script>
-<script src="js/voice.js?v=617"></script>
-<script src="js/local-voice.js?v=617"></script>
-<script src="js/ui-bridge.js?v=617"></script>
-<script type="module" src="js/ui-store.js?v=617"></script>
-<script type="module" src="js/overview-views.js?v=617"></script>
-<script type="module" src="js/overview-graph.js?v=617"></script>
-<script src="js/control-surfaces.js?v=617"></script>
+<script src="js/terminal.js?v=621"></script>
+<script src="js/composer-operations.js?v=621"></script>
+<script src="js/composer.js?v=621"></script>
+<script src="js/latency.js?v=621"></script>
+<script src="js/image-editor.js?v=621"></script>
+<script src="js/voice.js?v=621"></script>
+<script src="js/local-voice.js?v=621"></script>
+<script src="js/ui-bridge.js?v=621"></script>
+<script type="module" src="js/ui-store.js?v=621"></script>
+<script type="module" src="js/overview-views.js?v=621"></script>
+<script type="module" src="js/overview-graph.js?v=621"></script>
+<script src="js/control-surfaces.js?v=621"></script>
 </body>
 </html>

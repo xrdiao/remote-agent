@@ -77,6 +77,7 @@ function showMainMenu() {
     ${inApp ? '<button class="opt opt-nav" data-act="changeUrl"><span class="lbl">更换 App 地址</span></button>' : ''}
     <button class="opt" data-act="reconnect"><span class="lbl">重新连接</span></button>
     ${hubComputer ? '' : '<button class="opt opt-nav" data-act="devices"><span class="lbl">已配对设备</span></button>'}
+    ${computer?.device && !hubComputer ? '<button class="opt opt-nav" type="button" data-act="computerHubSettings"><span class="lbl">这台电脑的 Hub 接入<span class="sub">登记电脑节点</span></span></button>' : ''}
     <button class="opt opt-nav" data-act="hubSettings"><span class="lbl">自建 Hub<span class="sub">Hub 管理</span></span></button>
     ${hubComputer ? '' : '<button class="opt danger" data-act="logout"><span class="lbl">删除这台电脑</span></button>'}`;
   const developerMode = store.get('developer-mode') === '1';

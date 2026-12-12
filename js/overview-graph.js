@@ -1,6 +1,6 @@
-import { Component, h } from '../vendor/preact.mjs?v=617';
-import htm from '../vendor/htm.mjs?v=617';
-import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=617';
+import { Component, h } from '../vendor/preact.mjs?v=621';
+import htm from '../vendor/htm.mjs?v=621';
+import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=621';
 
 const html = htm.bind(h);
 const bridge = globalThis.RaBridge;
@@ -124,12 +124,12 @@ function parseGraphPins(raw) {
     && ['fx', 'fy'].every(key => Number.isFinite(row[1]?.[key]) && row[1][key] >= 0 && row[1][key] <= 1e6)));
 }
 
-const graphCircleLabel = node => {
+const graphCircleLabel = (node, limit) => {
   let title = '', units = 0;
   for (const letter of String(node.title || '—').replace(/\s+/g, ' ')) {
     // Count CJK and other wide glyphs as two before measuring the SVG label.
     units += letter >= '\u2e80' ? 2 : 1;
-    if (units > 20) return title + '…';
+    if (units > limit) return title + '…';
     title += letter;
   }
   return title;
@@ -167,7 +167,10 @@ class OverviewGraph extends Component {
       const scaleChanged = this.camera?.k !== event.transform.k;
       this.camera = event.transform;
       this.viewport.attr('transform', this.camera);
-      if (scaleChanged) this.paintEdges();
+      if (scaleChanged) {
+        this.circles.classed('ov-graph-small-labels', this.camera.k < .8);
+        this.paintEdges();
+      }
     });
     this.svg.call(this.behavior);
     this.dragBehavior = drag().container(() => this.viewport.node()).clickDistance(4)
@@ -313,8 +316,7 @@ class OverviewGraph extends Component {
       .attr('data-state', node => node.state || null).attr('data-pinned', node => this.pins.has(node.id) ? 'true' : null)
       .attr('aria-label', node => this.nodeLabel(node));
     this.nodeSelection.select('circle').attr('r', node => radii[node.kind]);
-    this.nodeSelection.select('.ov-graph-node-title').attr('y', node => node.kind === 'entry' ? -radii.entry - 8 : radii[node.kind] + 16)
-      .text(graphCircleLabel);
+    this.nodeSelection.select('.ov-graph-node-title').attr('y', node => node.kind === 'entry' ? -radii.entry - 8 : radii[node.kind] + 16);
     this.nodeSelection.select('.ov-graph-node-caption').attr('y', node => node.kind === 'entry' ? -radii.entry - 23 : radii[node.kind] + 30)
       .text(node => this.nodeCaption(node));
     this.nodeSelection.select('title').text(node => this.nodeLabel(node));
@@ -322,7 +324,9 @@ class OverviewGraph extends Component {
 
   layoutGraph(w, h) {
     const nodes = this.nodeSelection.data(), rows = Array.from({ length: 5 }, () => []);
-    this.nodeSelection.select('.ov-graph-node-title').each(function (node) {
+    const compact = w <= 480 && w < h && !nodes.some(node => node.kind === 'hub');
+    this.circles.classed('ov-graph-compact', compact);
+    this.nodeSelection.select('.ov-graph-node-title').text(node => graphCircleLabel(node, compact ? 13 : 20)).each(function (node) {
       const labelWidth = Math.max(64, this.getComputedTextLength());
       node.collisionRadius = Math.min(maxCollisionRadius, Math.hypot(labelWidth / 2 + 8, radii[node.kind] + 12));
       node.layoutWidth = Math.max(labelWidth + 16, 2 * node.collisionRadius);
@@ -331,7 +335,10 @@ class OverviewGraph extends Component {
     // Use additional rows at the same depth on a narrow screen so labels
     // remain readable when the whole graph is fitted.
     const bands = [];
-    const rowLimit = Math.max(w - 32, ...nodes.map(node => node.layoutWidth));
+    // Give the portrait local graph a wider fitting surface so it uses
+    // the sides of the viewport instead of shrinking a tall stack of bands.
+    const fitWidth = compact ? Math.max(504, w * 1.3) : w;
+    const rowLimit = Math.max(fitWidth - 32, ...nodes.map(node => node.layoutWidth));
     for (const row of rows) {
       let band;
       for (const node of row) {
@@ -345,12 +352,13 @@ class OverviewGraph extends Component {
     }
     let lastY = 0;
     bands.forEach((band, index) => {
-      if (index > 0) lastY += bands[index - 1].depth === band.depth ? 83 : 94;
+      if (index > 0) lastY += bands[index - 1].depth === band.depth ? (compact ? 70 : 83) : 94;
       band.offset = lastY;
     });
     const pinned = nodes.filter(node => this.pins.has(node.id));
     const width = Math.max(w, ...bands.map(band => band.width + 32), ...pinned.map(node => this.pins.get(node.id).fx + node.layoutWidth / 2 + 8));
-    const height = Math.max(h, 169 + lastY, ...pinned.map(node => this.pins.get(node.id).fy + 64));
+    const top = compact ? 62 : 94, bottom = compact ? 60 : 75;
+    const height = Math.max(h, top + bottom + lastY, ...pinned.map(node => this.pins.get(node.id).fy + 64));
     this.world = { width, height };
     const viewport = [[0, 0], [w, h]], world = [[0, 0], [width, height]];
     this.svg.attr('viewBox', `0 0 ${w} ${h}`);
@@ -360,7 +368,7 @@ class OverviewGraph extends Component {
       for (const node of band.nodes) {
         const pin = this.pins.get(node.id);
         node.anchorX = pin?.fx ?? x + node.layoutWidth / 2;
-        node.anchorY = pin?.fy ?? 94 + band.offset * (height - 169) / (lastY || 1);
+        node.anchorY = pin?.fy ?? top + band.offset * (height - top - bottom) / (lastY || 1);
         if (!node.moving) {
           node.fx = node.fy = null;
           node.x = node.anchorX;

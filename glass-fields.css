@@ -38,3 +38,9 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+/* Native fields stay legible over the rendered shell; no recursive optical capture. */
+:where([data-ra-glass-host="surface"]) {
+  --field-fill: var(--glass-inset);
+  --field-blur: none;
+}

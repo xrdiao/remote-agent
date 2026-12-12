@@ -62,7 +62,7 @@ function showPhoneControl(sourceId) {
   const initial = scoped ? sourceId : currentComputer()?.id;
   if (computers.some(row => row.id === initial)) select.value = initial;
   const selected = () => computers.find(row => row.id === (scoped ? sourceId : select.value));
-  const carrier = () => peerRelay(selected());
+  const carrier = () => pairedComputerRelay(selected());
   const showIdentity = computer => {
     identity.textContent = [computer?.name, computer?.id || sourceId,
       computer?.device && `${tr('配对设备 ID')} ${computer.device}`].filter(Boolean).join(' · ');
@@ -170,7 +170,7 @@ function currentPhoneChat() {
 function bindPhoneChatMenu(button, phone) {
   button.onclick = () => connectPhoneView(phone);
   const status = button.querySelector('[data-phone-menu-status]');
-  const relay = peerRelay(currentComputer());
+  const relay = pairedComputerRelay(currentComputer());
   phoneRequest(relay).then(({ conversations }) => {
     if (!button.isConnected) return;
     const target = conversations?.find(row => row.id === phone.id);
@@ -184,7 +184,7 @@ function bindPhoneChatMenu(button, phone) {
 }
 
 async function connectPhoneView(phone) {
-  const relay = peerRelay(currentComputer());
+  const relay = pairedComputerRelay(currentComputer());
   closePhoneControl();
   openSheet('phone-control', `<h3>${esc(phone.title)}</h3>
     <div class="phone-view">

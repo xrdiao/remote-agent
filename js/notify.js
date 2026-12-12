@@ -222,6 +222,10 @@ function openWin(id) {
   if (!parsed) return false;
   const before = currentComputer()?.id;
   const target = { ...parsed, computer: parsed.computer || before || '' };
+  if (loadComputers().find(c => c.id === target.computer)?.hubReadOnly) {
+    status('该 Hub 节点为只读，请查看会话摘要。', false);
+    return false;
+  }
   const here = rememberNotice(id);
   if (!here) return false;
   if (before !== here.id) {
@@ -404,7 +408,7 @@ $('sheet').addEventListener('click', async e => {
       return runAgentMenuAction(id, 'fork', {}, target, entry);
     }
     if (b.dataset.agentAction === 'close') {
-      if (!await ask(`关闭「${name}」？`, '关闭')) return;
+      if (!await ask(`关闭「${name}」？`, '关闭', !target)) return;
       closeSheet();
       return runAgentMenuAction(id, 'close', {}, target, entry);
     }
@@ -417,12 +421,12 @@ $('sheet').addEventListener('click', async e => {
     }
     if (b.dataset.agentAction === 'delete' || (b.dataset.agentAction === 'archive' && !agentFlag(app, 'window', 'legacyThreadActions'))) {
       const action = b.dataset.agentAction, label = action === 'delete' ? '删除' : '归档';
-      if (!await ask(`${label}「${name}」？`, label)) return;
+      if (!await ask(`${label}「${name}」？`, label, !target)) return;
       closeSheet(); status(`正在${label}…`);
       return runAgentMenuAction(id, action, {}, target, entry);
     }
     if (b.dataset.agentAction === 'archive') {
-      if (!await ask(`删除或归档「${name}」？\n桌面端会根据当前入口执行删除或归档。`, '继续')) return;
+      if (!await ask(`删除或归档「${name}」？\n桌面端会根据当前入口执行删除或归档。`, '继续', !target)) return;
       closeSheet(); status('正在删除／归档…');
       return runAgentMenuAction(id, 'archive', {}, target, entry);
     }
@@ -459,7 +463,7 @@ $('sheet').addEventListener('click', async e => {
   if (b.dataset.wd != null) {
     const r = $('sheet')._wd?.[Number(b.dataset.wd)];
     if (!r) return;
-    if (r.name !== workdir?.name && !await ask(`把 Devin 的工作目录换成「${r.name}」？\nDevin 会切换工作区并重新载入这个文件夹，需要几秒钟，正在运行的任务可能被打断。`, '更换')) return;
+    if (r.name !== workdir?.name && !await ask(`把 Devin 的工作目录换成「${r.name}」？\nDevin 会切换工作区并重新载入这个文件夹，需要几秒钟，正在运行的任务可能被打断。`, '更换', true)) return;
     closeSheet();
     status('正在更换工作目录…');
     return send({ t: 'workdirPick', name: r.name, path: r.path });
@@ -520,7 +524,7 @@ $('sheet').addEventListener('click', async e => {
   }
   if (b.dataset.codexArchive) {
     const id = b.dataset.codexArchive, name = b.dataset.codexName || '';
-    if (!await ask(`归档「${name}」？\n它会从当前列表移除，历史记录仍保留。`, '归档')) { if (!sheetKind) renderAgentList(); return; }
+    if (!await ask(`归档「${name}」？\n它会从当前列表移除，历史记录仍保留。`, '归档', true)) { if (!sheetKind) renderAgentList(); return; }
     status('正在归档…');
     send({ t: 'codexArchive', id });
     return renderAgentList();
@@ -583,13 +587,15 @@ $('sheet').addEventListener('click', async e => {
   }
   if (b.dataset.chopen) { const diff = changeFiles.find(f => f.name === b.dataset.chopen)?.diff || ''; closeSheet(); return openFile(b.dataset.chopen, diff, true); }
   if (b.dataset.ch) {
+    const owner = confirmationScope();
     const undo = b.dataset.act2 === 'undo';
-    if (undo && !await ask(`撤销「${b.dataset.name}」的改动？\n文件会恢复成 Agent 改之前的样子。`, '撤销')) return send({ t: 'changes' });
+    if (undo && !await ask(`撤销「${b.dataset.name}」的改动？\n文件会恢复成 Agent 改之前的样子。`, '撤销', true)) { if (owner === confirmationScope()) send({ t: 'changes' }); return; }
     status(undo ? '正在撤销…' : '正在保留…');
     return send({ t: 'change', i: Number(b.dataset.ch), name: b.dataset.name, act: b.dataset.act2 });
   }
   if (b.dataset.chbar) {
-    if (RISKY.test(b.dataset.chbar) && !await ask(`确定要点「${b.dataset.chbar}」吗？`, b.dataset.chbar)) return send({ t: 'changes' });
+    const owner = confirmationScope();
+    if (RISKY.test(b.dataset.chbar) && !await ask(`确定要点「${b.dataset.chbar}」吗？`, b.dataset.chbar, true)) { if (owner === confirmationScope()) send({ t: 'changes' }); return; }
     status('处理中…');
     return send({ t: 'change', i: 0, name: b.dataset.chbar, act: 'bar' });
   }
@@ -700,6 +706,7 @@ $('sheet').addEventListener('click', async e => {
   else if (act === 'computers') showComputers();
   else if (act === 'addComputer') addComputer();
   else if (act === 'devices') showDevices();
+  else if (act === 'computerHubSettings') showComputerHubSettings();
   else if (act === 'hubSettings') showHubSettings();
   else if (b.dataset.remove) return removePairedDevices([b.dataset.remove]);
   else if (b.dataset.computerPub != null) {
@@ -742,7 +749,7 @@ function showComputers(note = '') {
   openSheet('computers', `<h3>电脑</h3><div class="listTools">${listTools()}</div>${hint}${saved}${extra || (saved ? '' : '<div class="hint">还没有配对的电脑。</div>')}<button class="opt" data-act="addComputer"><span class="lbl">＋ 配对另一台电脑</span></button><div class="hint">在那台电脑上运行 npm run pair，把链接粘贴过来。已配对的电脑会保留。</div>`);
 }
 function computerGroupNames() {
-  return [...new Set([...JSON.parse(store.get('computerGroups') || '[]'), ...loadComputers().map(c => c.group).filter(Boolean)])];
+  return [...new Set([...readUiPreference('computerGroups', []).filter(name => typeof name === 'string'), ...loadComputers().map(c => c.group).filter(Boolean)])];
 }
 function showComputerGroupPicker() {
   openSheet('computer-group-picker', '<h3>移至分组</h3><button class="opt" data-group-move="">未分组</button>' + computerGroupNames().map(name => `<button class="opt" data-group-move="${esc(name)}">${esc(name)}</button>`).join('') + '<button class="opt" data-list-action="new-group">＋ 新建分组</button><button class="opt" data-act="computers">返回</button>');
@@ -780,7 +787,7 @@ function pairPublished(name) {
 function addComputer() {
   closeSheet();
   gate({
-    input: { placeholder: '粘贴配对链接、配对码或导入码', button: '配对', submit: pastePair, scan: true },
+    input: { placeholder: '粘贴登记链接', button: '配对', submit: pastePair, scan: true },
     retry: '返回',
     onRetry: () => loadComputers().length ? showComputers() : showUnpaired(),
   });

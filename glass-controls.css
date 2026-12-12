@@ -24,11 +24,15 @@
   }
 }
 #sheet[data-kind="main"] .menuHeaderAction {
-  background: var(--glass-inset);
-  border: 1px solid var(--glass-border);
+  background: transparent;
 }
+#sheet[data-kind="main"] .opt:not(.danger, .cur) { background: transparent; }
+#sheet[data-kind="main"] button.opt:is(:active, :focus-visible):not(:disabled),
 #sheet[data-kind="main"] .menuHeaderAction:is(:hover, :active, :focus-visible) {
-  background: color-mix(in srgb, var(--glass-inset), var(--fg-hi) 7%);
+  background: var(--glass-inset);
+}
+@media (hover: hover) {
+  #sheet[data-kind="main"] button.opt:hover:not(:disabled) { background: var(--glass-inset); }
 }
 #sheet button.danger {
   color: color-mix(in srgb, var(--status-err) 80%, var(--fg-hi));
@@ -150,4 +154,58 @@ body:not(.wide) header .seg[data-segment-ready] > button.on {
 body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-body,
 body:has(#sheet.open:is([data-kind="ra-device-detail"], [data-kind="ra-device-scope"])) #overview .ov-body {
   --ov-tab-space: 0px;
+}
+
+/* One native hit target; each optical canvas stays in its host's stacking context. */
+[data-ra-glass-host] { isolation: isolate; }
+[data-ra-glass-position] { position: relative; }
+[data-ra-glass-canvas] {
+  display: block !important; position: absolute !important;
+  margin: 0 !important; padding: 0 !important; border: 0 !important;
+  max-width: none !important; max-height: none !important;
+  pointer-events: none !important; user-select: none; z-index: -1;
+}
+[data-ra-glass-canvas="segment"] { z-index: 0; }
+body:not(.wide) header .seg > [data-ra-glass-canvas="segment"] { z-index: 2; }
+/* A host attribute alone is not evidence of a live optical surface: a business
+   renderer may replace its children before the next control refresh. */
+[data-ra-glass-canvas][hidden] { display: none !important; }
+@media not (prefers-reduced-motion: reduce) {
+  @media not (prefers-reduced-transparency: reduce) {
+    [data-glass-ready="surface"]:has(> [data-ra-glass-canvas]:not([hidden])) {
+      background: transparent !important;
+      -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+    }
+    :where(#ovTabs, #ovView, .ov-view-switch, header .seg)[data-glass-ready="segment"]:has(> [data-ra-glass-canvas]:not([hidden]))::before {
+      visibility: hidden; transition: none;
+    }
+  }
+}
+/* CSS material is also the initial, reduced-effects and budget-exhausted appearance. */
+#overview button.ov-scope,
+#overview :is(#ovMenu,#ovUp),
+body.conv :is(#ovBack,#menuBtn),
+#viewer #vPreview {
+  background: var(--glass-clear-fill);
+  -webkit-backdrop-filter: var(--glass-effect); backdrop-filter: var(--glass-effect);
+  border: 1px solid var(--glass-clear-border); border-radius: var(--r-pill);
+  box-shadow: var(--glass-rim);
+}
+#overview .ov-card-actions button:not(.ov-link), .qnAct button:not(.primary) {
+  background: var(--glass-clear-fill);
+  -webkit-backdrop-filter: var(--glass-effect); backdrop-filter: var(--glass-effect);
+  border: 1px solid var(--glass-clear-border);
+  box-shadow: var(--glass-rim);
+}
+#overview .ov-card-actions .ov-link, .qnAct .primary, #send, #sendNow {
+  background: var(--glass-tinted-fill); color: var(--glass-tinted-fg);
+  box-shadow: var(--glass-rim);
+}
+#overview .ov-card-actions button:focus-visible,
+.qnAct button:focus-visible, :is(#send,#sendNow,#vPreview,.ov-scope):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+#viewer .bar { background: var(--glass-surface); }
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce) {
+  [data-ra-glass-canvas] { visibility: hidden !important; }
 }
