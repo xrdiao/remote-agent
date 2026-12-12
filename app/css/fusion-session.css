@@ -22,8 +22,8 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
-  padding: 10px 44px 10px 0;
-  margin-bottom: 6px;
+  padding: 5px 44px 5px 0;
+  margin-bottom: 2px;
   background: var(--bg);
   box-shadow: 0 -16px 0 var(--bg);
   border-bottom: 1px solid var(--fs-line);

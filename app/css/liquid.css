@@ -45,7 +45,7 @@
   --ra-pane-bg: #eff1ffed;
 }
 #overview, body.conv.chatmode { background-image: var(--ra-haze); }
-#overview { --ov-top-space: calc(60px + env(safe-area-inset-top)); }
+
 #overview .ov-top {
   padding-inline: max(14px, (100% - 1060px) / 2);
   background: linear-gradient(var(--ra-pane-bg), transparent);
@@ -86,8 +86,8 @@
   background: var(--ra-selected); border-color: color-mix(in srgb, var(--ra-focus) 59%, transparent);
   color: var(--fg-hi); box-shadow: inset 0 0 9px #c4baff4a, var(--ra-shine);
 }
-#overview .ov-section-heading { padding: 9px 4px 1px; justify-content: flex-start; }
-#overview .ov-section-heading h2 { font-size: 17px; letter-spacing: .01em; }
+#overview .ov-section-heading { padding: 5px 2px 0; justify-content: flex-start; }
+#overview .ov-section-heading h2 { font-size: 14px; letter-spacing: .01em; }
 #overview .ov-section-detail, #overview .ov-compact .ov-context, #overview .ov-attention-card:not(.ov-open) > .ov-state .ov-time { color: var(--ra-soft); }
 #overview :is(.ov-session, .ov-computer-card, .ov-agg, .ra-section, .ov-all-entry):not(.ov-selected),
 #fusionSessionPanel :is(.fs-role, .fs-card, .fs-task) {
@@ -118,20 +118,35 @@
 @container (max-width: 639px) {
   #overview .ov-attention-card:not(.ov-open) {
     grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-rows: repeat(4, auto);
-    grid-template-areas: "badge title time" "context context context" "summary summary summary" "response response response";
-    padding: 13px 14px; gap: 5px 9px;
+    grid-template-rows: auto auto auto;
+    grid-template-areas: "badge title time" "context context response" "summary summary response";
+    padding: 9px 10px 8px 12px; gap: 3px 8px; min-height: 0;
+    align-items: center;
   }
-  #overview .ov-attention-card:not(.ov-open) .ov-attention-text { margin-block: 5px; }
-  #overview[data-all-sessions="false"] #ovBoard > [data-ov-session]:not(.ov-attention-card, .ov-open, .ov-selecting) {
-    grid-column: 1 / -1; grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas: "logo title badge" "logo context badge"; grid-template-rows: auto auto;
-    gap: 3px 10px; padding: 10px 13px; min-height: 62px;
+  #overview .ov-attention-card:not(.ov-open, :has(.ov-attention-open)) {
+    grid-template-areas: "badge title time" "context context context" "summary summary summary";
   }
-  #overview[data-all-sessions="false"] #ovBoard > [data-ov-session]:not(.ov-attention-card, .ov-open, .ov-selecting) > .ov-state {
-    flex-direction: column; align-items: end; gap: 1px; margin: 0;
+  #overview .ov-attention-card:not(.ov-open) .ov-title { font-size: 15px; margin: 0; }
+  #overview .ov-attention-text { font-size: 14px; line-height: 1.35; }
+  #overview .ov-attention-open {
+    width: 44px; min-height: 44px; display: grid; place-items: center; padding: 0;
+    background: transparent; color: var(--ra-focus); box-shadow: none;
   }
-  #overview[data-all-sessions="false"] #ovBoard > [data-ov-session] > .ov-state .ov-time:not(:empty)::before { content: none; }
+  #overview .ov-attention-open::after {
+    content: ""; width: 9px; height: 9px; border: solid currentColor; border-width: 2px 2px 0 0;
+    transform: rotate(45deg);
+  }
+  #overview .ov-attention-open span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #overview .ov-attention-open:active { background: var(--ra-selected); }
+}
+@media (max-width: 699px) {
+  #overview .ov-main { padding-inline: 12px; }
+  #overview .ov-board { gap: 8px; }
+  #overview .ov-activity { display: flex; align-items: center; gap: 8px; }
+  #overview .ov-heading { order: 1; margin: 0; }
+  #overview .ov-heading h1 { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #overview .ov-segments { flex: 1; min-width: 0; padding: 2px; }
+  #overview .ov-segments button { font-size: 14px; gap: 4px; }
 }
 @media (min-width: 700px) {
   #overview .ov-activity { display: flex; align-items: center; gap: 22px; padding: 8px 0; }
@@ -264,24 +279,24 @@ body.conv.chatmode > header {
 }
 #fusionSessionTabs > .fs-pill { border-radius: 99px; background: var(--ra-pane); }
 #fusionSessionPanel .fs-map-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
-#fusionSessionPanel .fs-map { width: min(100%, 550px); min-width: calc(var(--fs-size) * 76px); margin: auto; padding: 12px 0 16px; }
-.fs-map > svg { width: 100%; height: 42px; display: block; overflow: visible; pointer-events: none; }
+#fusionSessionPanel .fs-map { width: min(100%, 550px); min-width: calc(var(--fs-size) * 76px); margin: auto; padding: 5px 0 7px; }
+.fs-map > svg { width: 100%; height: 24px; display: block; overflow: visible; pointer-events: none; }
 .fs-map > svg path { stroke: var(--ra-focus); stroke-width: 1px; opacity: .86; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 3px #9385ff); }
 .fs-leaves { display: grid; grid-template-columns: repeat(var(--fs-size), minmax(0, 1fr)); }
 #fusionSessionPanel .fs-node {
   display: flex; position: relative; flex-direction: column; gap: 5px; align-items: center; justify-content: center;
-  width: min(calc(100% - 6px), 92px); min-height: 70px; margin: auto; padding: 11px 4px 8px;
-  border: 1px solid var(--ra-rim); border-radius: 19px; background: var(--ra-high); color: var(--fg-hi);
+  width: min(calc(100% - 6px), 92px); min-height: 54px; margin: auto; padding: 6px 4px;
+  border: 1px solid var(--ra-rim); border-radius: 13px; background: var(--ra-high); color: var(--fg-hi);
   box-shadow: var(--ra-shine), inset 0 0 14px #b0b1ff30; font-size: 13px;
 }
-#fusionSessionPanel .fs-map > .fs-node { width: 86px; min-height: 76px; background: var(--ra-selected); font-size: 15px; }
+#fusionSessionPanel .fs-map > .fs-node { width: 98px; min-height: 44px; flex-direction: row; background: var(--ra-selected); font-size: 15px; }
 #fusionSessionPanel .fs-node:is(:active,:hover) { border-color: var(--ra-focus); }
-.fs-node > svg, .fs-node .ov-ag img { width: 27px; height: 27px; }
+.fs-node > svg, .fs-node .ov-ag img { width: 22px; height: 22px; }
 .fs-node .fs-dot { position: absolute; top: 8px; right: 8px; box-shadow: 0 0 8px var(--fs-dot); }
 .fs-node-label { max-width: 100%; overflow-wrap: anywhere; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .fs-leaves .fs-node-label { font-size: 12.5px; letter-spacing: -.02em; }
-#fusionSessionPanel .fs-roles { gap: 7px; }
-#fusionSessionPanel .fs-role { gap: 3px; padding: 9px 12px; }
+#fusionSessionPanel .fs-roles { gap: 5px; }
+#fusionSessionPanel .fs-role { gap: 2px; padding: 7px 10px; }
 #fusionSessionPanel .fs-role-summary { color: var(--ra-soft); }
 /* Keep role status clear of the floating jump-to-latest button on phones. */
 @container (max-width: 539px) {

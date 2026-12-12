@@ -624,13 +624,13 @@ body.chatmode #text::placeholder { color: var(--fg-muted); }
   max-width: 60vw; overflow: hidden; text-overflow: ellipsis;
 }
 #chatTools button:active, #termTools button:active { background: var(--s3); transform: none; }
-#chatTools { flex-wrap: wrap; gap: 0 var(--space-1); overflow: visible; padding: 0 var(--space-1); }
+#chatTools { flex-wrap: wrap; gap: 0 2px; padding: 0 2px; overflow: visible; }
 #chatTools button {
   min-height: var(--touch-target); min-width: var(--touch-target); max-width: 100%;
-  padding-inline: var(--space-2); border-radius: var(--r-sm); font-size: var(--text-sm);
+  padding-inline: 5px; border-radius: var(--r-sm); font-size: 13px;
 }
 #chatTools #pickModel {
-  display: inline-flex; align-items: center; gap: var(--space-1); flex: 0 1 auto;
+  display: inline-flex; align-items: center; gap: 3px; flex: 0 1 auto; min-width: 128px;
   background: color-mix(in srgb, var(--accent) 12%, var(--s1));
   color: var(--accent-text); font-weight: 650; text-align: start;
 }
@@ -644,9 +644,16 @@ body.chatmode #text::placeholder { color: var(--fg-muted); }
   #chatTools #pickEditor span { display: none; }
   #chatTools #pickEditor svg { display: block; }
 }
-@media (max-width: 350px) {
-  body.chatmode #chatTools:has(#pickModel:not([hidden])) { margin-inline-end: 0; }
-  #chatTools #pickModel { flex-basis: calc(100% - var(--touch-target)); margin-inline-end: var(--touch-target); }
+@media (max-width: 480px) {
+  #chatTools button { padding-inline: 3px; font-size: 12.5px; }
+  #chatTools #pickModel { flex: 1 1 122px; min-width: 122px; line-height: 1.25; }
+  #chatTools #pickAgents { max-width: 80px; white-space: normal; line-height: 1.2; }
+  #chatTools:has(#pickPerm:not([hidden])) #pickModel { flex-basis: 100%; }
+  #chatTools #pickModelLabel { text-wrap: balance; }
+}
+@media (max-width: 369px) {
+  #chatTools #pickModel { flex-basis: 100%; }
+  #chatTools #pickAgents { max-width: none; }
 }
 #termTools { padding: 0 0 6px; gap: 4px; overflow: visible; flex-wrap: wrap; }
 #termTools button { min-height: 36px; max-width: none; font-size: 13px; background: var(--s2); }
