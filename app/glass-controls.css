@@ -182,9 +182,7 @@ body:not(.wide) header .seg > [data-ra-glass-canvas="segment"] { z-index: 2; }
   }
 }
 /* CSS material is also the initial, reduced-effects and budget-exhausted appearance. */
-#overview button.ov-scope,
-#overview :is(#ovMenu,#ovUp),
-body.conv :is(#ovBack,#menuBtn),
+body.conv #menuBtn,
 #viewer #vPreview {
   background: var(--glass-clear-fill);
   -webkit-backdrop-filter: var(--glass-effect); backdrop-filter: var(--glass-effect);

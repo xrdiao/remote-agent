@@ -73,9 +73,6 @@
 #overview .ui-graph:not(:has([data-kind="hub"])) .ov-graph-controls button { font-size: var(--text-sm); }
 .ui-graph:not(:has([data-kind="hub"])) .ov-graph-node-title { font-size: 14px; }
 .ui-graph:not(:has([data-kind="hub"])) .ov-graph-node-caption { fill: var(--fg-muted); }
-.ov-graph-compact.ov-graph-small-labels .ov-graph-node[data-kind="session"]:not(:hover, :focus-visible) .ov-graph-node-caption {
-  visibility: hidden;
-}
 #sheet[data-kind="ov-graph-detail"] { overscroll-behavior: contain; }
 #sheet[data-kind="ov-graph-detail"] .mainMenuHeader { align-items: flex-start; }
 #sheet[data-kind="ov-graph-detail"] :is(h3, p) { min-width: 0; overflow-wrap: anywhere; }
