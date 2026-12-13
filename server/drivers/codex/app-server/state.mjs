@@ -1,3 +1,4 @@
+import { handleNativeMail, nativeMailTools } from '../task/native-mail.mjs';
 import { executionPrinciplesFor, raFeedbackGuidance } from '../../../../lib/agent-execution-principles.mjs';
 import { timing } from '../../../task-timing.mjs';
 import { updateCodexNativeSettings } from '../operations.mjs';
@@ -141,6 +142,7 @@ export class CodexState extends EventEmitter {
     this.requests = new Map();
     this.answeredRequests = new WeakSet();
     this.phoneTools = new Map();
+    this.nativeMailChannels = new Map();
     this.fusionProfiles = new Map();
     this.phoneCalls = new Map();
     this.queues = new Map();
@@ -592,7 +594,7 @@ export class CodexState extends EventEmitter {
       readScope.run(null, () => withOperation(null, () => this.emit('catalogChanged', thread.id)));
   }
 
-  async create(cwd, { title = '新会话', model, effort, phone, beforeCreate, onCreated, onLateCreated } = {}) {
+  async create(cwd, { title = '新会话', model, effort, phone, beforeCreate, onCreated, onLateCreated, nativeMail } = {}) {
     cwd = localFilePath(cwd);
     const matchesProject = thread => samePath(path.resolve(localFilePath(thread.cwd)), path.resolve(cwd));
     await this.client.connect();
@@ -600,9 +602,10 @@ export class CodexState extends EventEmitter {
     await beforeCreate?.();
     const instructions = phone ? undefined : [executionPrinciplesFor('codex'), raFeedbackGuidance].filter(Boolean).join('\n\n');
     const thread = await this.acquireWriter('thread/start', { cwd, ...(model ? { model } : {}),
-      ...(phone ? { ...phone.start, ...phoneRestrictions, environments: [] } : { developerInstructions: instructions }) }, async thread => {
+      ...(phone ? { ...phone.start, ...phoneRestrictions, environments: [] } : { developerInstructions: instructions, ...(nativeMail && { dynamicTools: nativeMailTools }) }) }, async thread => {
       phone?.signal.throwIfAborted();
       if (!matchesProject(thread)) throw new Error('Codex 返回的会话项目与所选目录不一致');
+      if (nativeMail) this.nativeMailChannels.set(thread.id, nativeMail);
       onCreated?.(thread);
       // Native naming commits an empty thread before it can be restored after process exit.
       await this.client.request('thread/name/set', { threadId: thread.id, name: title });
@@ -1023,6 +1026,9 @@ export class CodexState extends EventEmitter {
   request(packet) {
     if (packet.method === 'currentTime/read') return this.client.reply(packet.id, { currentTimeAt: Math.floor(Date.now() / 1000) });
     if (!this.hasWriter(packet.params?.threadId)) return;
+    const mail = this.nativeMailChannels.get(packet.params?.threadId);
+    if (mail && packet.method === 'item/tool/call' && packet.params.tool?.startsWith('ra_') && !this.phoneControl(packet.params.threadId))
+      return handleNativeMail(this, mail, packet);
     if (this.phoneControl(packet.params?.threadId)) {
       if (packet.method === 'item/tool/call') return this.callPhoneTool(packet);
       if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval'].includes(packet.method))

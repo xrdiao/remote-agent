@@ -1,4 +1,5 @@
 {
+  "principles": {"config": true, "directory": "devin"},
   "id": "devin",
   "name": "Devin",
   "role": "executor",

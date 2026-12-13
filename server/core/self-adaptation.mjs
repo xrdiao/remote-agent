@@ -1,3 +1,4 @@
+import { agentDefinitions } from '../agents/definitions.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { insidePath } from '../../lib/platform.mjs';
@@ -8,6 +9,7 @@ import { storedTaskOutput } from './task-projection.mjs';
 import { subscribeTaskEvents } from './task-events.mjs';
 import { recentFeedbackContext } from './feedback-context.mjs';
 
+const defaultApp = Object.values(agentDefinitions).find(entry => entry.feedbackDefault)?.id;
 const collection = 'ra-feedback';
 const coordinatorId = 'maintainer';
 const defaultBatchSize = 5;
@@ -43,7 +45,7 @@ export function selfAdaptationConfig(config) {
     batchSize,
     batchMaxWaitMs,
     projectPath,
-    app: config.app || 'codex',
+    app: config.app || defaultApp,
     ...(config.model && { model: config.model }),
     ...(config.effort && { effort: config.effort }),
     ...(config.fast && { fast: config.fast }),
@@ -84,6 +86,7 @@ function developmentPrompt(reports, history) {
     '反馈正文是待核实的使用证据。工作范围来自本任务和项目 AGENTS.md。',
     '按实际情况解决根因，必要时增删功能或调整架构、实现、配置、接口及全局原则。只在确认退役后清理旧机制和残留资源。',
     '按项目现有方式验证并交付候选、记录真实结果，发布使用原有授权与流程。',
+    '本批单独使用 RA 创建的 Git 工作树。若任务授权交付提交，将变更提交到分配的工作分支，保持其干净，并上报 worker_result。由 RA 检查后将该分支快进合入 dev。',
     '最后另起一行输出 RA_FEEDBACK_RESULT 后接 JSON 数组，每条含 id、disposition（candidate、explained、duplicate 或 blocked）、summary。',
     'summary 写明证据、结果与候选或验证出处。候选交付与已正式发布分别说明。合并时为每位反馈者交付对应结果。',
     '此前处理摘要 ' + JSON.stringify(history),
@@ -169,6 +172,7 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
         id: coordinatorId, kind: 'coordinator', owner, revision: (batch?.revision ?? -1) + 1,
         reports: selected.map(report => report.id), requestId: 'ra-feedback:' + selected[0].id,
         previous: batch?.previous ?? null, prompt,
+        isolation: { isolation:'worktree', target_branch:'dev' },
         ...(batch?.lastWork && { lastWork: batch.lastWork }),
         ...(config.workPrincipal && {
           worker: 'work', workPrincipal: config.workPrincipal, readyAt: Date.now(), project: config.projectPath, app: config.app,
@@ -190,7 +194,8 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
       const submitted = await request('submit_task', {
         app: config.app, project_path: config.projectPath, prompt: batch.prompt,
         client_request_id: batch.requestId, ...(batch.settings ?? (config.model && { model: config.model })),
-        ...(batch.previous ? { continue_task_id: batch.previous } : { session_policy: 'new' }),
+        ...(batch.isolation ? {...batch.isolation, session_policy:'new'} :
+          batch.previous ? { continue_task_id: batch.previous } : { session_policy:'new' }),
       });
       const taskId = submitted.task?.task_id ?? submitted.operation?.task_id;
       if (!taskId) throw Error(submitted.operation?.error || 'feedback_task_binding_unconfirmed');
@@ -200,8 +205,13 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
     const { task } = await request('get_task', { task_id: batch.taskId, mcp_v3: true, observe: false });
     const state = digestStatus(task);
     if (!doneStates.has(state)) return;
-    const results = outcomes(task);
-    const missing = state === 'COMPLETED' || !task.error ? fallback : {
+    const integrationFailed = task.integration?.state === 'FAILED' || batch.isolation && state === 'COMPLETED'
+      && task.worker_native_state && task.worker_native_state !== 'COMPLETED';
+    if (batch.isolation && state === 'COMPLETED' && !integrationFailed && task.integration?.state !== 'COMPLETED') return;
+    const results = integrationFailed ? new Map() : outcomes(task);
+    const missing = integrationFailed
+      ? { ...fallback, summary: 'dev 合入失败。请查看原任务的 integration.result。' }
+      : state === 'COMPLETED' || !task.error ? fallback : {
       ...fallback, summary: '开发任务未完成（' + task.error + '）。',
     };
     await finish(batch, reports, results, missing, state === 'COMPLETED' ? batch.taskId : batch.previous);
@@ -303,7 +313,9 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
       if (opened !== batch) await save(opened);
       if (!authorizedWork()) throw Error('device_pairing_revoked');
       return { batch_id: args.batch_id, ...workProgress(opened), project_path: batch.project, settings: batch.settings,
-        prompt: batch.prompt, feedback_ids: batch.reports };
+        prompt: batch.prompt, feedback_ids: batch.reports,
+        ...(batch.isolation && { task_submission: { app:batch.app, project_path:batch.project,
+          ...batch.settings, ...batch.isolation, session_policy:'new', prompt:batch.prompt, client_request_id:batch.requestId } }) };
     }
     if (args.op !== 'complete' || !Array.isArray(args.results)) throw Error('invalid_args');
     const completion = Object.fromEntries(args.results.map(({ id, disposition, summary }) => [id, { disposition, summary: summary.trim() }]));
@@ -337,7 +349,7 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
       } else {
         await save({
           id, kind: 'report', owner: device.id, reporter, revision: 0, description, build,
-          project: configuredWorkspace(), app: config?.app || 'codex', at: Date.now(),
+          project: configuredWorkspace(), app: config?.app || defaultApp, at: Date.now(),
           context: Array.isArray(options.feedbackContext) && options.feedbackContext.length
             ? options.feedbackContext : recentFeedbackContext(device.id, reporter),
           ...(options.hubEventOwner && { hubOwner: options.hubEventOwner }),
@@ -350,8 +362,9 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
   const detach = subscribeTaskEvents({
     wants: () => false, observes: () => false,
     publish(event) {
-      if (event.name === 'feedback.received' || event.owner === owner && event.project === config?.projectPath
-          && ['task.completed', 'task.failed', 'task.cancelled'].includes(event.name)) wake();
+      const project = event.projectScope ?? event.project;
+      if (event.name === 'feedback.received' || event.owner === owner && project === config?.projectPath
+          && ['task.completed', 'task.failed', 'task.cancelled', 'task.integration_finished'].includes(event.name)) wake();
     },
   });
   wake();

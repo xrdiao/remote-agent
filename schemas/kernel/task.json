@@ -44,6 +44,26 @@
     "updated_at": {
       "$ref": "common.json#/$defs/timestamp_ms"
     },
+    "isolated_workspace": {
+      "type": "object",
+      "required": ["mode", "path", "source", "branch", "base_commit", "target_branch"],
+      "properties": {
+        "mode": { "enum": ["worktree", "clone"] },
+        "path": { "type": "string" },
+        "source": { "type": "string" },
+        "branch": { "type": "string" },
+        "base_commit": { "type": "string" },
+        "target_branch": { "type": "string" }
+      }
+    },
+    "integration": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["QUEUED", "COMPLETED", "FAILED", "UNKNOWN"] },
+        "result": { "type": "object" }
+      }
+    },
     "dispatch_intent": {
       "type": "object",
       "required": [
@@ -62,6 +82,31 @@
           "$ref": "common.json#/$defs/timestamp_ms"
         }
       }
+    },
+    "dispatch_id": {
+      "$ref": "common.json#/$defs/id"
+    },
+    "worker_result": {
+      "type": "object",
+      "required": ["task_id", "dispatch_id", "status", "source", "reported_at"],
+      "properties": {
+        "task_id": { "$ref": "common.json#/$defs/id" },
+        "dispatch_id": { "$ref": "common.json#/$defs/id" },
+        "status": { "enum": ["succeeded", "failed"] },
+        "source": { "enum": ["worker", "native_report", "fallback"] },
+        "summary": { "type": "string" },
+        "reported_at": { "$ref": "common.json#/$defs/timestamp_ms" }
+      },
+      "additionalProperties": false
+    },
+    "worker_native_state": {
+      "enum": ["COMPLETED", "FAILED", "CANCELLED"]
+    },
+    "worker_task_status": {
+      "enum": ["succeeded", "retryable", "failed", "cancelled"]
+    },
+    "worker_abandoned_at": {
+      "$ref": "common.json#/$defs/timestamp_ms"
     },
     "dispatch_attempt_id": {
       "$ref": "common.json#/$defs/id"

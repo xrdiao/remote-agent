@@ -1,3 +1,4 @@
+import { retiredAction, pendingCallback, orchestrationHint } from './action-guidance.mjs';
 import { expandSessionId, projectSessionId, sessionIdSchema, supportsSessionId } from './session-id.mjs';
 import { FUSION_STATUS_WAIT_MS } from '../../fusion/contract.mjs';
 import { timing } from '../../task-timing.mjs';
@@ -232,6 +233,10 @@ const quickCalls = [
     { source_computer_id: '<source computer ID>', source_path: '<source path>',
       destination_path: '<target path>', client_request_id: '<stable transfer ID>' }],
   ['Run a short command at the paired root', 'run_command', { cwd: '.', command: 'git status --short', client_request_id: '<new stable request ID>' }],
+  ['Acquire a short advisory lease', 'lease_file',
+    { project_path: '<target project>', path: 'src/example.js', ttl_ms: 120000, client_request_id: '<stable lease request>' }],
+  ['Release your original lease', 'release_file',
+    { project_path: '<target project>', path: 'src/example.js', lease_id: '<lease_id>', client_request_id: '<stable release request>' }],
   ['Submit an authorized task. RA reuses a matching idle session by default', 'submit_task',
     { app: 'codex', project_path: '<project path>', prompt: '<goal and acceptance>', client_request_id: '<new stable request ID>' }],
   ['Read current ledger states and the same app’s scheduler slots', 'list_tasks',
@@ -253,6 +258,14 @@ const quickCalls = [
 ];
 
 const quickExamples = {
+  gate_create: [{goal:'Ask the coordinator for a decision', params:{task_id:'<task ID>',question:'Which test suite?',options:['fast','full'],client_request_id:newRequestId}},
+    {goal:'Escalate to the paired operator',params:{work_id:'<work ID>',question:'Continue?',requires_human:true,client_request_id:newRequestId}}],
+  gate_status: [{goal:'Check the decision',params:{gate_id:'<gate ID>'}}],
+  gate_resolve: [{goal:'Choose the fast suite',params:{gate_id:'<gate ID>',answer:'fast',client_request_id:newRequestId}}],
+  worker_result: [{ goal: 'Report completed work',
+    params: { task_id: '<task ID>', dispatch_id: '<dispatch ID>', status: 'succeeded', client_request_id: newRequestId } }],
+  task_abandon: [{ goal: 'Release an unresolved dispatch',
+    params: { task_id: '<task ID>', dispatch_id: '<dispatch ID>', client_request_id: newRequestId } }],
   send_message: [{ goal: 'Send to a listed session',
     params: { session_id: '<session_id from list_sessions>', message: '<message>', client_request_id: newRequestId } }],
   read_session: [{ goal: 'Read a listed session',
@@ -289,6 +302,13 @@ const quickExamples = {
       params: { task_id: '<task_id>', request_id: '<pending.id>', kind: 'question',
         answers_json: '[["<answer to the first question>"]]', client_request_id: newRequestId } },
   ],
+  mail_peek: [{ goal: 'Inspect your OAuth inbox', params: {} }],
+  mail_wait: [{ goal: 'Wait for unread mail', params: { wait_ms: 25000 } }],
+  mail_status: [{ goal: 'Recover the sent receipt', params: { write_action: 'mail_send', client_request_id: 'question-1' } }],
+  mail_send: [{ goal: 'Ask a dispatched task a question', params: {
+    to: 'task:<task_id>', kind: 'question', body: 'Did the build finish?', client_request_id: 'question-1' } }],
+  mail_read: [{ goal: 'Consume your oldest unread message', params: { client_request_id: 'read-1' } }],
+  mail_ack: [{ goal: 'Explicitly acknowledge a message', params: { message_id: '<message_id>', client_request_id: 'ack-1' } }],
   manage_session: [
     { goal: 'Rename a Codex backend session if advertised by read_session(view=actions)',
       params: { action: 'rename', app: 'codex', window_id: 'backend', thread_id: '<thread_id>',
@@ -393,6 +413,8 @@ export function describeActions(params, tools, allowed, extra = {}) {
   const { guidance, quick_start, ...describe } = describeContract(actions, tools);
   const { inputSchema } = describe;
   try {
+    const retired = retiredAction(params?.action);
+    if (retired && !actions.some(entry => entry.action === params.action)) return toolResult(retired);
     parameterError('describe', inputSchema, params);
     validateDetail(params);
     if (!Object.hasOwn(params, 'action')) {
@@ -410,6 +432,14 @@ export function describeActions(params, tools, allowed, extra = {}) {
     const recipe = quick_start.find(row => row.action === entry.action);
     const examples = examplesFor(entry, tools) ?? (recipe ? [{ goal: recipe.goal, params: recipe.params ?? {},
       ...(recipe.target && { target: recipe.target }) }] : undefined);
+    const hint = entry.action === 'submit_task'
+      ? 'Use isolation=worktree or clone for a fresh session in a Git project. Recover by the original request ID.'
+      : orchestrationHint(entry.action);
+    if (hint && examples?.length) {
+      const { target, params } = examples[0];
+      summary.hint = hint;
+      summary.next_call = { name: tool, arguments: { action: entry.action, ...(target && { target }), params } };
+    }
     if (params.detail) return toolResult({ ...entry, ...summary, ...(examples && { examples }) });
     const { oneOf, anyOf, allOf } = schema;
     const summaryFields = entry.action === 'operation_status' ? fields.filter(field => field !== 'action') : fields;
@@ -509,6 +539,13 @@ function feedbackGuidance(view, access, options) {
     event: 'feedback.resolved', params: { target: view.computer_id, task_id: feedback_id, replay: 'retained' },
     run_in_current_thread: true,
   };
+  Object.assign(view, view.work_subscription ? pendingCallback
+    : { callback_available: false, callback_reason: 'relay_pull_only' });
+  if (view.operation_id) {
+    view.next_call_kind = 'poll_receipt';
+    view.next_call = observationCall('operation_status', { operation_id: view.operation_id }, wait.maximum, view.version);
+    return view;
+  }
   view.next_call_kind = 'pull_subscription';
   view.next_call = { name: 'ra_control', arguments: { action: 'update_event_subscription', params: {
     op: 'subscribe', task_id: feedback_id, replay: 'retained', client_request_id: 'subscribe-feedback:' + feedback_id,
@@ -768,6 +805,24 @@ function nextRequestId(purpose, ...identity) {
 }
 
 function actionHint(action, code, params) {
+  if (code && action?.startsWith('gate_') && !['kernel_unavailable','operation_receipt_unconfirmed','operation_id_conflict'].includes(code)) {
+    const lookup = code === 'gate_pending' || ['answer_conflict','human_answer_required','invalid_gate_answer'].includes(code);
+    return { hint: code === 'answer_conflict' ? 'The first answer stands. Read it before continuing.'
+      : code === 'human_answer_required' ? 'Wait for a signed reply from the paired operator. Do not approve on their behalf.'
+        : 'Check the authorized target and gate selector. Use exactly one subject ID or copy a listed answer.',
+      next_call: { name:'ra_read', arguments: lookup && params
+        ? { action:'gate_status', params:Object.fromEntries(['gate_id','task_id','work_id'].filter(k => params[k]).map(k => [k,params[k]])) }
+        : { action:'describe', params:{ action } } } };
+  }
+  const guide = orchestrationHint(action);
+  if (guide && code) {
+    const recover = ['kernel_unavailable','operation_receipt_unconfirmed','operation_id_conflict','client_request_id_conflict'].includes(code)
+      && control.includes(action) && typeof params?.client_request_id === 'string';
+    return { hint: recover ? 'Read the original receipt before taking further action.' : guide,
+      next_call: { name: 'ra_read', arguments: recover
+        ? { action: 'operation_status', params: { action, client_request_id: params.client_request_id } }
+        : { action: 'describe', params: { action } } } };
+  }
   if (action === 'fusion_submit' && ['fusion_controller_unavailable', 'fusion_controller_model_unavailable', 'fusion_controller_model_catalog_unavailable'].includes(code)) return {
     hint: 'Check controller availability in fusion_status and use a native model and effort supported by a ready controller, or resume the original run_id.',
   };
@@ -956,6 +1011,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       return describeActions(Object.hasOwn(envelope, 'params') ? envelope.params : {},
         describedTools, action => available(action) && (hasControl(access.scope) || read.includes(action) && !actionPolicy(action).localControl));
     }
+    const retired = retiredAction(action, envelope.params);
+    if (retired && !available(action)) return toolResult(retired);
     const selected = publicActionDefinition(action);
     if (!available(action) || !selected && action !== 'describe') {
       if (selected) fail('unsupported_tool_action', ['action']);
@@ -1123,7 +1180,9 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const responseView = payload => conditionalResult(action, presentResult(action, payload, params.detail), args);
     const respond = (payload, isError) => {
       const view = responseView(payload);
-      if (action === 'get_task' && canObserveTask(payload) && !payload.next_call)
+      if (action === 'get_task' && payload.gate_pending)
+        view.next_call = { name:'ra_read', arguments:{ action:'gate_status', params:{ task_id:payload.task_id } } };
+      else if (action === 'get_task' && canObserveTask(payload) && !payload.next_call)
         view.next_call = observationCall(action, { task_id: payload.task_id }, wait.maximum, view.version, params.detail);
       return toolResult(view, isError);
     };
@@ -1133,6 +1192,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       if (action === 'get_task' && view.state === 'WAITING' && id && ['permission', 'question'].includes(kind)
           && hasControl(access.scope) && available('approve_task')) {
         const question = kind === 'question';
+        if (!question) view.approval_policy = 'Coordinators may reject with a reason. Approve only with explicit user authorization.';
         view.next_call = { name: 'ra_control', ...(question && { required_fields: ['answers_json'] }),
           arguments: { action: 'approve_task', params: { task_id: view.task_id, request_id: id, kind,
             ...(!question && { decision: 'once' }),
@@ -1250,6 +1310,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         taskId: args.task_id, ms, signal, authorized, read: run, fallback: () => taskPort.storedTask(access, args.task_id, options),
         shouldWait: task => params.if_version ? canObserveTask(task) && responseView(taskReadView(task)).unchanged : active(task),
       }) : await run();
+      if (action.startsWith('mail_')) return toolResult(result);
       if (!reading) id = result.id;
     } else {
       const run = () => tools.runTool(access.device, access.scope, action, args, options);
@@ -1308,6 +1369,9 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     }
     if (!response.next_call && action === 'manage_transfer' && result.result?.state === 'RUNNING' && result.result.transfer_id)
       response.next_call = observationCall('operation_status', { operation_id: result.result.transfer_id }, wait.maximum, undefined, params.detail);
+    if (action === 'approve_task') response.approval_policy = 'Coordinators may reject with a reason. Approve only with explicit user authorization.';
+    if (action === 'gate_create' && response.result?.gate_id) response.next_call = {
+      name:'ra_read', arguments:{ action:'gate_status', params:{ gate_id:response.result.gate_id } } };
     if (!failed) feedbackGuidance(response, access, options);
     if (!response.next_call && response.task_id && ['submit_task', 'retry_task'].includes(action)
         && (canObserveTask(result.result) || canObserveTask(result.current_task)))
@@ -1319,7 +1383,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const envelopeSchema = describedTools.find(tool => tool.name === name)?.inputSchema;
     let operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
     let recorded = false;
-    if (def && name === 'ra_control' && isReceiptAction(def.name)
+    if (def && name === 'ra_control' && isReceiptAction(def.name) && !def.name.startsWith('mail_')
         && (!kernelWriteStarted || error.retry === 'none') && (code !== 'operation_id_conflict' || !operationId)) {
       const hint = actionHint(def.name, code, envelope.params).hint ?? workspaceHint(def.name, code).hint ?? recoveryHint(code)
         ?? 'Correct the reported input or target and use a new client_request_id for a different request.';

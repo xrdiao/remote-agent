@@ -1,4 +1,5 @@
 {
+  "principles": {"env": "CLAUDE_CONFIG_DIR", "directory": ".claude", "file": "CLAUDE.md", "isolatedWorkers": true},
   "id": "claude",
   "name": "Claude",
   "role": "executor",

@@ -9,7 +9,7 @@ const binary = path.resolve(process.env.RA_RUST_CORE_BIN ||
 accessSync(binary, constants.X_OK);
 const env = { ...process.env, RA_RUST_CORE_BIN: binary };
 const suites = [
-  'core', 'rust-entry-journals', 'rust-mcp', 'rust-provenance', 'rust-queue', 'rust-recovery', 'rust-runtime',
+  'core', 'rust-fusion-mail', 'rust-health', 'rust-entry-journals', 'rust-mcp', 'rust-provenance', 'rust-queue', 'rust-recovery', 'rust-runtime',
 ];
 for (const suite of suites) {
   const test = fileURLToPath(new URL('./' + suite + '.test.mjs', import.meta.url));

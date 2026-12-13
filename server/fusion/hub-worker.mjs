@@ -118,10 +118,12 @@ function failedSubmission(row, evidence) {
     error: row.error || 'native_task_submission_failed', ...(evidence && { operationReceipt: evidence }) };
 }
 
-export function verifiedHubTask(row, project, app, taskId) {
-  const target = verifyHubWorkerProject(project);
+export function verifiedHubTask(row, project, app, taskId, isolation, target = verifyHubWorkerProject(project)) {
   if (row?.error && !row.task_id) throw Error(row.error);
-  const observed = fusionProject(row?.project ?? row?.project_path, project.host, project.platform);
+  const checkout = row?.isolated_workspace;
+  if (isolation && isolation !== 'current' && (checkout?.mode !== isolation || checkout?.path !== row.project))
+    throw Error('native_observation_identity_mismatch');
+  const observed = fusionProject(checkout?.source ?? row?.project ?? row?.project_path, project.host, project.platform);
   if (row?.task_id !== taskId || row.app !== app || observed?.id !== project.id
       || row.native_ref?.computer_id && row.native_ref.computer_id !== target)
     throw Error('native_observation_identity_mismatch');
@@ -130,8 +132,13 @@ export function verifiedHubTask(row, project, app, taskId) {
 
 export async function executeHubWorker({ call, project, app, model, effort, attemptId, prompt, access, paths,
   taskId, previousTaskId, expectedThreadId, recovering, signal, onSubmitting, onTaskId, onSubmitted, onWaiting,
-  onObservation = () => {}, onReceipt = () => {}, mode = 'scoped' }) {
-  const target = verifyHubWorkerProject(project);
+  onObservation = () => {}, onReceipt = () => {}, mode = 'scoped', isolation = 'current', base, targetBranch,
+  target = verifyHubWorkerProject(project) }) {
+  const isolated = isolation !== 'current';
+  if (isolated) {
+    previousTaskId = undefined;
+    expectedThreadId = undefined;
+  }
   const client_request_id = hubWorkerRequest(attemptId);
   const observe = (action, params) => targetRequest(call, target, action, params, signal);
   const readReceipt = () => observe('operation_status', { action: 'submit_task', client_request_id, detail: true });
@@ -142,6 +149,7 @@ export async function executeHubWorker({ call, project, app, model, effort, atte
       await onSubmitting();
       receipt = await observe('submit_task', { app, project_path: project.root,
         prompt, client_request_id, exact_project: true, ...(mode === 'scoped' && { native_scope: { access, paths } }),
+        ...(isolated && {isolation, ...(base && {base}), ...(targetBranch && {target_branch:targetBranch})}),
         ...(model && { model }), ...(effort && { effort }),
         ...(previousTaskId ? { continue_task_id: previousTaskId } : { session_policy: 'new' }) });
       submissionReceipt = operationEvidence(receipt, 'submit_task');
@@ -167,10 +175,17 @@ export async function executeHubWorker({ call, project, app, model, effort, atte
     await onTaskId(taskId);
   }
   let acknowledged = false;
-  let lastState, pendingId, knownTerminal, nativeThread, version, versionDetail, unavailable = false, retries = 0;
+  let lastState, integrationState, pendingId, knownTerminal, nativeThread, version, versionDetail, unavailable = false, retries = 0;
+  // Recovering output must not discard the target Core's confirmed dispatch outcome.
+  const workerEvidence = row => ({
+    ...(row?.worker_result && { worker_result: row.worker_result }),
+    ...(row?.worker_native_state && { native_state: row.worker_native_state }),
+    ...(row?.isolated_workspace && { isolated_workspace: row.isolated_workspace }),
+    ...(row?.integration && { integration: row.integration }),
+  });
   const reconcileObservation = async error => {
     if (!unavailable) {
-      await onObservation({ state: lastState, available: false, error, ...(knownTerminal && { terminal: true }) });
+      await onObservation({ state: lastState, available: false, error, ...(knownTerminal && { terminal: true, ...workerEvidence(knownTerminal) }) });
       unavailable = true;
     }
     version = undefined;
@@ -200,7 +215,7 @@ export async function executeHubWorker({ call, project, app, model, effort, atte
         }
         row = detail;
       } else row = result;
-      row = verifiedHubTask(row, project, app, taskId);
+      row = verifiedHubTask(row, project, app, taskId, isolation, target);
     }
     const threadId = row.native_ref?.thread_id ?? row.thread_id;
     const messageId = row.native_ref?.native_message_id ?? row.native_message_id;
@@ -215,15 +230,26 @@ export async function executeHubWorker({ call, project, app, model, effort, atte
     const waiting = row.state === 'WAITING' && row.pending?.native ? row.pending : null;
     if (waiting) onWaiting(waiting);
     else onWaiting(null);
-    if (!knownTerminal && (unavailable || row.state !== lastState || waiting?.id !== pendingId)) {
+    if (!knownTerminal && (unavailable || row.state !== lastState || row.integration?.state !== integrationState || waiting?.id !== pendingId)) {
       await onObservation({ state: row.state, available: true, ...(terminalStates.has(row.state) && { terminal: true }),
-        ...(row.waiting_reason && { reason: row.waiting_reason }), ...(row.error && { error: row.error }) });
+        ...(row.waiting_reason && { reason: row.waiting_reason }), ...(row.error && { error: row.error }),
+        ...workerEvidence(row) });
       unavailable = false;
       retries = 0;
       lastState = row.state;
+      integrationState = row.integration?.state;
       pendingId = waiting?.id;
     }
     if (terminalStates.has(row.state)) {
+      if (isolated && row.state === 'COMPLETED') {
+        if (row.integration?.state === 'FAILED') return { ...failedSubmission({error:'isolation_merge_failed'}, submissionReceipt),
+          text: row.integration.result?.output ?? '', integrationFailed: true, remote: {target, taskId, threadId} };
+        if (row.integration?.state !== 'COMPLETED') {
+          if (!row.integration || row.integration.state === 'UNKNOWN') throw Error('operation_receipt_unconfirmed');
+          await delay(timing('fusion_peer_observation_retry'), undefined, {signal});
+          continue;
+        }
+      }
       knownTerminal = row;
       const output = await observe('read_task_output', { task_id: taskId });
       if (output.task_id !== taskId) {
@@ -232,9 +258,10 @@ export async function executeHubWorker({ call, project, app, model, effort, atte
         await reconcileObservation(output.error || 'native_observation_identity_mismatch');
         continue;
       }
-      if (unavailable) await onObservation({ state: row.state, available: true, terminal: true,
+      if (unavailable) await onObservation({ state: row.state, available: true, terminal: true, ...workerEvidence(row),
         ...(row.error && { error: row.error }) });
       return { completed: row.state === 'COMPLETED', stopped: row.state === 'CANCELLED', text: output.output ?? output.text ?? '',
+        ...(row.worker_result && { workerReport: row.worker_result }),
         ...(row.state === 'FAILED' && { error: row.error || 'native_task_failed' }), endedAt: Date.now(),
         usage: { actualCost: 'unknown', basis: 'Core 未提供原生计费' }, remote: { target, taskId, threadId: threadId ?? nativeThread },
         ...(submissionReceipt && { operationReceipt: submissionReceipt }) };

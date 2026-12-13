@@ -19,7 +19,7 @@ const controller = { device: reader.device, client: 'fixture-client-C', scope: '
 const secretKey = Buffer.alloc(24, 17);
 const webhook = { mode: 'webhook', url: 'https://callback.example.test/events', secret: 'whsec_' + secretKey.toString('base64') };
 const pull = { mode: 'pull' };
-const taskKinds = ['completed', 'failed', 'cancelled', 'question_required', 'approval_required', 'blocked'];
+const taskKinds = ['integration_finished', 'completed', 'failed', 'cancelled', 'question_required', 'approval_required', 'blocked'];
 
 function fixture(t, post) {
   assert(tmpdir().startsWith(import.meta.dirname + '/.test-'));
@@ -127,6 +127,9 @@ test('JSON-RPC pull subscriptions deliver all task events in cursor order and AC
   for (const kind of taskKinds) {
     const spec = f.spec(kind);
     const subscription = await ok('subscribe', spec);
+    assert.equal(subscription.callback_available, false);
+    assert.equal(subscription.callback_reason, 'pull_only');
+    assert.equal(subscription.next_call.arguments.params.id, subscription.id);
     const { id } = subscription;
     f.emit(kind, kind + '-1');
     f.emit(kind, kind + '-2');

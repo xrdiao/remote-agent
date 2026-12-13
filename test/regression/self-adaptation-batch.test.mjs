@@ -40,14 +40,14 @@ function fixture(t, policy = {}) {
       const output = 'RA_FEEDBACK_RESULT ' + JSON.stringify(reportIds.map(reportId => ({
         id: reportId, disposition: 'explained', summary: 'Reviewed evidence',
       })));
-      tasks.set(id, { task_id: id, state: 'COMPLETED', output });
+      tasks.set(id, { task_id: id, state: 'COMPLETED', output, integration: {state:'COMPLETED'} });
       publishTaskEvent({ name: 'task.completed', owner: config.deviceId, project: config.projectPath });
       await nextTurn();
     },
   };
 }
 
-test('default batch accumulates five reports and reuses the native session for the next eligible batch', async t => {
+test('default batch accumulates five reports and stages a new worktree for each batch', async t => {
   const settings = { model: 'gpt-6.2-sol', effort: 'high', fast: 'default' };
   const f = fixture(t, settings);
   f.start();
@@ -77,7 +77,9 @@ test('default batch accumulates five reports and reuses the native session for t
   assert.equal((await readFeedbackProgress('six')).processing_state, 'waiting_for_batch');
   for (const id of ['seven', 'eight', 'nine', 'ten']) await f.report(id);
   assert.equal(f.submissions.length, 2);
-  assert.equal(f.submissions[1].continue_task_id, 'task-1');
+  assert.deepEqual(f.submissions.map(({isolation,target_branch,session_policy,continue_task_id}) =>
+    ({isolation,target_branch,session_policy,continue_task_id})), Array.from({length:2}, () =>
+    ({isolation:'worktree',target_branch:'dev',session_policy:'new',continue_task_id:undefined})));
   for (const { model, effort, fast } of f.submissions) assert.deepEqual({ model, effort, fast }, settings);
   assert.deepEqual(f.documents.get('maintainer').reports, ['six', 'seven', 'eight', 'nine', 'ten']);
 });
@@ -142,7 +144,12 @@ test('the first authorized Work read persists once and never claims that a worke
   const read = { op: 'read', batch_id: 'a' };
   const auth = { hubEventOwner: 'maintainer', authorized: () => true };
   await assert.rejects(handleFeedbackBatch(read, { ...auth, hubEventOwner: 'other' }), /scope_required/);
-  assert.deepEqual(await readFeedbackProgress('b'), { processing_state: 'awaiting_work', batch: { ready_at: ready.readyAt } });
+  const pending = await readFeedbackProgress('b');
+  assert.equal(pending.processing_state, 'awaiting_work');
+  assert.equal(pending.batch.ready_at, ready.readyAt);
+  assert.equal(pending.batch.first_read_at, undefined);
+  assert.equal(pending.batch.task_id, undefined);
+  assert.equal(f.submissions.length, 0);
   const [first, second] = await Promise.all([handleFeedbackBatch(read, auth), handleFeedbackBatch(read, auth)]);
   const progress = await readFeedbackProgress('b');
   assert.equal(progress.processing_state, 'work_batch_read');

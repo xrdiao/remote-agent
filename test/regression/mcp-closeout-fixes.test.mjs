@@ -1,4 +1,3 @@
-import { enrollFixture } from './fixtures/hub-enrollment.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,11 +6,6 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { addDevice, DATA_DIR } from '../../lib/auth.mjs';
-import { nativeSettingChoice } from '../../server/agent/setting-feedback.mjs';
-import { inspectCodexTaskSettings, preflightCodexCreate } from '../../server/drivers/codex/task/task-settings.mjs';
-import { dispatchCompact, relayToolDefinitions } from '../../server/integrations/ra-mcp/compact.mjs';
-import { DISCOVERY_META } from '../../server/integrations/ra-mcp/protocol.mjs';
-import { phoneNames } from '../../server/integrations/ra-mcp/schemas.mjs';
 
 const project = fs.mkdtempSync(path.join(process.env.RA_MCP_TEST_ROOT, 'closeout-project-'));
 const thread = 'closeout-native-thread';
@@ -55,6 +49,12 @@ registerHooks({ load(url, context, next) {
   return { ...loaded, source: source.replace(seam,
     'defineTaskAdapter({ ...binding.task, ...globalThis[Symbol.for("ra.closeout.session.fixture")][id] }, task.capabilities)') };
 } });
+const { enrollFixture } = await import('./fixtures/hub-enrollment.mjs');
+const { nativeSettingChoice } = await import('../../server/agent/setting-feedback.mjs');
+const { inspectCodexTaskSettings, preflightCodexCreate } = await import('../../server/drivers/codex/task/task-settings.mjs');
+const { dispatchCompact, relayToolDefinitions } = await import('../../server/integrations/ra-mcp/compact.mjs');
+const { DISCOVERY_META } = await import('../../server/integrations/ra-mcp/protocol.mjs');
+const { phoneNames } = await import('../../server/integrations/ra-mcp/schemas.mjs');
 const { configuredMcpPhones, createRemoteMcpServer, mcpPhonesDiagnostic } = await import('../../server/integrations/ra-mcp/server.mjs');
 const { dispatchHubFrame, hubAdapterCapabilities } = await import('../../server/integrations/ra-mcp/hub-adapter.mjs');
 const { createHubRouter } = await import('../../server/hub/router.mjs');
@@ -87,10 +87,10 @@ test('phone catalog follows boolean mcp.phones and stays out of an unconfigured 
   const events = enums(relayToolDefinitions(true, false));
   const phones = enums(relayToolDefinitions(false, true));
   const both = enums(relayToolDefinitions(true, true));
-  assert.deepEqual([plain.ra_read.length, plain.ra_control.length], [19, 22]);
-  assert.deepEqual([events.ra_read.length, events.ra_control.length], [21, 23]);
-  assert.deepEqual([phones.ra_read.length, phones.ra_control.length], [23, 26]);
-  assert.deepEqual([both.ra_read.length, both.ra_control.length], [25, 27]);
+  assert.deepEqual([plain.ra_read.length, plain.ra_control.length], [23, 31]);
+  assert.deepEqual([events.ra_read.length, events.ra_control.length], [25, 32]);
+  assert.deepEqual([phones.ra_read.length, phones.ra_control.length], [27, 35]);
+  assert.deepEqual([both.ra_read.length, both.ra_control.length], [29, 36]);
   for (const catalog of [plain, events, phones, both]) {
     assert(catalog.ra_read.includes('list_nodes'));
     assert(catalog.ra_control.includes('patch_file'));
@@ -156,7 +156,7 @@ async function assertHiddenPhoneCatalog(t, options) {
     name: 'ra_read', arguments: { action: 'describe', params: {} },
   }));
   assert.equal(phoneCount(fromList), 0);
-  assert.deepEqual([fromList.ra_read.length, fromList.ra_control.length], [19, 22]);
+  assert.deepEqual([fromList.ra_read.length, fromList.ra_control.length], [23, 31]);
   assert(fromList.ra_read.includes('list_nodes'));
   assert(fromList.ra_control.includes('patch_file'));
   assert.equal(guide.catalog.action_catalog_sha256, listed._meta[DISCOVERY_META].action_catalog_sha256);

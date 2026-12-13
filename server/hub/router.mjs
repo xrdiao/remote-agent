@@ -1,3 +1,4 @@
+import { retiredAction, pendingCallback, callbackDelivery } from '../integrations/ra-mcp/action-guidance.mjs';
 import { expandSessionId } from '../integrations/ra-mcp/session-id.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { recentFeedbackContext, rememberFeedbackContext } from '../core/feedback-context.mjs';
@@ -414,6 +415,9 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (unapplied) return withRecoveryTarget(packet({ ...result, state: 'FAILED', preflight_rejected: true }), computer);
     let projected = response.result;
     if (validOperationId(workId) && validOperationId(fusion?.run_id)) projected = packet({ ...result,
+      ...pendingCallback,
+      ...(!result.next_call && !result.result?.next_call && { next_call: { name: 'ra_read', arguments: {
+        action: 'fusion_status', params: { work_id: workId, wait_ms: FUSION_STATUS_WAIT_MS } } } }),
       main_terminal_subscription: { event: 'fusion.main_terminal',
         params: { target: computer, task_id: workId, run_id: fusion.run_id, replay: 'retained' },
         run_in_current_thread: true },
@@ -468,6 +472,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     const fields = unexpectedFields(envelope, { action: true, target: true, params: true });
     if (fields.length || !hubObject(params)) return packet({ error: 'invalid_args',
       ...fieldFeedback(fields.length ? fields : ['params'], 'arguments') });
+    const retired = retiredAction(action === 'describe' ? params.action : action, params);
+    if (retired && actionSets.has(name)) return packet(retired);
     if (!actionSets.get(name)?.has(action)) {
       const correct_tool = [...actionSets].find(([, actions]) => actions.has(action))?.[0];
       const required_scope = correct_tool === 'ra_control' && actor.scope !== 'control' ? 'ra:control' : undefined;
@@ -522,7 +528,15 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     }
     const session = expandSessionId(action, params);
     if (session.error) return packet({ error: session.error, fields: ['session_id'] });
-    const selected = target === undefined && !session.computer ? undefined : store.resolve(target ?? session.computer);
+    const idleAlias = action === 'mail_send' && typeof params.to === 'string'
+      ? /^node:(.+)@idle$/.exec(params.to)?.[1] : undefined;
+    const selected = target === undefined && !session.computer && !idleAlias ? undefined : store.resolve(target ?? session.computer ?? idleAlias);
+    if (idleAlias) {
+      if (!selected || store.resolve(idleAlias)?.id !== selected.id)
+        return packet({ error: 'target_mismatch', hint: 'Use the same authorized node for target and the idle group.',
+          next_call: { name: 'ra_read', arguments: { action: 'list_nodes' } } });
+      session.params = { ...session.params, to: 'node:' + selected.id + '@idle' };
+    }
     if ((target !== undefined || session.computer) && !selected) return targetFailure(actor, 'unknown_target');
     if (session.computer && selected.id !== session.computer) return packet({ error: 'target_mismatch' });
     if (session.computer && action === 'read_session') {
@@ -561,7 +575,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (nativeReads.includes(action) || action === 'update_event_subscription') {
       const owns = row => row?.owner === actor.id;
       if (action === 'list_event_subscriptions')
-        return packet({ subscriptions: (await control.subscriptions(actor.id)).map(({ owner, ...row }) => row) });
+        return packet({ subscriptions: (await control.subscriptions(actor.id)).map(({ owner, ...row }) => ({ ...row, ...callbackDelivery(true, row.id) })) });
       if (action === 'update_event_subscription') {
         const op = params.op, request = params.client_request_id;
         const allowed = op === 'subscribe' ? ['op','task_id','task_ids','replay','client_request_id']
@@ -587,7 +601,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
           : {op,id:params.id,...(op==='ack'&&{cursor})});
         try {
           const result=await control.mutateSubscription(actor.id,request,intent);
-          events.wake();return packet(result);
+          events.wake();
+          return packet(op === 'subscribe' ? { ...result, ...callbackDelivery(true, result.id) } : result);
         }catch(error){return packet({error:/^[a-z_]+$/.test(error.message)?error.message:'hub_control_state_unavailable'});}
       }
       const row = await control.subscription(params.id);
@@ -635,11 +650,17 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         : packet({ error: 'authentication_required' });
     }
     let routed = [];
+    const mailTask = action.startsWith('mail_') && [params.to, params.mailbox]
+      .find(address => typeof address === 'string' && address.startsWith('task:'))?.slice(5);
     const taskId = action === 'submit_task' ? params.continue_task_id
-      : ['get_task', 'read_task_output', 'approve_task', 'cancel_task', 'retry_task'].includes(action) && params.task_id;
-    const fusionRef = action === 'fusion_status' && (params.work_id ?? params.run_id);
+      : mailTask || (['gate_create', 'gate_status', 'get_task', 'read_task_output', 'approve_task', 'cancel_task', 'retry_task'].includes(action) && params.task_id);
+    const fusionRef = ['fusion_status', 'gate_create', 'gate_status'].includes(action) && (params.work_id ?? params.run_id);
     if (typeof taskId === 'string' || !selected && validOperationId(fusionRef))
       routed = (await store.taskTargets(taskId || fusionRef)).map(row => row.computer_id);
+    if (action === 'mail_status' && validHubRequestId(params.client_request_id)) {
+      const routes = await store.routeReceipt(receiptOwner(actor), params.write_action, undefined, params.client_request_id);
+      routed = routes.filter(row => !row.ticket_required).map(row => row.computer_id);
+    }
     if (action === 'operation_status' && (validOperationId(params.operation_id) || validHubRequestId(params.client_request_id))) {
       const routes = await store.routeReceipt(receiptOwner(actor), typeof params.action === 'string' ? params.action : undefined,
         validOperationId(params.operation_id) ? params.operation_id : undefined, params.client_request_id);

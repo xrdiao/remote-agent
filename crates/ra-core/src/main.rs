@@ -2,8 +2,11 @@ mod capacity;
 mod contract;
 mod driver;
 mod driver_catalog;
+mod health;
 mod error;
+mod isolation_git;
 mod storage;
+mod mail_runtime;
 mod stdio;
 mod wire;
 
@@ -68,6 +71,12 @@ impl Core {
         if matches!(method, "cancel_task" | "approve_task") {
             return self.control(method.to_owned(), params.clone()).await;
         }
+        if method == "fusion_health_sample" {
+            let input = params.clone();
+            let effect = self.with_ledger(false, move |_, ledger| ledger.fusion_health_sample(&input)).await?;
+            if let Some(nudge) = effect { self.deliver_health_nudge(nudge); }
+            return Ok(json!({"observed":true}));
+        }
         if method == "settle_task_occupancy" {
             return self.check_task_occupancy(params.clone(), false).await
                 .map(|value| value.unwrap_or(Value::Null));
@@ -96,27 +105,44 @@ impl Core {
         if method.starts_with("driver_") && method != "driver_checkpoint" {
             return self.driver_dispatch(method.to_owned(), params.clone()).await;
         }
+        if method == "mail_wait" { return mail_runtime::wait(self, params).await; }
         let method = method.to_owned();
         let params = params.clone();
         let read_only = matches!(method.as_str(), "get_task" | "list_tasks" | "capacity_snapshot"
             | "operation_status" | "receipt_binding" | "event_read" | "check_transition" | "list_task_occupancy"
-            | "document_snapshot" | "operation_scan_external" | "external_send_replay"
+            | "worker_mail_authority" | "native_mail_authority" | "mail_peek" | "mail_status" | "document_snapshot" | "operation_scan_external" | "external_send_replay"
             | "grant_activations" | "grant_work" | "resolve_task_project");
         self.with_ledger(read_only, move |core, ledger| core.dispatch_local(ledger, &method, &params)).await
     }
 
     fn dispatch_local(&self, ledger: &mut Ledger, method: &str, params: &Value) -> Result<Value> {
+        if matches!(method, "worker_mail_authority" | "worker_mail") { return ledger.worker_mail(method, params); }
+        if method == "native_mail_authority" { return ledger.native_mail_authority(params); }
+        if method == "fusion_mail" { return ledger.fusion_mail(params); }
+        if method == "native_mail" { return ledger.native_mail(params); }
         if let Some(action) = method.strip_prefix("host_journal_") { return ledger.host_journal(action,params); }
         if let Some(action) = method.strip_prefix("delivery_") { return ledger.delivery(action,params); }
         if let Some(action) = method.strip_prefix("grant_") { return ledger.grants(action,params); }
         if let Some(action) = method.strip_prefix("external_send_") { return ledger.external_send(action,params); }
         if method == "operation_scan_external" { return ledger.scan_external_operations(params); }
+        if method == "work_gate_pending" { return ledger.work_gate_pending(params); }
         if method == "document_snapshot" { return ledger.document_snapshot(params); }
         if method == "document_commit" { return ledger.document_commit(params,self.fusion_worker_limit); }
+        if method == "fusion_worker_result_internal" { return ledger.fusion_worker_result(params); }
         let access = Authority::read(method, params)?;
+        if matches!(method, "mail_peek" | "mail_status" | "mail_send" | "mail_read" | "mail_ack") {
+            return ledger.mail(access, params);
+        }
+        if matches!(method, "worker_result" | "task_abandon") { return ledger.worker_result_action(access, params); }
+        if matches!(method, "lease_file" | "release_file") {
+            return ledger.isolated_file_lease(access, params);
+        }
         if method == "resolve_task_project" {
             return storage::resolve_task_project(wire::required(params,"project_path")?,
                 access.workspace_scope.ok_or(Error::invalid("invalid_authority"))?);
+        }
+        if matches!(method,"gate_create"|"gate_resolve"|"gate_status") {
+            return ledger.gate(access, params);
         }
         if method == "check_transition" {
             contract::check_transition(wire::required(params,"entity")?, wire::required(params,"from")?, wire::required(params,"to")?)?;
@@ -238,10 +264,14 @@ impl Core {
     async fn execute_submit(self: &Arc<Self>, work: Dispatch) -> Result<Value> {
         let driver = self.driver.as_ref().ok_or(Error::unavailable())?;
         let auth = Authority::read(wire::required(&work.operation,"name")?, &work.intent)?;
+        let mut arguments = work.intent["arguments"].clone();
+        if let Some(prompt) = work.task.get("native_prompt") {
+            arguments["prompt"] = prompt.clone();
+        }
         let reply = driver.call("driver_execute", &json!({
             "authority":auth.as_json(), "action":"submit_task", "operation_id":work.operation["id"],
             "task_id":work.task["task_id"], "attempt_id":work.operation["dispatch_attempt_id"],
-            "arguments":work.intent["arguments"], "task":work.task, "held_sessions":work.held_sessions
+            "arguments":arguments, "task":work.task, "held_sessions":work.held_sessions
         })).await.ok();
         self.with_ledger(false, move |_, ledger| {
             let auth = Authority::read(wire::required(&work.operation, "name")?, &work.intent)?;
@@ -263,10 +293,13 @@ impl Core {
             (Some(driver),Some(request)) => driver.call("driver_observe",request).await.unwrap_or(Value::Null),
             _ => Value::Null,
         };
-        self.with_ledger(false, move |_, ledger| {
+        let result = self.with_ledger(false, move |_, ledger| {
             let actor = if automatic { None } else { Some(Authority::read("settle_task_occupancy",&params)?) };
             ledger.settle_task_occupancy(actor,&params,request.as_ref(),&observed)
-        }).await
+        }).await?;
+        if !automatic { return Ok(result); }
+        if let Some(nudge) = result { self.deliver_health_nudge(nudge); }
+        Ok(None)
     }
 
     async fn observe(self: &Arc<Self>, params: Value) -> Result<Value> {
@@ -340,6 +373,50 @@ fn start_workers(core: &Arc<Core>) {
     if core.driver.is_some() {
         tokio::spawn(dispatch_worker(Arc::clone(core)));
         tokio::spawn(observation_worker(Arc::clone(core)));
+        tokio::spawn(mail_runtime::wake_worker(Arc::clone(core)));
+        tokio::spawn(isolation_merge_worker(Arc::clone(core)));
+    }
+}
+
+async fn isolation_merge_worker(core: Arc<Core>) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+    loop {
+        tick.tick().await;
+        let task = match core.with_ledger(false, |_, ledger| ledger.claim_isolation_merge()).await {
+            Ok(Some(task)) => task,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!("ra-core isolation claim: {error}");
+                continue;
+            }
+        };
+        let Some(driver) = core.driver.as_ref() else { continue; };
+        let authorization = json!({"authority":task["isolated_workspace"]["authority"], "task":task});
+        let authorize = || async {
+            match driver.call("driver_isolation_authorize", &authorization).await {
+                Ok(reply) if reply["authorized"] == true => Ok(()),
+                Ok(_) => Err("Isolation merge authorization revoked".to_owned()),
+                Err(_) => Err("Isolation merge authorization could not be verified".to_owned()),
+            }
+        };
+        let checks = async {
+            authorize().await?;
+            let claimed = task.clone();
+            let checked = tokio::task::spawn_blocking(move || storage::check_merge(&claimed)).await
+                .map_err(|_| "Isolation check interrupted".to_owned())??;
+            authorize().await?;
+            Ok::<_, String>(checked)
+        }.await;
+        let result = match checks {
+            Err(error) => Some(Err(error)),
+            Ok(checked) => {
+                let claimed = task.clone();
+                tokio::task::spawn_blocking(move || storage::apply_merge(&claimed, checked)).await.ok()
+            }
+        };
+        if let Err(error) = core.with_ledger(false, move |_, ledger| ledger.finish_isolation_merge(&task,result)).await {
+            eprintln!("ra-core isolation receipt: {error}");
+        }
     }
 }
 

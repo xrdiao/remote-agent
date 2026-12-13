@@ -1,4 +1,5 @@
 {
+  "principles": {"config": true, "directory": "opencode"},
   "id": "opencode",
   "name": "OpenCode",
   "role": "executor",

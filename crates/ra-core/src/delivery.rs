@@ -169,7 +169,7 @@ impl Ledger {
                 let mut query = self.db.prepare_cached(
                     "SELECT o.rowid, o.payload, t.device, t.app, t.payload, o.fusion_key, o.hub_only, t.state FROM outbox o
                      LEFT JOIN tasks t ON t.id = o.task_id WHERE o.rowid > ?1 AND
-                       ((o.fusion_key IS NOT NULL AND (?3 OR json_extract(o.payload,'$.source')='feedback')) OR
+                       ((o.fusion_key IS NOT NULL AND (?3 OR json_extract(o.payload,'$.source') IN ('feedback','gate'))) OR
                         (o.task_id IS NOT NULL AND (?3 OR (t.archived = 0 AND o.hub_only = 0))))
                      ORDER BY o.rowid LIMIT ?2")?;
                 let mut rows = query.query(params![after,limit,hub])?;

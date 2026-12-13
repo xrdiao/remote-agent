@@ -106,10 +106,11 @@ export async function createNativeTaskSession(device, task, auth, deps) {
       }, beforeCreate, async late => {
         const proof = receipt(late);
         if (proof) await auth.onLateCreated?.(proof);
-      });
+      }, auth.nativeMail);
     const result = receipt(thread);
     if (!result || !await (env.projectMatches || sameProject)(thread.cwd, task.project))
       fail('native_session_directory_mismatch');
+    if (auth.nativeMail) auth.onWorkerTools?.();
     return result;
   } catch (error) {
     throw Object.assign(error, { outcomeUnknown: true, ...(created?.thread_id ? { created_session: created } : {}) });

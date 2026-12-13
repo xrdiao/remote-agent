@@ -95,8 +95,20 @@ pub fn task_view(row: &Value, archived: bool, authority: Authority<'_>) -> Resul
         "created_at": row["created"].as_u64().unwrap_or(0), "updated_at": row["updated"].as_u64().unwrap_or(0),
         "legacy": {"state": state, "phase": task_phase(row), "state_source": if archived { "task_archive" } else { "task_ledger" }}
     });
+    if let Some(checkout) = row.get("isolated_workspace") {
+        value["isolated_workspace"] = json!({
+            "mode":checkout["mode"],"path":checkout["path"],"source":checkout["source"],
+            "branch":checkout["branch"],"base_commit":checkout["base_commit"],"target_branch":checkout["target_branch"]
+        });
+    }
+    if let Some(integration) = row.get("integration") {
+        value["integration"] = integration.clone();
+    }
     if let Some(operation) = string(row, "operation_id") {
         value["operation_id"] = json!(operation);
+    }
+    for field in ["dispatch_id", "worker_result", "worker_native_state", "worker_task_status", "worker_abandoned_at"] {
+        if let Some(field_value) = row.get(field) { value[field] = field_value.clone(); }
     }
     if let Some(reference) = reference(row, authority) {
         value["native_ref"] = reference;
@@ -118,6 +130,9 @@ pub fn receipt_result(task: &Value) -> Value {
             "routing_settings", "outbound_events"] {
             row.remove(key);
         }
+    }
+    if let Some(checkout) = result.get_mut("isolated_workspace").and_then(Value::as_object_mut) {
+        for key in ["authority","principal_id","git_dir"] { checkout.remove(key); }
     }
     result
 }

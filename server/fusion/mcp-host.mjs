@@ -510,5 +510,6 @@ export async function updateFusion(device, args, options) {
   }
   await flushFusion(run);
   return { run_id: run.id, status: run.status, ...workObservation(run, workId),
-    ...(run.attempts.some(row => row.status === 'unknown' && !row.endedAt) && { unresolved: 'fusion_native_unknown' }) };
+    ...(run.attempts.some(row => row.status === 'unknown' && !row.endedAt) && { unresolved: 'fusion_native_unknown' }),
+    ...(run.attempts.some(row => row.status === 'unknown' && !row.endedAt && row.error === 'stop_unknown') && { error: 'stop_unknown' }) };
 }

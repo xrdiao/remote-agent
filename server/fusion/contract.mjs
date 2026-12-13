@@ -166,6 +166,10 @@ const continuationPermissions = { access: { type: 'string', enum: ['read', 'writ
 const task = { type: 'object', additionalProperties: false, required: ['goal', 'scope', 'acceptance'], properties: {
   id: string, goal: string, scope, access: { type: 'string', enum: ['read', 'write'], description: 'Permissions in the Worker execution workspace. Defaults to read; additional computers use peerGrants.' },
   peerGrants,
+  isolation: {type:'string',enum:['current','worktree','clone'],default:'current',
+    description:'Worktree or clone uses Core for a new session and Git integration. Requires write access to the authorized project root (scope ["."]). Omit target for local execution.'},
+  base: {...string,maxLength:256},
+  target_branch: {...string,maxLength:256},
   dependsOn: { ...strings, description: 'Main-selected predecessor task IDs. All must be accepted before execution; independent tasks may run concurrently regardless of app, project or write access.' },
   acceptance: { ...strings, minItems: 1, description: 'An array of plain criterion text, not objects. RA returns the resulting criterion IDs.' },
   required: { type: 'boolean', description: 'Defaults to true. Optional terminal results do not gate project-scoped delivery.' },

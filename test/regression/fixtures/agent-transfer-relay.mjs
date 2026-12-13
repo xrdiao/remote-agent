@@ -56,7 +56,7 @@ WebSocket.prototype.send = function (data, ...args) {
     if (frame.type === 'result' && frame.result?.content?.[0]?.text) {
       const row = JSON.parse(frame.result.content[0].text);
       if ((row.operation ?? (row.version && typeof row.output === 'string' ? 'read_task_output' : '')) === dropOperation.action) {
-        process.send({ event: 'dropped-operation', operation: dropOperation.action, operation_id: row.operation_id });
+        process.send({ event: 'dropped-operation', operation: dropOperation.action, operation_id: row.operation_id, state: row.state, error: row.error });
         if (--dropOperation.remaining === 0) dropOperation = undefined;
         return;
       }

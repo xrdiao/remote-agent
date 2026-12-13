@@ -1,4 +1,5 @@
 {
+  "principles": {"directory": ".gemini"},
   "id": "agy",
   "name": "Antigravity",
   "role": "executor",

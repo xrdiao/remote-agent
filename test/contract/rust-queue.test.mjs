@@ -14,14 +14,23 @@ async function until(predicate) {
 for (const transport of process.platform === 'win32' ? ['stdio'] : ['socket', 'stdio'])
 test('Rust preserves queued identities and refills the seat after restart through ' + transport, { timeout: 12000 }, async () => {
   const submissions = [];
-  const completed = new Set();
+  const completed = new Set(), attempts = new Map();
+  const finish = async task_id => {
+    const dispatch_id = attempts.get(task_id);
+    const report = await fixture.call('worker_result', { task_id, dispatch_id, status: 'succeeded',
+      client_request_id: 'worker-finished-' + task_id });
+    assert.equal(report.result.dispatch_id, dispatch_id);
+    completed.add(task_id);
+  };
   const fixture = await createFixture({
     capacity: 1,
     transport,
     driverRequest({ method, params }) {
       const { operation_id, attempt_id, task_id, task } = params;
-      if (method === 'driver_execute') submissions.push(task_id);
-      else assert.equal(method, 'driver_observe');
+      if (method === 'driver_execute') {
+        submissions.push(task_id);
+        attempts.set(task_id, attempt_id);
+      } else assert.equal(method, 'driver_observe');
       return { operation_id, attempt_id, task_id, app: task.app, project_path: task.project,
         exact: true, thread_id: 'thread:' + task_id, window_id: '', transport: 'opencode:api',
         native_request_id: task_id, native_message_id: 'message:' + task_id,
@@ -58,7 +67,7 @@ test('Rust preserves queued identities and refills the seat after restart throug
 
     // Do not poll get_task to release the original seat. The worker must
     // observe the completion and dispatch the saved intent on its own.
-    completed.add(original.task.task_id);
+    await finish(original.task.task_id);
     await until(() => submissions.length > 2);
     assert.equal(submissions[2], first.task.task_id);
     await until(async () => (await submit('first-queued')).task.state === 'ACTIVE');
@@ -66,7 +75,7 @@ test('Rust preserves queued identities and refills the seat after restart throug
     assert.equal(next.operation.operation_id, first.operation.operation_id);
     assert.equal(next.task.native_ref.native_message_id, 'message:' + first.task.task_id);
 
-    completed.add(first.task.task_id);
+    await finish(first.task.task_id);
     await until(() => submissions.length > 3);
     assert.deepEqual(submissions, [original.task.task_id, other.task.task_id, first.task.task_id, second.task.task_id]);
 
@@ -75,7 +84,7 @@ test('Rust preserves queued identities and refills the seat after restart throug
     assert.equal(retry.task.state, 'QUEUED');
     assert.notEqual(retry.task.task_id, removed.task.task_id);
     assert.notEqual(retry.operation.operation_id, removed.operation.operation_id);
-    completed.add(second.task.task_id);
+    await finish(second.task.task_id);
     await until(() => submissions.length > 4);
     assert.equal(submissions[4], retry.task.task_id);
     const confirmed = await fixture.call('retry_task', retryArgs);

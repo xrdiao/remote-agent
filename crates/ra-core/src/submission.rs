@@ -89,17 +89,27 @@ impl Ledger {
     pub fn prepare_retry(&mut self, auth: Authority<'_>, args: &Value, driver_available: bool) -> Result<Submit> {
         let previous = required(args,"task_id")?;
         let (row, _) = row_task(&self.db,auth,previous)?;
-        if row["state"] == "UNKNOWN" {
+        if row["state"] == "UNKNOWN" && !row["worker_abandoned_at"].is_number() {
             return Ok(Submit::Replay(self.retry_unconfirmed(auth,args)?));
         }
-        if !matches!(string(&row,"state"),Some("FAILED"|"CANCELLED")) {
+        // A queue cancellation has no native effect. An explicit retry may dispatch it once.
+        if row["state"] == "CANCELLED" && (row["worker_task_status"] == "cancelled"
+            || row["cancel_operation_id"].is_string())
+            && (row["worker_native_state"].is_string() || row["native_message_id"].is_string()) {
+            return Err(Error::invalid("task_retry_not_safe"));
+        }
+        if !matches!(string(&row,"state"),Some("FAILED"|"CANCELLED")) && !row["worker_abandoned_at"].is_number() {
             return Err(Error::invalid("task_retry_not_safe"));
         }
         if !driver_available { return Err(Error::unavailable()); }
-        let explicit = (row["mode"] == "existing_session" && row["automatic_route"] != true
+        let explicit = !row["worker_abandoned_at"].is_number() && (row["mode"] == "existing_session" && row["automatic_route"] != true
             || row["reason"] == "explicit_continuation") && string(&row,"thread_id").is_some();
+        if row.get("isolated_workspace").is_some() {
+            return Err(Error::invalid("isolated_task_requires_new_submission"));
+        }
         let mut input = json!({"app":row["app"],"project_path":row["project"],"prompt":row["prompt"],
             "client_request_id":request_key(args)?,"session_policy":if explicit { "reuse" }
+                else if row["worker_abandoned_at"].is_number() { "new" }
                 else { string(&row,"session_policy").unwrap_or("reuse") }});
         for name in ["model","effort","fast","when"] {
             if let Some(value) = string(&row,name) { input[name] = json!(value); }
@@ -114,7 +124,8 @@ impl Ledger {
 
     fn stage_submit(&mut self, auth: Authority<'_>, args: &Value, retry_of: Option<&str>) -> Result<Submit> {
         let client = request_key(args)?;
-        let policy = string(args, "session_policy").unwrap_or("reuse");
+        let isolation = crate::isolation_git::parameters(args)?;
+        let policy = if isolation.is_some() { "new" } else { string(args, "session_policy").unwrap_or("reuse") };
         let previous = string(args, "continue_task_id");
         if !matches!(policy, "new" | "reuse") || policy == "new" && previous.is_some() {
             return Err(Error::invalid("invalid_session_policy"));
@@ -123,7 +134,13 @@ impl Ledger {
         if policy == "new" && reference.and_then(|row| string(row,"thread_id")).is_some() {
             return Err(Error::invalid("invalid_session_policy"));
         }
+        if isolation.is_some() && (reference.is_some() || args.get("native_scope").is_some()) {
+            return Err(Error::invalid("invalid_task_isolation_scope"));
+        }
         let inherited = previous.map(|id| row_task(&self.db, auth, id)).transpose()?.map(|(row, _)| row);
+        if inherited.as_ref().is_some_and(|row| row.get("isolated_workspace").is_some()) {
+            return Err(Error::invalid("isolated_task_requires_new_submission"));
+        }
         let exact_project = args["exact_project"] == true || inherited.as_ref().is_some_and(|row| row["exact_project"] == true);
         let inherited_scope = inherited.as_ref().and_then(|task| task.get("native_scope"));
         let native_scope = args.get("native_scope").or(inherited_scope);
@@ -169,6 +186,7 @@ impl Ledger {
                 if let Some(value) = address.get(key) { input[key] = value.clone(); }
             }
         }
+        if let Some(options) = &isolation { input["isolation"] = options.clone(); }
         let digest = if let Some(id) = retry_of { hash(&json!([{"task_id":id}])) }
             else { hash(&json!([input, policy, previous])) };
         let key = binding_id(auth, auth.action, client);
@@ -183,6 +201,12 @@ impl Ledger {
             return Ok(Submit::Replay(result_pair(&operation,&task,auth,client)?));
         }
         let at = timestamp();
+        if let Some(id) = previous.or(retry_of) {
+            if super::gates::pending(&tx,"task",id)? { return Err(Error::invalid("gate_pending")); }
+        }
+        if let Some(previous) = retry_of {
+            super::worker_results::check_retry(&tx, auth, previous)?;
+        }
         let operation_id = Uuid::new_v4().to_string();
         let task_id = Uuid::new_v4().to_string();
         let attempt = Uuid::new_v4().to_string();
@@ -193,18 +217,39 @@ impl Ledger {
             "name":auth.action,"hash":identity,"state":"QUEUED","at":at,"task_id":task_id,
             "dispatch_attempt_id":attempt,"rust_managed":true
         });
+        operation["mail_authority"] = auth.as_json();
         if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
+        let checkout = match isolation.as_ref().map(|options| crate::isolation_git::prepare(&directory, &task_id, options)).transpose() {
+            Ok(checkout) => checkout,
+            Err(error) => {
+                operation["state"] = json!("FAILED");
+                operation["error"] = json!(error.code);
+                operation["completedAt"] = json!(timestamp());
+                operation.as_object_mut().expect("operation object").remove("task_id");
+                tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![key,request_binding(&operation_id,&digest,args).to_string()])?;
+                tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp','FAILED',?3)", params![operation_id,auth.device_id,operation.to_string()])?;
+                tx.commit()?;
+                return Ok(Submit::Replay(json!({"operation":operation_view(&operation,auth,Some(client))?})));
+            }
+        };
         let who = reference.or(inherited.as_ref()).unwrap_or(&Value::Null);
         let task = json!({
             "task_id":task_id,"operation_id":operation_id,"operation_input_sha256":identity,"device":auth.device_id,
             "app":app,"project":project,"project_scope":auth.workspace_scope.unwrap_or(project),"prompt":prompt,
-            "state":"QUEUED","attempt":1,"created":at,"updated":at,"native_request_id":task_id,
+            "state":"QUEUED","worker_result_required":true,"attempt":1,"created":at,"updated":at,"native_request_id":task_id,
             "window_id":who["window_id"].as_str().unwrap_or_default(),"thread_id":who["thread_id"].as_str().unwrap_or_default(),
             "when":input["when"].as_str().unwrap_or("idle"),"model":input["model"].as_str().unwrap_or_default(),
             "effort":input["effort"].as_str().unwrap_or_default(),"fast":input["fast"].as_str().unwrap_or_default(),
             "pending":null,"note":"waiting_for_dispatch_slot","error":"","output":""
         });
         let mut task = task;
+        if let Some(mut checkout) = checkout {
+            checkout["principal_id"] = json!(auth.principal_id);
+            checkout["authority"] = auth.as_json();
+            task["project"] = checkout["path"].clone();
+            input["project_path"] = checkout["path"].clone();
+            task["isolated_workspace"] = checkout;
+        }
         if let Some(scope) = native_scope { task["native_scope"] = scope.clone(); }
         if exact_project { task["exact_project"] = json!(true); }
         task["session_policy"] = json!(policy);
@@ -288,11 +333,18 @@ impl Ledger {
             }
         }
         let at = timestamp();
+        let state = if rejected_preflight.is_none() && rejected_before_send.is_none()
+            && matches!(state, "COMPLETED" | "FAILED" | "CANCELLED") {
+            super::worker_results::ordinary_terminal(&tx, auth, &mut task, &operation, state)?
+        } else { state };
         if let Some(authority) = task.pointer("/rust_dispatch/authority").cloned() {
             task["rust_dispatch"] = json!({"authority":authority});
         }
         crate::contract::set_task_state(&mut task, state)?;
         task["updated"] = json!(at);
+        if super::isolation::offer_merge(&tx, &task)? {
+            task["integration"] = json!({"state":"QUEUED"});
+        }
         if state == "UNKNOWN" { task["note"] = json!("native_submit_unconfirmed"); }
         if matches!(state,"COMPLETED"|"FAILED"|"CANCELLED") {
             if let Some(row) = task.as_object_mut() { row.remove("rust_dispatch"); }
@@ -461,6 +513,14 @@ impl Ledger {
             params![required(&task,"app")?,task_id,thread,window], |row| row.get(0),
         )?;
         if session_held { return Err(Error::invalid("native_session_claimed")); }
+        if args["worker_fallback"] == true && task["worker_result_required"] == true {
+            task["worker_fallback"] = json!(true);
+            task["native_prompt"] = json!(required(args, "native_prompt")?);
+            if let Some(token) = string(args, "worker_mail_token") {
+                task["worker_mail_expires_at"] = json!(timestamp() + 600000);
+                task["worker_mail_hash"] = json!(hash(&json!([task_id,operation["dispatch_attempt_id"],token])));
+            }
+        }
         task["thread_id"] = json!(thread);
         task["window_id"] = json!(window);
         task["transport"] = json!(transport);
@@ -474,7 +534,7 @@ impl Ledger {
 
     pub fn observation_request(&self, auth: Authority<'_>, args: &Value) -> Result<Option<Value>> {
         let (task, archived) = row_task(&self.db, auth, required(args, "task_id")?)?;
-        if archived || !matches!(string(&task,"state"), Some("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "UNKNOWN"))
+        if archived || task["worker_abandoned_at"].is_number() || !matches!(string(&task,"state"), Some("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "UNKNOWN"))
             || string(&task,"native_message_id").is_none() && task["rust_native_checkpoint"] != true
         {
             return Ok(None);
@@ -498,7 +558,7 @@ impl Ledger {
     pub(super) fn record_observation_tx(tx: &rusqlite::Transaction<'_>, auth: Authority<'_>, expected: &Value, observed: &Value) -> Result<()> {
         let id = required(observed,"task_id")?;
         let (mut task, archived) = row_task(tx,auth,id)?;
-        if archived || matches!(string(&task,"state"), Some("COMPLETED" | "FAILED" | "CANCELLED")) {
+        if archived || task["worker_abandoned_at"].is_number() || matches!(string(&task,"state"), Some("COMPLETED" | "FAILED" | "CANCELLED")) {
             return Ok(());
         }
         if &task != expected { return Ok(()); }
@@ -550,11 +610,12 @@ impl Ledger {
             return Err(Error::invalid("native_observation_identity_mismatch"));
         }
         let previous = required(&task,"state")?.to_string();
-        let state = match required(observed,"state")? {
+        let native_state = match required(observed,"state")? {
             state @ ("ACKNOWLEDGED" | "RUNNING" | "WAITING" | "COMPLETED" | "FAILED" | "CANCELLED") => state,
             "UNKNOWN" => return Ok(()),
             _ => return Err(Error::invalid("invalid_task_state")),
         };
+        let state = native_state;
         if previous == "UNKNOWN" && task["note"] == "native_cancel_confirmation_timeout"
             && !matches!(state, "COMPLETED" | "FAILED" | "CANCELLED")
         {
@@ -572,6 +633,15 @@ impl Ledger {
                 row.remove("cancel_waiting");
             }
         }
+        let state = if matches!(native_state, "COMPLETED" | "FAILED" | "CANCELLED") {
+            if native_state == "COMPLETED" && string(observed, "native_message_id").is_some()
+                && (task["native_turn_id"].is_null() || observed["native_turn_id"].is_null()
+                    || observed["native_turn_id"] == task["native_turn_id"])
+            {
+                super::worker_fallback::record_report(tx, &task, &operation, observed)?;
+            }
+            super::worker_results::ordinary_terminal(tx, auth, &mut task, &operation, native_state)?
+        } else { native_state };
         let at = timestamp();
         crate::contract::set_task_state(&mut task, state)?;
         for field in ["native_result_id", "native_turn_id", "native_submission", "output", "error"] {
@@ -587,6 +657,9 @@ impl Ledger {
         if let Some(row) = task.as_object_mut() { row.remove("rust_recovery_pending"); }
         if &task == expected { return Ok(()); }
         task["updated"] = json!(at);
+        if super::isolation::offer_merge(tx, &task)? {
+            task["integration"] = json!({"state":"QUEUED"});
+        }
         let terminal = match state { "COMPLETED" => Some("completed"),"FAILED"=>Some("failed"),"CANCELLED"=>Some("cancelled"),_=>None };
         let mut attention = Vec::new();
         if let Some(terminal) = terminal.filter(|_| previous != state) {

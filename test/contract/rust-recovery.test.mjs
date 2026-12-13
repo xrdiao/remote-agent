@@ -14,7 +14,7 @@ const binary = process.env.RA_RUST_CORE_BIN;
 
 test('Rust restart reconciles the fenced native send by its original IDs', { timeout: 12000 }, async () => {
   assert.ok(binary, 'RA_RUST_CORE_BIN is required');
-  let child, accepted, executions = 0, observerCalls = 0;
+  let child, accepted, executions = 0, observerCalls = 0, reported = false;
   let observerError, stoppedAt, boot;
   const fixture = await createFixture(async ({ data }) => {
     const { connectRustCore, connectRustStdio } = await import('../../server/core/rust-client.mjs');
@@ -45,7 +45,7 @@ test('Rust restart reconciles the fenced native send by its original IDs', { tim
       assert.equal(task.native_request_id, accepted.native_request_id);
       assert.deepEqual(identity, Object.fromEntries(Object.keys(identity).map(k => [k, accepted[k]])));
       observerCalls++;
-      return { ...accepted, state: observerCalls === 1 ? 'ACKNOWLEDGED' : 'COMPLETED' };
+      return { ...accepted, state: reported ? 'COMPLETED' : 'ACKNOWLEDGED' };
     }
     if (!stdio) {
       listener = net.createServer(connection => {
@@ -120,6 +120,12 @@ test('Rust restart reconciles the fenced native send by its original IDs', { tim
     assert.equal(acknowledged.subject_operation.operation_id, accepted.operation_id);
     const replayedReconcile = await fixture.call('reconcile', request);
     assert.equal(replayedReconcile.operation.operation_id, acknowledged.operation.operation_id);
+    await assert.rejects(fixture.call('worker_result', { task_id: accepted.task_id, dispatch_id: 'other-attempt',
+      status: 'succeeded', client_request_id: 'unrelated-worker-result' }), { code: 'dispatch_not_found' });
+    const result = await fixture.call('worker_result', { task_id: accepted.task_id, dispatch_id: accepted.attempt_id,
+      status: 'succeeded', client_request_id: 'original-worker-result' });
+    assert.equal(result.result.dispatch_id, accepted.attempt_id);
+    reported = true;
     const finished = await fixture.call('get_task', { task_id: accepted.task_id });
     assert.equal(finished.task.state, 'SUCCEEDED');
     const operation = await fixture.call('operation_status', { operation_id: accepted.operation_id });
@@ -264,6 +270,9 @@ test('restart reclaims untouched preflight under its original receipt and refuse
       assert.deepEqual(await fence(attempt, task, { phase: 'creating' }), { recorded: true });
       assert.deepEqual(await fence(attempt, task, address), { recorded: true });
       executions++;
+      const report = await fixture.call('worker_result', { task_id, dispatch_id: attempt_id, status: 'succeeded',
+        client_request_id: 'recovered-preflight-result' });
+      assert.equal(report.result.dispatch_id, attempt_id);
       return { ...attempt, ...address, state: 'COMPLETED', app: task.app, project_path: task.project,
         native_request_id: task_id, native_message_id: 'recovered-message', native_turn_id: 'recovered-turn' };
     } catch (error) {
@@ -381,9 +390,11 @@ test('an unverified cancellation expires after restart and the original key neve
     assert.equal(replay.operation.operation_id, before.operation.operation_id);
     assert.equal(replay.task.state, 'UNCONFIRMED');
     assert.equal(interrupts, 1);
-    assert.equal((await fixture.call('capacity_snapshot', { app: 'opencode' })).capacity[0].inUse, 0);
+    assert.equal(raw.error, 'stop_unknown');
+    assert.equal((await fixture.call('capacity_snapshot', { app: 'opencode' })).capacity[0].inUse, 1);
     nativeTerminal = true;
     assert.equal((await fixture.call('get_task', { task_id })).task.state, 'CANCELLED');
+    assert.equal((await fixture.call('capacity_snapshot', { app: 'opencode' })).capacity[0].inUse, 0);
     assert.equal(interrupts, 1);
   } finally { await fixture.close(); }
 });

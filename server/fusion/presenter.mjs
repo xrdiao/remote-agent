@@ -180,11 +180,15 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
   const latest = index('attempts', 'taskId');
   const assignments = index('assignments', 'taskId');
   const selected = run.tasks.filter(task => workIds.has(task.workId));
-  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait, peerCalls, permissions, nativePermissions, remoteObservation, remoteTaskId, operationReceipt }) => ({
+  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait, peerCalls, permissions, nativePermissions, remoteObservation, remoteTaskId, operationReceipt, workerReport, nativeTerminal }) => ({
     id, status, submission, session_route: sessionRoute, binding_id: bindingId, native, accepted_at: acceptedAt,
     ended_at: endedAt, duration_ms: durationMs, result, error, capacity_wait: capacityWait, ...(permissions && { permissions }), ...(nativePermissions && { native_permissions: nativePermissions }), ...(peerCalls && { peer_calls: peerCalls }),
     ...(remoteTaskId && { target_task_id: remoteTaskId }), ...(remoteObservation && { task_observation: remoteObservation }),
     ...(operationReceipt && { operation_receipt: operationReceipt }),
+    ...(workerReport && { worker_result: workerReport }),
+    ...(nativeTerminal && { native_terminal: {
+      completed: nativeTerminal.completed, stopped: nativeTerminal.stopped, error: nativeTerminal.error,
+    } }),
   });
   const tasks = (detail ? selected : selected.slice(-24)).map(task => {
     const attempt = latest.get(task.id), text = attempt?.result?.text;
@@ -193,7 +197,11 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
     const route = getFusionProvider(app);
     return { id: task.id, work_id: task.workId, worker_id: task.workerId, role: 'worker', goal: task.goal, status: task.status,
       app, attempt_id: attempt?.id,
-      transport: task.workerProject ? 'hub_task' : route?.transport,
+      ...(attempt?.workerReport && { worker_result: attempt.workerReport }),
+      ...(attempt?.nativeTerminal && { native_terminal: {
+        completed: attempt.nativeTerminal.completed, stopped: attempt.nativeTerminal.stopped, error: attempt.nativeTerminal.error,
+      } }),
+      transport: task.workerProject ? 'hub_task' : task.isolation ? 'local_core' : route?.transport,
       worker_collaboration: fusionWorkerCollaboration(task, attempt, route),
       ...(text && { result: text.slice(0, 800), ...(text.length > 800 && { result_truncated: true }) }),
       ...(error && { error: error.slice(0, 300) }),

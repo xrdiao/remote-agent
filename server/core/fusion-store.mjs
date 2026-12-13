@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { commitRustJournal } from './rust-journal-commit.mjs';
+import { workspaceAllowsSession } from '../agent/task-workspace.mjs';
 import { DATA_DIR } from '../../lib/auth.mjs';
 import { IS_WIN } from '../../lib/platform.mjs';
 import { confirmedFusionClose } from '../fusion/provider-contract.mjs';
@@ -118,6 +119,83 @@ export async function installRustFusionJournal(runtime) {
   const journal = { runtime, snapshot, tail: Promise.resolve() };
   rust = journal;
   return () => { if (rust === journal) rust = undefined; };
+}
+
+export async function fusionMail(run, actor, input) {
+  const journal = rust;
+  if (!journal) throw Error('kernel_unavailable');
+  await journal.tail;
+  return journal.runtime.request('fusion_mail', {
+    run_id: run.id, device_id: run.deviceId, work_id: actor.workId, dispatch_id: actor.attemptId,
+    thread_id: actor.threadId, turn_id: actor.turnId, input,
+  });
+}
+
+export function localFusionCoreCommands(run, project, authorize) {
+  return async (target, action, params, signal) => {
+    const runtime = rust?.runtime;
+    const owner = run.externalAuthority;
+    if (!runtime) throw Error('kernel_unavailable');
+    if (!run.projectScoped || !owner || owner.device_id !== run.deviceId || run.project.id !== project.id
+        || project.host || owner.computer_id !== target || !workspaceAllowsSession({ workspace: project.root })
+        || await authorize?.(owner, 'fusion_submit', true) !== true)
+      throw Object.assign(Error('durable_dispatch_not_authorized'), { retry: 'none' });
+    signal?.throwIfAborted();
+    const authority = { ...owner, action, workspace_scope: owner.workspace_scope ?? project.root };
+    const request = (method, args) => runtime.request(method, {
+      ...args, authority: { ...authority, action: method },
+    });
+    const { detail, wait_ms, if_version, ...input } = params;
+    if (action === 'get_task' || action === 'read_task_output') {
+      const { task } = await request('get_task', { task_id: input.task_id, observe: action === 'get_task', mcp_v3: true });
+      return action === 'get_task' ? task : { task_id: task.task_id, output: task.output ?? '' };
+    }
+    if (action === 'submit_task' && (input.project_path !== project.root || input.exact_project !== true
+        || input.session_policy !== 'new' || !['worktree', 'clone'].includes(input.isolation)
+        || input.native_scope || input.continue_task_id)) throw Error('invalid_task_isolation_scope');
+    if (!['submit_task', 'operation_status', 'cancel_task', 'approve_task'].includes(action))
+      throw Error('unsupported_tool_action');
+    if (action === 'approve_task') {
+      input.native_request_id = input.request_id;
+      if (input.answers_json !== undefined) input.answers = JSON.parse(input.answers_json);
+    }
+    try {
+      const { operation, current_task } = await request(action, { ...input, mcp_v3: action === 'operation_status' });
+      return { operation: operation.name ?? action, operation_id: operation.id ?? operation.operation_id,
+        state: operation.legacy?.state ?? operation.state, task_id: operation.task_id,
+        error: operation.error, result: operation.result, current_task };
+    } catch (error) {
+      if (action !== 'operation_status' && error.retry === 'none')
+        return { error: error.code, preflight_rejected: true };
+      throw error;
+    }
+  };
+}
+
+export function fusionWorkerKernel(run, attempt, mode, params) {
+  return rust?.runtime.request('fusion_worker_result_internal', {
+    ...params, mode, run_id: run.id, device_id: run.deviceId, task_id: attempt.taskId, dispatch_id: attempt.id,
+  });
+}
+
+export async function observeFusionHealth(run, dispatch_id, native, turn, state) {
+  const journal = rust;
+  if (!journal) return;
+  await journal.tail;
+  const pending = state?.question || state?.approval;
+  return journal.runtime.request('fusion_health_sample', {
+    run_id: run.id, device_id: run.deviceId, dispatch_id, native,
+    state: state?.waiting || pending ? 'WAITING' : 'RUNNING',
+    output: String(turn.text || state?.waitingText || '').slice(-4096),
+    ...(pending && { pending: { id: pending.id, kind: state.question ? 'question' : 'permission' } }),
+  });
+}
+
+// Project the Core's current decision. A wait is never persisted in the Node scheduler.
+export async function workGatePending(workId) {
+  if (!rust || !workId) return false;
+  await rust.tail;
+  return rust.runtime.request('work_gate_pending', { work_id: workId });
 }
 
 export class FusionStore {

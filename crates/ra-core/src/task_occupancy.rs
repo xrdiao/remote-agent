@@ -186,7 +186,13 @@ impl Ledger {
             tx.execute("UPDATE tasks SET payload=json_remove(payload,'$.rust_recovery_pending') WHERE id=?1",[id])?;
         }
 
-        let Some(actor) = actor else { tx.commit()?; return Ok(None); };
+        let Some(actor) = actor else {
+            let nudge = if active(&task) && exact && !terminal && operation["rust_managed"] == true {
+                super::health::task_sample(&tx, &task, &operation["dispatch_attempt_id"], observed)?
+            } else { None };
+            tx.commit()?;
+            return Ok(nudge);
+        };
         let request_id = request_key(args)?;
         let receipt_id = Uuid::new_v4().to_string();
         let status = if settled || result == "already_released" { "SUCCEEDED" } else { "FAILED" };

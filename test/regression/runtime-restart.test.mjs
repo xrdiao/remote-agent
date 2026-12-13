@@ -50,7 +50,11 @@ test('SIGKILL preserves task identities, interactions, cancellation and dispatch
   } });
   const fixtureDriver = async ({ method, params }) => {
     const { operation_id, attempt_id, task_id, task } = params;
-    const name = tasks.get(task_id) ?? params.arguments?.prompt;
+    const name = tasks.get(task_id) ?? task.prompt;
+    if (method === 'driver_execute' && params.action === 'submit_task') {
+      assert(params.arguments.prompt.startsWith(name));
+      assert(params.arguments.prompt.includes(task_id) && params.arguments.prompt.includes(attempt_id));
+    }
     tasks.set(task_id, name);
     const identity = { operation_id, attempt_id, task_id };
     const ref = { ...identity, exact: true, app: task.app, project_path: task.project,
@@ -107,6 +111,11 @@ test('SIGKILL preserves task identities, interactions, cancellation and dispatch
     }), { recorded: true });
     sends.push(task_id);
     if (name === 'sending' || name === 'sending_without_proof') {
+      if (name === 'sending') {
+        // The worker finished its work before the crash. Only native completion remains unobserved.
+        await fixture.call('worker_result', { task_id, dispatch_id: attempt_id, status: 'succeeded',
+          summary: 'native completion', client_request_id: 'completed-before-crash' });
+      }
       fences.set(name, identity);
       return parked();
     }
@@ -208,6 +217,17 @@ test('SIGKILL preserves task identities, interactions, cancellation and dispatch
     assert.equal(reads.filter(row => row.name === 'sending' && row.reconcileSubmission).length, 1);
     const dispatched = await waitFor(() => raw(ids.queued), row => row.state === 'ACKNOWLEDGED');
     assert.equal(dispatched.native_message_id, ids.queued);
+    assert.deepEqual(sends, [...before, ids.queued]);
+    // The unconfirmed cancel still holds its seat until the owner abandons exactly that dispatch.
+    const unresolved = await raw(ids.cancel_unverified);
+    assert.equal(unresolved.error, 'stop_unknown');
+    assert.equal((await fixture.call('capacity_snapshot', { app: 'opencode' })).capacity[0].inUse, 5);
+    const abandon = { task_id: ids.cancel_unverified, dispatch_id: unresolved.dispatch_id,
+      client_request_id: 'abandon-unverified-cancel' };
+    const abandoned = await fixture.call('task_abandon', abandon);
+    assert.equal(abandoned.result.abandoned, true);
+    assert.equal((await fixture.call('task_abandon', abandon)).operation_id, abandoned.operation_id);
+    assert.equal((await raw(abandon.task_id)).state, 'UNKNOWN');
     assert.deepEqual(sends, [...before, ids.queued]);
     const { capacity } = await fixture.call('capacity_snapshot', { app: 'opencode' });
     // The two recovered seats remain occupied alongside the newly admitted queue and resumed preflight.

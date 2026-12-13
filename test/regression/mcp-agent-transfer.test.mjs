@@ -286,11 +286,17 @@ async function startNativeSubmitFixture(t) {
   });
   const url = 'http://127.0.0.1:' + await listen(server);
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const complete = parentID => {
+  const complete = async parentID => {
     const row = [...sessions.values()].find(session => session.messages.some(message => message.info.id === parentID));
     assert(row);
+    const prompt = row.messages.find(message => message.info.id === parentID).parts.map(part => part.text).join('');
+    // OpenCode has no dynamic result tool. Use the same terminal contract as the real worker.
+    const template = /Finish with one literal final line RA_WORKER_RESULT (\{[^\n]+\})\./.exec(prompt);
+    const summary = 'portable fixture passed';
+    const text = template ? summary + '\nRA_WORKER_RESULT ' +
+      JSON.stringify({ ...JSON.parse(template[1]), status: 'succeeded', summary }) : summary;
     append(row, { id: 'msg_' + randomUUID(), sessionID: row.info.id, role: 'assistant', parentID, finish: 'stop',
-      time: { created: ++clock, completed: ++clock } }, [{ type: 'text', text: 'portable fixture passed' }]);
+      time: { created: ++clock, completed: ++clock } }, [{ type: 'text', text }]);
     setStatus(row, 'idle');
   };
   const pendingTool = (parentID, name, input) => {
@@ -534,7 +540,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
           samples.push(Math.round(performance.now() - at));
           await source.call('approveFusionWorker', { attemptId, requestId });
         }
-        native.complete(first.native.messageId);
+        await native.complete(first.native.messageId);
         const completed = await find(attemptId, row => row.status === 'awaiting_review');
         assert.equal(completed.remoteTaskId, first.remoteTaskId);
         assert.equal(native.writes.filter(id => id === first.native.messageId).length, 1);
@@ -543,7 +549,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
         const parallelStart = performance.now();
         await delay(6000);
         const parallelEnd = performance.now();
-        for (const row of running) native.complete(row.native.messageId);
+        for (const row of running) await native.complete(row.native.messageId);
         await Promise.all(parallel.map(({ attemptId }) => find(attemptId, row => row.status === 'awaiting_review')));
         const window = (begin, end) => frames.filter(frame => begin <= frame.at && frame.at < end);
         const solo = window(idle, idleFinished), concurrent = window(parallelStart, parallelEnd);
@@ -1062,7 +1068,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert.equal(receipt.operation_id, response.operation_id);
     assert.equal(replay.operation_id, response.operation_id);
     await until(() => native.writes.length === sendCount + 1, 'one native dispatch');
-    native.complete(native.writes.at(-1));
+    await native.complete(native.writes.at(-1));
     const finished = await until(async () => {
       const row = await query({ action: 'get_task', params: { task_id: response.task_id, detail: true } });
       return row.state === 'COMPLETED' && row;
@@ -1072,7 +1078,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
       prompt: 'Continue the same session', client_request_id: 'http-continue' } });
     assert(next.task_id && next.task_id !== response.task_id, JSON.stringify(next));
     await until(() => native.writes.length === sendCount + 2, 'one continued native dispatch');
-    native.complete(native.writes.at(-1));
+    await native.complete(native.writes.at(-1));
     await until(async () => {
       const row = await query({ action: 'operation_status', params: { action: 'submit_task', client_request_id: 'http-continue', detail: true } });
       if (row.current_task?.state !== 'COMPLETED') return null;
@@ -1179,7 +1185,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     await until(() => native.writes.length === sends + 1, 'original native submission');
     const waiting = invoke({ tool: wait.name, ...wait.arguments });
     await delay(140);
-    native.complete(native.writes.at(-1));
+    await native.complete(native.writes.at(-1));
     const done = await waiting;
     assert.equal(done.task_id, accepted.task_id, JSON.stringify(done));
     assert.equal(done.state, 'COMPLETED');
@@ -1216,7 +1222,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
       prepare_write: { ...prepare_write, prompt: 'new intent, reused key' } });
     assert.equal(fresh.error, 'operation_id_conflict');
     assert.equal(native.writes.length, sends + 1);
-    native.complete(native.writes.at(-1));
+    await native.complete(native.writes.at(-1));
     await until(async () => (await direct('get_task', { task_id: returned.task_id })).state === 'COMPLETED', 'Hub task completed');
   });
 
@@ -1256,13 +1262,14 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
       const lostApproval = await target.event('dropped-operation');
       assert.equal((await target.event('dropped-operation')).operation_id, lostApproval.operation_id);
       await rejected;
-      assert.deepEqual(native.approvals, [{ id: approval, reply: 'once' }]);
+      assert.deepEqual(native.approvals, [{ id: approval, reply: 'once' }], JSON.stringify(lostApproval));
       const approvalEffect = row => row.effects.find(effect => effect.kind === 'native-input');
       assert.equal(approvalEffect(await source.call('fusionWorker', first)).status, 'outcomeUnknown');
-      native.complete(message);
+      await native.complete(message);
       const original = await stage(first, row => row.status === 'awaiting_review', 'Fusion sees Core completion');
       assert.equal(original.native.threadId,nativeRow.info.id);
-      assert.equal(original.result.text,'portable fixture passed');
+      assert.equal(original.result.text.split('\n')[0], 'portable fixture passed');
+      assert.equal(original.remoteObservation.worker_result.source, 'native_report');
       await source.call('reconcileFusionWorker', first);
       const recoveredApproval = approvalEffect(await source.call('fusionWorker', first));
       assert.equal(recoveredApproval.status, 'done');
@@ -1284,16 +1291,22 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
       await source.call('answerFusionWorker', { attemptId: second, requestId: questionId, answers: [['confirmed']] });
       assert.deepEqual(native.replies, [{ id: questionId, answers: [['confirmed']] }]);
       await target.call('dropOperationResponse', { action: 'read_task_output' });
-      native.complete(native.writes.at(-1));
+      await native.complete(native.writes.at(-1));
       await target.event('dropped-operation');
       const terminal = await until(async () => {
         const row = await source.call('fusionWorker', second);
         return row.remoteObservation?.state === 'COMPLETED' && row.remoteObservation.available === false && row;
       }, 'confirmed terminal survives an unavailable output read');
       assert.notEqual(terminal.status, 'unknown');
+      assert.equal(terminal.remoteObservation.worker_result.task_id, terminal.remoteTaskId);
+      assert.equal(terminal.remoteObservation.worker_result.status, 'succeeded');
       const result = await stage(second, row => row.status === 'awaiting_review', 'Fusion continuation completes');
       assert.equal(result.native.threadId,original.native.threadId);
       assert.equal(result.remoteObservation.available, true);
+      assert.deepEqual(result.remoteObservation.worker_result, terminal.remoteObservation.worker_result);
+      assert.equal(result.workerReport.source, 'native_report');
+      assert.equal(result.workerReport.dispatch_id, second);
+      assert.equal(result.workerReport.status, 'succeeded');
       assert.notEqual(result.remoteTaskId,original.remoteTaskId);
       assert.equal(nativeRow.messages.filter(item => item.info.role === 'user').length,2);
       const delivery = await source.call('deliverFusionWorker', { attemptId: second, file: targetFile('allowed.txt'),
@@ -1355,7 +1368,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
       await target.stop();
       target = spawnRelay(targetHome, native.url);
       assert.equal((await target.event('identity')).id, dst.id);
-      native.complete(running.native.messageId);
+      await native.complete(running.native.messageId);
       await connect(target);
       const recovered = await observe(explicit, row => row.status === 'awaiting_review', 'Fusion rereads the same task after Relay and Core restart');
       assert.equal(recovered.remoteTaskId, running.remoteTaskId);
@@ -1382,7 +1395,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
         return receipt.current_task?.state === 'QUEUED' && receipt;
       }, 'fourth Fusion task is queued in target Core');
       await setNode(dst.id, { inbound: 'read' });
-      native.complete(native.writes[before]);
+      await native.complete(native.writes[before]);
       const denied = await until(async () => {
         const receipt = await read(queued);
         return ['FAILED','UNKNOWN','CANCELLED'].includes(receipt.current_task?.state) && receipt;
@@ -1390,7 +1403,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
       assert.equal(denied.operation_id, accepted.operation_id);
       assert.equal(denied.current_task.task_id, accepted.current_task.task_id);
       assert.equal(native.writes.length, before + 3);
-      for (const message of native.writes.slice(before + 1)) native.complete(message);
+      for (const message of native.writes.slice(before + 1)) await native.complete(message);
       await until(async () => (await Promise.all(active.map(row => read(row.attemptId))))
         .every(row => row.current_task?.state === 'COMPLETED'), 'already accepted turns remain observable');
       await setNode(dst.id, { inbound: 'control' });
@@ -1413,7 +1426,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert.ok(initial.task_id, JSON.stringify(initial));
     await until(() => native.writes.length > before, 'initial session ID fixture turn');
     const first = native.writes.at(-1);
-    native.complete(first);
+    await native.complete(first);
     const settled = await until(async () => {
       const task = await invoke({ tool: 'ra_read', action: 'get_task', params: { task_id: initial.task_id, detail: true } });
       return task.state === 'COMPLETED' && task;
@@ -1438,7 +1451,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     } };
     const sending = invoke(message);
     await until(() => native.writes.length === before + 2, 'direct message reaches native session');
-    native.complete(native.writes.at(-1));
+    await native.complete(native.writes.at(-1));
     const sent = await sending;
     assert.ok(sent.operation_id && !sent.error, JSON.stringify(sent));
     assert.equal((await invoke(message)).operation_id, sent.operation_id);
@@ -1447,7 +1460,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     } });
     assert.ok(next.task_id, JSON.stringify(next));
     await until(() => native.writes.length === before + 3, 'session ID task reaches native session');
-    native.complete(native.writes.at(-1));
+    await native.complete(native.writes.at(-1));
     const done = await until(async () => {
       const task = await invoke({ tool: 'ra_read', action: 'get_task', params: { task_id: next.task_id, detail: true } });
       return task.state === 'COMPLETED' && task;

@@ -1,3 +1,4 @@
+import { callbackDelivery } from './action-guidance.mjs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { nativeSettingValue } from '../../agent/setting-feedback.mjs';
@@ -9,12 +10,12 @@ import { actionPolicy, taskReceiptActions } from './schemas.mjs';
 export { taskReceiptActions as taskWrites };
 const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== undefined && row[key] !== '' && row[key] !== null)
   .map(key => [key, row[key]]));
-const taskKeys = ['task_id', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
+const taskKeys = ['task_id', 'dispatch_id', 'worker_result', 'worker_native_state', 'worker_task_status', 'worker_abandoned_at', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
   'recovery', 'setting_feedback', 'archived'];
-const statusKeys = [...taskKeys, 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
+const statusKeys = [...taskKeys, 'worker_health', 'gate_pending', 'approval_policy', 'isolated_workspace', 'integration', 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
   'cancel_requested', 'cancel_waiting', 'next_call', 'fresh', 'freshness_reason', 'suggested_wait_ms', 'timed_out', 'output_preview', 'kernel_available'];
 const taskSummaryKeys = statusKeys.filter(key => key !== 'state_source' && key !== 'state_observed_at');
-const receiptKeys = [...taskKeys, 'project_scope', 'sessionRoute', 'reason', 'approval_initialization',
+const receiptKeys = [...taskKeys, 'isolated_workspace', 'integration', 'project_scope', 'sessionRoute', 'reason', 'approval_initialization',
   'approval_response', 'cancel_requested'];
 
 function errorView(row) {
@@ -107,7 +108,9 @@ export function presentReceipt(row, detail) {
       action: 'resume', transfer_id: current_transfer.transfer_id,
       client_request_id: 'resume-transfer-' + current_transfer.transfer_id + '-' + current_transfer.diagnostic.at,
     } } } : undefined;
-  return { ...base, ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
+  return { ...base,
+    ...(operation === 'update_event_subscription' && result?.id && result.refresh_before && callbackDelivery(true, result.id)),
+    ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
     ...(resume && { next_call: resume }),
     ...(displayed.state === 'FAILED' && ['fusion_submit', 'fusion_update'].includes(operation)
       && snapshot?.next_call && { next_call: snapshot.next_call }),
@@ -171,7 +174,9 @@ const liveTaskStates = new Set(['RUNNING', 'ACKNOWLEDGED', 'STARTING', 'CREATED'
 export const canObserveTask = task => liveTaskStates.has(task?.state) && !task?.pending;
 export const canObserveReceipt = receipt => receipt?.current_transfer
   ? receipt.current_transfer.state === 'RUNNING'
-  : canObserveTask(receipt?.current_task);
+  : receipt?.name === 'feedback' && receipt.result?.feedback_id
+    ? receipt.result.processing_state !== 'resolved'
+    : canObserveTask(receipt?.current_task);
 
 export function observationCall(action, reference, wait_ms, version, detail) {
   return { name: 'ra_read', arguments: { action, params: { ...reference, wait_ms,

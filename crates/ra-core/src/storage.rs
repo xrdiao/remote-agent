@@ -52,6 +52,12 @@ fn row_operation(db: &Connection, authority: Authority<'_>, id: &str) -> Result<
     let raw = db.query_row("SELECT payload FROM operations WHERE id = ?1 AND device = ?2",
         params![id, authority.device_id], |r| r.get::<_, String>(0)).optional()?;
     let row = parse(raw.ok_or(Error::invalid("operation_not_found"))?)?;
+    if string(&row, "mail_scope").is_some_and(|scope| authority.workspace_scope != Some(scope)) {
+        return Err(Error::invalid("operation_not_found"));
+    }
+    if let Some(scope) = string(&row, "lease_scope") {
+        if authority.workspace_scope != Some(scope) { return Err(Error::invalid("operation_not_found")); }
+    }
     if string(&row, "controller_client").is_some_and(|owner| owner != authority.principal_id)
         || string(&row, "operation_owner") != authority.operation_owner()
     {
@@ -192,8 +198,13 @@ impl Ledger {
                      AND state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING');"
             )?;
             task_index::initialize(&tx)?;
+            health::initialize(&tx)?;
             document_store::initialize(&tx)?;
             delivery::initialize(&tx)?;
+            gates::initialize(&tx)?;
+            isolation::initialize(&tx)?;
+            worker_results::initialize(&tx)?;
+            mail::initialize(&tx)?;
             tx.commit()?;
         }
         Ok(Self { db, sqlite_settings })
@@ -211,8 +222,17 @@ impl Ledger {
     }
 
     pub fn get_task(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
-        let (row, archived) = row_task(&self.db, auth, required(args, "task_id")?)?;
-        if args["mcp_v3"] == true { return Ok(json!({"task":mcp_task_row(&row,archived)})); }
+        let (mut row, archived) = row_task(&self.db, auth, required(args, "task_id")?)?;
+        if gates::pending(&self.db,"task",required(args,"task_id")?)? {
+            row["gate_pending"] = json!(true);
+        }
+        worker_results::describe_dispatch(&self.db, auth, &mut row)?;
+        if args["mcp_v3"] == true {
+            if let Some(health) = health::status(&self.db, &format!("task:{}",required(args,"task_id")?))? {
+                row["worker_health"] = health;
+            }
+            return Ok(json!({"task":mcp_task_row(&row,archived)}));
+        }
         Ok(json!({"task": task_view(&row, archived, auth)?}))
     }
 
@@ -379,6 +399,10 @@ impl Ledger {
         let op_id = Uuid::new_v4().to_string();
         let at = timestamp();
         task["state"] = json!("CANCELLED");
+        if task["worker_result_required"] == true {
+            task["cancel_operation_id"] = json!(op_id);
+            task["worker_task_status"] = json!("cancelled");
+        }
         task["updated"] = json!(at);
         if task["rust_dispatch"].is_object() {
             let submit_id = required(&task,"operation_id")?;
@@ -567,6 +591,8 @@ impl Ledger {
     }
 }
 
+mod isolation;
+pub(crate) use isolation::{apply_merge, check_merge};
 #[path = "submission.rs"]
 mod submission;
 pub(crate) use submission::resolve_task_project;
@@ -599,12 +625,20 @@ mod host_journal;
 mod client_seats;
 #[path = "task_occupancy.rs"]
 mod task_occupancy;
+mod health;
+mod gates;
 
 #[path = "task_index.rs"]
 mod task_index;
+
+mod worker_results;
 
 #[cfg(test)]
 mod crash_test;
 
 #[path = "operation_store.rs"]
 mod operation_store;
+
+mod mail;
+
+mod worker_fallback;

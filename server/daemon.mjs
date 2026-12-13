@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CONFIG, PORT, HOST, TUNNEL, PUBLISH_REPO, ALLOWED_ORIGINS, loadConfig } from './config.mjs';
 import { DATA_DIR, computerId, listDevices, saveState, saveConfig, normalizeAppUrl } from '../lib/auth.mjs';
-import { startWatcher } from '../lib/notify.mjs';
+import { startWatcher, deliver } from '../lib/notify.mjs';
 import { listWindows } from './windows.mjs';
 import { handleApi } from './http/api.mjs';
 import { relayHttp } from './http/relay.mjs';
@@ -177,6 +177,14 @@ server.listen(PORT, HOST, async () => {
     wants: () => false,
     observes: () => false,
     publish(event) {
+      if (event.source === 'gate' && event.name === 'gate.requires_human' && event.operator) {
+        const msg = event.channel_result;
+        void deliver({ kind:'waiting', title:'RA · 需要答复', body:msg, win:event.app }, event.operator)
+          .catch(() => console.warn('[ra-gate] notification unavailable'));
+        for (const socket of sockets.clients) if (socket.pairedDeviceId === event.operator && socket.readyState === 1)
+          socket.send(JSON.stringify({ t:'status', ok:true, gate_id:event.occurrence, msg }));
+        return;
+      }
       if (event.source !== 'mcp' || !event.deliveries) return;
       const eventId = taskEventId(event);
       if (recent.has(eventId)) return;

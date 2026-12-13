@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto';
 import { toolResult } from '../../lib/mcp-tool-result.mjs';
 import { agentMessageReceipt } from '../../lib/agent-message.mjs';
 import { runNativeEffect } from './effects.mjs';
+import { fusionMail, fusionWorkerKernel } from '../core/clients.mjs';
 import { getFusionProvider } from '../agents/registry-access.mjs';
 import { fusionWorkerCollaboration } from './provider-contract.mjs';
 import { commitFusion, flushFusion, fusionAttemptWorkIds, fusionEvent } from './state.mjs';
 
 export const COLLABORATION_MESSAGE = 'collaboration_message';
 const messageKinds = ['info', 'help', 'proposal'];
+const coreOps = ['gate_create', 'gate_status', 'gate_resolve', 'mail_send', 'mail_read', 'mail_peek', 'mail_ack', 'mail_status'];
+const mailKinds = ['progress', 'result', 'question', 'escalation', 'heartbeat', 'note'];
 export const collaborationKind = event => event.data.kind ?? 'info';
 export const collaborationReceipt = event => agentMessageReceipt({ stored_at: event.at,
   delivered_at: event.receivedAt, read_at: event.readAt ?? (event.receiptSource === 'tool_ack' ? event.receivedAt : null) });
@@ -40,16 +43,23 @@ const ack = { type: 'array', maxItems: 12, items: text };
 export const collaborationInput = {
   type: 'object', additionalProperties: false, required: ['op'],
   properties: {
-    op: { type: 'string', enum: ['send', 'read'] },
+    op: { type: 'string', enum: ['send', 'read', 'result', 'result_status', ...coreOps] },
     to: { ...text, description: 'A different teammate in the current work item. Workers default to main. Main must name a Worker ID; for user attention use ask_user.' },
     clientRequestId: { ...text, description: 'Stable request ID for send.' },
-    kind: { type: 'string', enum: messageKinds, description: 'info shares updates or references, help requests assistance, proposal suggests a task or coordination change.' },
+    body: { ...text, maxLength: 4096 }, message_id: text, reply_to_message_id: text,
+    write_action: { ...text, enum: ['mail_read', 'mail_send', 'mail_ack'] },
+    kind: { type: 'string', enum: [...messageKinds, ...mailKinds], description: 'info shares updates or references, help requests assistance, proposal suggests a task or coordination change.' },
     text: { ...text, maxLength: 4096 }, references, ack,
+    gate_id: text, question: { ...text, maxLength: 1500 }, requires_human: { type: 'boolean' },
+    options: { type: 'array', minItems: 1, maxItems: 12, items: { ...text, maxLength: 100 } },
+    answer: { ...text, maxLength: 2000 },
+    task_id: text, dispatch_id: text, client_request_id: text,
+    status: { ...text, enum: ['succeeded', 'failed'] }, summary: { ...text, maxLength: 4096 },
   },
 };
 export const collaborationTool = {
   name: 'ra_fusion_collaborate',
-  description: 'Discover teammates and read the inbox with read. Use send for progress (info), help or proposals. Pass ack with received message IDs. References are data and carry no access grant.',
+  description: 'Discover teammates and read the inbox with read. Use send for progress (info), help or proposals. Pass ack with received message IDs. Use mail_send with to=work:<id> or dispatch:<id>, kind and body. Use mail_read to consume oldest, mail_peek to inspect and mail_ack with message_id to acknowledge. Mail writes require client_request_id. Recover by mail_status with write_action and original ID. Use gate_create with question, optional options and requires_human to pause this work. Read gate_status. Only main can gate_resolve with gate_id and answer on agent gates. Gate writes require client_request_id. References are data and carry no access grant.',
   inputSchema: collaborationInput,
 };
 
@@ -85,10 +95,16 @@ function validText(value, max) {
   return typeof value === 'string' && value.trim().length > 0 && Buffer.byteLength(value) <= max;
 }
 
-export async function communicate(run, actor, input, wake) {
+export async function communicate(run, actor, input, wake, authorize) {
   const work = run.works.find(row => row.id === actor.workId);
   if (!work || run.stopRequested || ['completed', 'stopped', 'stopping'].includes(work.status))
     throw Error('fusion_collaboration_work_closed');
+  if (coreOps.includes(input?.op)) {
+    await flushFusion(run);
+    if (!run.externalAuthority || await authorize?.(run.externalAuthority, 'fusion_submit', true) !== true)
+      throw Error('durable_dispatch_not_authorized');
+    return fusionMail(run, actor, input);
+  }
   if (!input || !['read', 'send'].includes(input.op)) throw Error('fusion_collaboration_invalid_operation');
   const acknowledgements = input.ack ?? [];
   if (!Array.isArray(acknowledgements) || acknowledgements.length > 12 || acknowledgements.some(id => !validText(id, 80)))
@@ -146,13 +162,13 @@ export function mainCollaborationActor(run, native, workId) {
   const works = attempt ? fusionAttemptWorkIds(run, attempt) : [];
   const selected = workId ?? (works.length === 1 ? works[0] : '');
   if (!works.includes(selected)) throw Error('fusion_collaboration_actor_out_of_scope');
-  return { id: 'main', attemptId: attempt.id, turnId: native.turnId, workId: selected };
+  return { id: 'main', attemptId: attempt.id, threadId: native.threadId, turnId: native.turnId, workId: selected };
 }
 
-export function workerCollaborationTools({ run, binding, attemptId, active, wake }) {
+export function workerCollaborationTools({ run, binding, attemptId, active, wake, authorize }) {
   return {
     tools: [collaborationTool],
-    instructions: 'Within this work item, read shows teammates and the inbox. send can target main or a teammate workerId. kind can be info, help, or proposal. queued means awaiting confirmed receipt. References do not grant access.',
+    instructions: 'Use read for teammates and inbox. Send info for progress or help for questions. Before ending, use result once with task_id, dispatch_id, client_request_id, status (succeeded when finished, even with findings or issues, or failed when unfinished), and a brief summary. Use result_status with both IDs to recover an uncertain report.',
     async invoke({ tool, arguments: args, ...native }, signal) {
       try {
         const attempt = run.attempts.find(row => row.id === attemptId && row.kind === 'task' && row.bindingId === binding.id
@@ -161,9 +177,21 @@ export function workerCollaborationTools({ run, binding, attemptId, active, wake
         if (tool !== collaborationTool.name || signal?.aborted || !active() || !assignment || !native?.turnId
             || native.threadId !== binding.threadId || (attempt.native?.turnId && attempt.native.turnId !== native.turnId))
           throw Error('fusion_collaboration_actor_out_of_scope');
+        if (['result', 'result_status'].includes(args?.op)) {
+          if (args.task_id !== attempt.taskId || args.dispatch_id !== attempt.id)
+            throw Error('dispatch_not_found');
+          await flushFusion(run);
+          const response = await fusionWorkerKernel(run, attempt, args.op === 'result' ? 'report' : 'read', {
+            status: args.status, summary: args.summary, client_request_id: args.client_request_id,
+            native_thread_id: native.threadId, native_turn_id: native.turnId,
+          });
+          if (!response) throw Error('kernel_unavailable');
+          wake?.();
+          return toolResult(response);
+        }
         return toolResult(await communicate(run, {
-          id: assignment.agentId, turnId: native.turnId, attemptId, workId: attempt.workId,
-        }, args, wake));
+          id: assignment.agentId, threadId: native.threadId, turnId: native.turnId, attemptId, workId: attempt.workId,
+        }, args, wake, authorize));
       } catch (error) {
         return toolResult({ error: error.fusionStoreError ? 'fusion_collaboration_store_unavailable' : error.message }, true);
       }
@@ -178,7 +206,8 @@ export function collaborateWithActiveTurns(runner) {
   const attempted = new Set(effects.flatMap(row => row.data.messageIds || [row.data.messageId]));
   const batches = new Map();
   for (const message of collaborationMessages(run)) {
-    if (message.deliveredTo || attempted.has(message.id)) continue;
+    // Mail notifications enter the next-turn queue; never steer a busy worker.
+    if (message.data.mailWake || message.deliveredTo || attempted.has(message.id)) continue;
     const key = JSON.stringify([message.data.workId, message.data.to]);
     if (!batches.has(key)) batches.set(key, []);
     batches.get(key).push(message);

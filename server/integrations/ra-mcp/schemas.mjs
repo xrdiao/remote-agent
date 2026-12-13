@@ -184,6 +184,13 @@ export const definitions=[
   withPolicy(tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession), { internal: true, session: true, capability: 'nativeQueue' }),
   withPolicy(taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation), { session: true, capability: 'nativeQueue' }),
   diagnosticsRead,
+  taskTool('gate_create','Pause orchestration on exactly one task_id or work_id pending a decision. The coordinator answers unless requires_human is true. A gate never grants native permissions.',
+    {...taskId, work_id:taskId.task_id, question:text(1500), options:{type:'array',minItems:1,maxItems:12,items:text(100)},
+      requires_human:{type:'boolean',default:false},...operation},['question','operation_id'],mutation),
+  taskTool('gate_resolve','Record the first answer for this gate. If options are present, copy the chosen text. A conflicting later answer returns answer_conflict. Human gates require the authenticated paired operator.',
+    {gate_id:taskId.task_id, answer:text(2000),...operation},['gate_id','answer','operation_id'],mutation),
+  taskTool('gate_status','Read a gate by gate_id or the latest gate for one task_id or work_id. Pending gates hold new dispatch without altering native evidence.',
+    {gate_id:taskId.task_id, ...taskId, work_id:taskId.task_id}),
   withPolicy(taskTool('operation_status','Read the original receipt by operation_id, or by action and client_request_id on the original connection and target. Direct OAuth controllers can issue a read-only receipt ticket before a write with issue_receipt_ticket:true and the original action and client_request_id. Redeem with receipt_ticket on this computer over an authorized route. A ticket reads the stored receipt. For in-progress receipts, follow next_call to wait for the next change.',
     { ...operation, action: text(160), client_request_id: clientRequestIdSchema, detail, if_version: versionCondition, wait_ms: observationWait,
       issue_receipt_ticket: { type: 'boolean', description: 'Set true on the destination’s direct OAuth connection before sending the write.' },
@@ -201,6 +208,12 @@ export const definitions=[
     { ...file, pattern: text(512), regex: { type: 'boolean' }, glob: text(256), exclude_glob: text(256), max_matches: integer(1, 200) }, ['path', 'pattern']), { host: true, workspaceFile: true }),
   withPolicy(taskTool('create_file','Create a UTF-8 file exclusively. Set create_parents=true to create missing parent directories inside the paired root.',
     {...file,content:text(131072),create_parents:{type:'boolean',default:false},...operation},['path','content','operation_id'],mutation), { host: true, workspaceFile: true }),
+  taskTool('lease_file','Acquire an advisory lease for a file in the target project. Continue to use expected_sha256 for save_file and patch_file. Recover the lease receipt on this target with operation_status.',
+    {project_path:text(1024),path:text(1024),ttl_ms:{...integer(1000,3600000),default:120000},...operation},
+    ['project_path','path','operation_id'],{...mutation,destructiveHint:false,idempotentHint:true}),
+  taskTool('release_file','Release a file lease owned by the caller. Pass the original project, path and lease_id.',
+    {project_path:text(1024),path:text(1024),lease_id:operation.operation_id,...operation},
+    ['project_path','path','lease_id','operation_id'],{...mutation,destructiveHint:false,idempotentHint:true}),
   withPolicy(tool('save_file','Replace existing UTF-8 file only if its SHA-256 matches.',{...file,content:text(131072),
     expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},...operation},mutation), { host: true, workspaceFile: true }),
   withPolicy(tool('patch_file','Replace one exact text occurrence in an existing UTF-8 file up to 8 MiB. Read the relevant lines with read_file and pass its whole-file SHA-256. old_text must appear exactly once, including whitespace and line endings. Pass an empty new_text to delete the match.', {
@@ -243,7 +256,9 @@ export const definitions=[
   withPolicy(taskTool('list_dispatch_capacity','Read scheduler seats by app. Available seats do not imply native readiness. Use list_app_capabilities for executability. Set detail=true for holders and evidence.',{app:sess.app,detail},[]), { internal: true }),
   withPolicy(taskTool('create_task','Create only. Use start_task on the returned task_id when execution is authorized and ready. ' + taskRouteHelp + ' ' + newTaskApprovalHelp,taskInput,['app','project_path','prompt','operation_id'],mutation), { internal: true, newTask: true, receipt: 'task' }),
   withPolicy(taskTool('submit_task','Submit a prompt with app and project_path, or continue_task_id. Use a stable client_request_id. RA reuses a matching idle session and queues authorized work. When continuing an owned task or selecting an explicit thread, omit approval_mode; existing native approval settings are retained. Do not combine continue_task_id with session_policy=new.',
-    {...taskInput, exact_project: { type: 'boolean', description: 'For a paired target, require the canonical project returned by list_app_capabilities to remain the same at submission.' },
+    {...taskInput, isolation:{type:'string',enum:['current','worktree','clone'],default:'current',
+      description:'Create a fresh Git checkout on the execution target. A reported success and exact successful native exit enable serial rebase, project checks and merge.'},
+    base:text(256),target_branch:text(256), exact_project: { type: 'boolean', description: 'For a paired target, require the canonical project returned by list_app_capabilities to remain the same at submission.' },
     native_scope: { type: 'object', additionalProperties: false, required: ['access','paths'],
       description: 'Requires scoped_execution=true from list_app_capabilities for this app and target. Workspace routing does not enforce native path isolation.',
       properties: { access: { type: 'string', enum: ['read','write'] },
@@ -252,6 +267,21 @@ export const definitions=[
   withPolicy(taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation), { internal: true, receipt: 'task' }),
   withPolicy(taskTool('get_task','Read the original task and its pending approval or terminal output preview. Follow next_call to wait for a change on the same task without polling. Set detail=true for native IDs and evidence. For UNKNOWN recover on the original ID.',{...taskId,detail,if_version:versionCondition},['task_id']), { projection: 'task', longPoll: true, versioned: true, observe: true }),
   withPolicy(taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Filter by app, project_path, project_match or state. Reuse the filters, order and limit with next_cursor. Counts cover all ledger matches. Pass app for its dispatch slots, or include_capacity=true for every app. Use detail=true for full records.',taskListInput,[]), { projection: 'taskPage', versioned: true }),
+  taskTool('mail_peek', 'Inspect the oldest unread message without consuming it. delivered_at records durable inbox insertion, read_at records consumption, and ack_at records explicit acknowledgement.',
+    { mailbox: taskOptional(300) }),
+  taskTool('mail_wait', 'Wait for unread mail or a change from if_version for up to 25 seconds. Keeps mail unread. Reuse next_call after unchanged.',
+    { mailbox: taskOptional(300), if_version: taskOptional(64), wait_ms: { type: 'integer', minimum: 0, maximum: 25000 } }),
+  taskTool('mail_status', 'Recover the original write receipt with the same write_action and client_request_id. Use the original Relay and OAuth principal.',
+    { write_action: { type: 'string', enum: ['mail_send', 'mail_read', 'mail_ack'] }, client_request_id: clientRequestIdSchema },
+    ['write_action', 'client_request_id']),
+  taskTool('mail_send', 'Send to task:<id>, session:<thread_id>, dispatch:<attempt_id>, work:<id> (other members), or node:<alias>@idle (idle owned sessions), or reply by message ID. Result, question and escalation request a native wakeup.',
+    { to: taskOptional(300), reply_to_message_id: taskOptional(64),
+      kind: { type: 'string', enum: ['progress','result','question','escalation','heartbeat','note'] },
+      body: text(16384), ...operation }, ['kind','body','operation_id'], mutation),
+  taskTool('mail_read', 'Consume the oldest unread message and set read_at. Use mail_peek for a non-consuming read.',
+    { mailbox: taskOptional(300), peek: { type: 'boolean' }, ...operation }, ['operation_id'], mutation),
+  taskTool('mail_ack', 'Set ack_at on a delivered message and mark it read if needed.',
+    { mailbox: taskOptional(300), message_id: text(64), ...operation }, ['message_id','operation_id'], mutation),
   withPolicy(taskTool('list_task_occupancy','List redacted local dispatch holders across all paired and former devices. Requires ra:control. The ledger state is a candidate for verification, not proof of native activity or staleness.',
     {app:sess.app, limit:integer(1,100), after:taskId.task_id},[]), { localControl: true }),
   withPolicy(taskTool('settle_task_occupancy','Verify one local dispatch holder with its original native driver and release it when terminal or verifiably detached or idle. Requires ra:control. Returns redacted evidence and refuses live or unconfirmed work. Use operation_status with the same client_request_id to recover the receipt.',
@@ -262,9 +292,15 @@ export const definitions=[
   withPolicy(taskTool('read_task_output','Read the bounded task ledger progress and output snapshot. if_version omits unchanged text; state and errors are still returned. Use read_session to inspect available native evidence.',{...taskId,if_version:sha256,detail},['task_id']), { projection: 'taskOutput' }),
   withPolicy(taskTool('cancel_task','Cancel a queued task or request a native agent abort. For UNKNOWN, settle on the original ID when native evidence proves no submission or an exact terminal turn. Unresolved UNKNOWN is kept without retrying or aborting. An explicitly issued cancel_ticket preserves the original cancellation identity over an authorized route.',
     {...taskId,...operation,cancel_ticket:{...routeTicket, description:'Private authorization for this exact task and cancellation request ID.'}},['task_id','operation_id'],mutation), { receipt: 'task' }),
-  withPolicy(taskTool('approve_task','Answer a native question or permission request through the native app. For kind=permission use decision=once or reject (aliases: allow, approve, yes, deny, no). For kind=question pass answers_json. Codex backend once confirms a command decision when the native server resolves that request. Unconfirmed decisions retain the original request and may be reconciled by native evidence. Codex backend file decisions apply to one request. Extra permissions use the native turn scope shown by grantScope. Reject can cancel the turn. Never resend the same request.',{...taskId,kind:{type:'string',enum:['permission','question']},
-    request_id:text(140),decision:{type:'string',enum:['once','reject']},answers_json:taskOptional(3200),...operation},
+  withPolicy(taskTool('approve_task','Answer a native question or permission request through the native app. For kind=permission use decision=once or reject (aliases: allow, approve, yes, deny, no). For kind=question pass answers_json. Codex backend once confirms a command decision when the native server resolves that request. Unconfirmed decisions retain the original request and may be reconciled by native evidence. Codex backend file decisions apply to one request. Extra permissions use the native turn scope shown by grantScope. Coordinators may reject with a reason and may approve only with explicit user authorization. Reject can cancel the turn. Never resend the same request.',{...taskId,kind:{type:'string',enum:['permission','question']},
+    request_id:text(140),decision:{type:'string',enum:['once','reject']},answers_json:taskOptional(3200),reason:text(800),...operation},
     ['task_id','kind','request_id','operation_id'],mutation), { receipt: 'task', routedWriteOrder: 2 }),
+  taskTool('worker_result','Report the outcome of this dispatch once. Use succeeded when work finished, including when it found issues. Use failed when work did not finish. Recover the original receipt with operation_status.',
+    {...taskId,dispatch_id:text(140),status:{type:'string',enum:['succeeded','failed']},summary:taskOptional(4096),...operation},
+    ['task_id','dispatch_id','status','operation_id'],{...mutation,idempotentHint:true}),
+  taskTool('task_abandon','Release an owned UNKNOWN dispatch and retain its UNKNOWN history. Supply run_id for a Fusion Worker. This does not send a stop request. Recover the original receipt with operation_status.',
+    {...taskId,dispatch_id:text(140),run_id:taskOptional(140),...operation},
+    ['task_id','dispatch_id','operation_id'],{...mutation,idempotentHint:true}),
   withPolicy(taskTool('retry_task','After a confirmed FAILED or CANCELLED outcome, submit a separately authorized new attempt using the original task_id and a new client_request_id. For UNKNOWN use get_task or operation_status with the original IDs.',{...taskId,...operation},['task_id','operation_id'],mutation), { receipt: 'task', routedWriteOrder: 3 }),
 
 ];
@@ -391,6 +427,12 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
       continue;
     }
     if (schema.type === 'array') {
+      if (def.name === 'gate_create' && name === 'options') {
+        if (!Array.isArray(value) || !value.length || value.length > schema.maxItems
+            || value.some(choice => typeof choice !== 'string' || !choice.trim() || choice.length > schema.items.maxLength
+              || choice.includes('\0'))) throw Error('invalid_options');
+        continue;
+      }
       if (def.name === 'feedback_batch' && name === 'results') {
         if (!Array.isArray(value) || value.length < schema.minItems || value.length > schema.maxItems)
           throw Error('invalid_results');
@@ -421,6 +463,8 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
       ||value.includes('\0')||schema.pattern&&!new RegExp(schema.pattern).test(value)
       ||schema.enum&&!schema.enum.includes(value))throw Error('invalid_'+name);
   }
+  if (['gate_status','gate_create'].includes(def.name)
+      && [args.task_id,args.work_id,args.gate_id].filter(Boolean).length !== 1) throw Error('invalid_gate_selector');
   if (def.name === 'queue_action' && args.action !== 'clear' && !args.queue_id) throw Error('invalid_queue_id');
   if (def.name === 'read_task_diagnostics' && Boolean(args.task_id) === Boolean(args.operation_id))
     throw Error('invalid_diagnostic_selector');

@@ -230,9 +230,18 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     assert.equal(archived.archived, true);
     assert.equal(archived.state, 'UNKNOWN');
 
+    const report = { task_id: first.task_id, dispatch_id: liveDetail.dispatch_id, status: 'succeeded',
+      summary: 'Rust MCP read-only result', client_request_id: 'rust-mcp-worker-finished' };
+    const reported = await call('ra_control', 'worker_result', report);
+    assert.ok(reported.operation_id);
+    assert.equal(reported.task_id, first.task_id);
+    assert.equal(reported.result.dispatch_id, liveDetail.dispatch_id);
+    assert.equal((await call('ra_control', 'worker_result', report)).operation_id, reported.operation_id);
     observeCompletion = true;
     const task = await call('ra_read', 'get_task', { task_id: first.task_id, detail: true, wait_ms: 1000 });
     assert.equal(task.state, 'COMPLETED');
+    assert.equal(task.worker_result.source, 'worker');
+    assert.equal(task.worker_result.status, 'succeeded');
     assert.equal(task.fresh, undefined);
     assert.equal(task.native_message_id, 'mcp-native-result');
     assert.equal(task.output_preview.preview, 'Rust MCP read-only result');

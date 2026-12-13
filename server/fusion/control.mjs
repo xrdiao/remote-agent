@@ -616,6 +616,19 @@ export function dispatchFusionTasks(next, work, action, native, providers, place
       throw new FusionControlError('远端原生 Worker 只使用其执行工作区', 'tasks[].peerGrants',
         { instructions: '需要在一个任务里同时本地开发和远端读文件时，省略 target 并使用 peerGrants。' });
     const task = taskSpec(next, work, { ...spec, acceptance: spec.acceptance ?? [spec.goal] }, route?.project);
+    const isolation = spec.isolation ?? 'current';
+    if (isolation !== 'current') {
+      const localCore = !route && !work.project.host && next.projectScoped && next.externalAuthority
+        && work.project.id === next.project.id && spec.peerGrants === undefined;
+      if ((!localCore && route?.mode !== 'core') || task.access !== 'write'
+          || !task.scope.includes('.') || !['worktree','clone'].includes(isolation))
+        throw Error('fusion_isolation_requires_writable_core_project');
+      task.isolation = isolation;
+      if (spec.base !== undefined) task.base = spec.base;
+      if (spec.target_branch !== undefined) task.target_branch = spec.target_branch;
+    } else if (spec.base !== undefined || spec.target_branch !== undefined) {
+      throw Error('invalid_task_isolation');
+    }
     if (spec.peerGrants !== undefined) task.peerGrants = boundedFusionPeerGrants(work, spec.peerGrants);
     if (route) {
       routes[index] = route;
@@ -729,7 +742,10 @@ export function applyFusionControl(controller, action, native, { providers = fus
       result = dispatchFusionTasks(next, findWork(next, action.workId), action, native, providers, placements);
     } else if (action.action === 'continue_task') {
       const task = findTask(next, action.taskId), work = findWork(next, task.workId);
-      if (next.attempts.some(row => row.taskId === task.id && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'))) throw new Error('原生执行未结束或结果未知，不能重新提交');
+      const lastDispatch = next.attempts.findLast(row => row.taskId === task.id);
+      if (task.status === 'failed' && lastDispatch?.workerReport) throw Error('worker_failure_circuit_open');
+      if (['stopped', 'cancelled'].includes(task.status) && lastDispatch?.stopRequested) throw Error('task_retry_not_safe');
+      if (next.attempts.some(row => row.taskId === task.id && !row.endedAt && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'))) throw new Error('原生执行未结束或结果未知，不能重新提交');
       const unreviewed = next.attempts.find(row => row.taskId === task.id && row.status === 'awaiting_review'
         && (!next.projectScoped || row.id === task.attemptIds.at(-1)));
       if (unreviewed && !next.projectScoped) throw new Error('原任务已有待验收结果');
@@ -747,6 +763,7 @@ export function applyFusionControl(controller, action, native, { providers = fus
       if (task.workerProject && execution.app !== prior.app) throw Error('fusion_target_conflict');
       const permissionChange = ['access', 'scope', 'peerGrants'].some(key => action[key] !== undefined);
       const priorAttempt = next.attempts.findLast(row => row.taskId === task.id);
+      if (permissionChange && task.isolation) throw Error('invalid_task_isolation_scope');
       if (permissionChange && (!priorAttempt?.bindingId || !priorAttempt.native?.threadId
           || ['app', 'model', 'effort'].some(key => execution[key] !== prior[key])))
         throw Error('fusion_permission_update_requires_original_session');
@@ -858,7 +875,7 @@ export function fusionControllerPrompt(controller, nativeCollaboration = false) 
     + 'scope 属于 Worker 执行工作区；本机 Worker 的远端文件用 peerGrants 指定电脑和实际路径。核对授权范围和实际结果，完成时用 deliver 登记交付。';
 }
 
-const WORKER_RULES = '你是 Fusion Worker。遵循项目 AGENTS.md 和已授权范围。read 为只读，write 限于 scope。保留原生审批。使用指定目录。派发权属于主 Agent，Worker 不得启动其他 Agent。不得创建 worktree、合并、提交、推送、发布，或修改其他任务及普通会话。\n';
+const WORKER_RULES = '你是 Fusion Worker。遵循项目 AGENTS.md 和已授权范围。read 为只读，write 限于 scope。保留原生审批。使用指定目录。派发权属于主 Agent，Worker 不得启动其他 Agent。不得创建 worktree、合并、推送、发布，或修改其他任务及普通会话。\n';
 function contextHash(value) { return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 export function fusionTaskInput(controller, task, attempt, inbox = []) {
   const work = findWork(controller, task.workId), assignment = controller.assignments.find(row => row.id === attempt.assignmentId);
@@ -870,6 +887,7 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
   const project = fusionWorkerProject(work, task);
   const fields = { project: { root: project.root, host: project.host || '' }, planId: assignment.planId,
     goal: task.goal, access: task.access, scope: task.scope, acceptance: task.acceptance,
+    ...(task.isolation && { isolation: task.isolation, execution_root: 'Use the current native working directory. The listed project root is the integration source, not the execution directory.' }),
     review: review?.verdict === 'rework' ? review : null, dependencies,
     ...(task.peerGrants && { peerGrants: task.peerGrants.map(({ independent, ...row }) => ({
       ...row, access: peerGrantAccess(row.access, independent, task.access),
@@ -882,12 +900,20 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
     ? '用 ra_fusion_collaborate 的 read 查看队友和收件箱，用 ack 确认接收。可发送进展、求助或建议。'
     : '队友和收件箱随任务输入提供。运行中协作工具未挂载，进展和结果经本轮输出回报，后续消息随续接输入送达。';
   const principles = fusionExecutionPrinciples(attempt.app, { worker: true, remote: Boolean(binding?.remote) });
-  const rules = WORKER_RULES + collaboration + '\n' + (principles ? principles + '\n\n' : '');
+  const commits = task.isolation
+    ? '若获授权，请把本任务的修改提交到分配的隔离分支，保持工作树干净，由 RA 检查合入。'
+    : '当前工作区不得提交。';
+  const rules = WORKER_RULES + commits + collaboration + '\n' + (principles ? principles + '\n\n' : '');
   const policy = contextHash(rules), known = previous?.promptContext?.version === 1 && previous.promptContext.policy === policy;
   const sameTask = known && previous.taskId === task.id;
   const changed = Object.fromEntries(Object.entries(fields).filter(([key]) => !sameTask || previous.promptContext.fields[key] !== hashes[key]));
   const inputs = task.inputs.filter(input => attempt.inputIds?.includes(input.id)).map(({ id, text }) => ({ id, text }));
   const payload = { taskId: task.id, attemptId: attempt.id, self: { workerId: task.workerId, taskId: task.id },
+    ...(attempt.workerCollaboration === 'next_turn_inbox' && !binding?.remote && !task.isolation && !project.host && {
+      report: '进展或问题写在正文。末行必须写 RA_WORKER_RESULT 加一个空格和以下 JSON。完成但有发现仍报 succeeded，未完成报 failed。',
+      result_template: { task_id: task.id, dispatch_id: attempt.id, client_request_id: 'worker-result-' + attempt.id,
+        status: '<succeeded-or-failed>', summary: '<简述结果或问题>' },
+    }),
     worker_collaboration: attempt.workerCollaboration ?? 'next_turn_inbox',
     ...(known ? { basedOn: previous.id } : {}), ...changed,
     teammates: collaborationTasks(controller, task.workId).filter(row => row.id !== task.id)

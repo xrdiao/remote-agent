@@ -25,7 +25,9 @@ fn shared_seats(db: &Connection, except: Option<&str>) -> Result<Vec<(String,Str
 pub(super) fn task_has_session(db: &Connection, app: &str, thread: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE archived=0 AND app=?1
-          AND state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+          AND (state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+                OR (state='UNKNOWN' AND json_extract(payload,'$.error')='stop_unknown'
+                    AND json_extract(payload,'$.worker_abandoned_at') IS NULL))
           AND json_extract(payload,'$.thread_id')=?2)",params![app,thread], |row| row.get(0))?)
 }
 
@@ -35,7 +37,17 @@ pub(super) fn shared_has_session(db: &Connection, app: &str, thread: &str) -> Re
 }
 
 pub(super) fn store_session_activity(db: &Connection, key: &str, next: &Value, worker_limit: u64) -> Result<()> {
-    let rows = next.as_array().ok_or(Error::invalid("invalid_fusion_occupancy"))?;
+    let input = next.as_array().ok_or(Error::invalid("invalid_fusion_occupancy"))?;
+    let mut rows = Vec::with_capacity(input.len());
+    for seat in input {
+        if let Some(run_key) = key.strip_prefix("fusion_capacity:") {
+            let id = required(seat, "id")?;
+            let abandoned: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM core_metadata WHERE key=?1)",
+                [format!("worker-abandoned:{run_key}:{id}")], |row| row.get(0))?;
+            if abandoned { continue; }
+        }
+        rows.push(seat.clone());
+    }
     let old: Option<String> = db.query_row("SELECT value FROM core_metadata WHERE key=?1",[key],|row| row.get(0)).optional()?;
     let old = old.map(parse).transpose()?.unwrap_or_else(||json!([]));
     let mut seats = HashSet::new();
@@ -43,12 +55,12 @@ pub(super) fn store_session_activity(db: &Connection, key: &str, next: &Value, w
     let others = shared_seats(db,Some(key))?;
     let worker_count = |seats: &[Value], app: &str| seats.iter().filter(|seat|
         seat["app"] == app && seat["occupies"] == true && seat["pool"] == "fusion").count() as u64;
-    for seat in rows {
+    for seat in &rows {
         let id = required(seat,"id")?;
         let app = required(seat,"app")?;
         if !seats.insert(id) || !seat["occupies"].is_boolean() { return Err(Error::invalid("invalid_fusion_occupancy")); }
         if seat["pool"] == "fusion" && seat["occupies"] == true {
-            let count = worker_count(rows,app);
+            let count = worker_count(&rows,app);
             let external = others.iter().filter(|(held_app,_,pool)| held_app == app && pool == "fusion").count() as u64;
             if count > worker_count(old.as_array().map_or(&[],Vec::as_slice),app) && count + external > worker_limit {
                 return Err(Error::invalid("dispatch_capacity_full"));
@@ -70,7 +82,7 @@ pub(super) fn store_session_activity(db: &Connection, key: &str, next: &Value, w
         }
     }
     db.execute("INSERT INTO core_metadata VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![key,next.to_string()])?;
+        params![key,json!(rows).to_string()])?;
     Ok(())
 }
 

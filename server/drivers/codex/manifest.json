@@ -1,4 +1,6 @@
 {
+  "feedbackDefault": true,
+  "principles": {"env": "CODEX_HOME", "directory": ".codex", "initialized": true},
   "id": "codex",
   "name": "Codex",
   "role": "executor",

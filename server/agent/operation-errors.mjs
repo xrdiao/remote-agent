@@ -1,5 +1,6 @@
 // Task receipts and diagnostics use fixed public codes. Never forward arbitrary native or OS messages.
 const codes = new Set([
+  'invalid_mail', 'mailbox_not_found', 'mail_not_found', 'mail_owner_missing', 'client_request_id_conflict',
   'agy_cli_unavailable', 'agy_wrapper_unavailable', 'agy_wrapper_path_invalid', 'agy_wrapper_bypass_refused', 'agy_wrapper_required',
   'agy_fusion_mcp_not_ready', 'agy_protocol_unsupported', 'agy_handshake_failed', 'agy_authentication_failed', 'agy_connection_closed',
   'agy_desktop_executable_unavailable', 'agy_desktop_wrapper_unavailable', 'agy_desktop_wrapper_required',

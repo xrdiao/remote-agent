@@ -235,7 +235,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
                 data:{task_id:item.task_id,name:item.name,state:item.state,
                   ...(scopedEvent && {project_path:item.project_path, app:item.app, at:item.at}),
                   ...(scopedEvent && typeof item.channel_result === 'string' &&
-                    (fusionMain || ['task.completed','task.failed','task.cancelled'].includes(item.name))
+                    (fusionMain || ['task.completed','task.failed','task.cancelled','gate.requires_human'].includes(item.name))
                     && {channel_result:item.channel_result.slice(0, 3200)}),
                   ...(feedback && item.name === 'feedback.batch_ready' && {batch_id:item.task_id}),
                   ...(item.name === 'feedback.resolved' && typeof item.summary === 'string' && item.hub_event_owner

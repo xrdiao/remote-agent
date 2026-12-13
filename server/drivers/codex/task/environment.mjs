@@ -24,6 +24,7 @@ export async function verifyExistingCodexSession(device, args, auth, deps) {
   const env = await resolveDeps(deps), id = deviceIdOf(device), selection = selectArgs(args);
   const { row, verdict } = await selectSession(id, selection, env, auth.allowSession, args.project_path, null, true);
   if (!verdict.backend || verdict.writable === false && !verdict.resumable) fail('codex_runtime_owner_unverified');
+  if (codexBackend.nativeMailChannels.has(row.threadId)) auth.onWorkerTools?.();
   return row;
 }
 
@@ -98,8 +99,8 @@ export function codexTaskEnvironment() {
         return codexBackend.client.ready;
       } catch { return false; }
     },
-    createCodexSession: (project, title, onCreated, beforeCreate, onLateCreated) => codexBackend.create(project,
-      { title, onCreated, beforeCreate, onLateCreated }),
+    createCodexSession: (project, title, onCreated, beforeCreate, onLateCreated, nativeMail) => codexBackend.create(project,
+      { title, onCreated, beforeCreate, onLateCreated, nativeMail }),
     withNewCodexWriter: (row, action) => codexBackend.withWriter(row.threadId, action),
     withCodexSendWriter: (row, action) => codexBackend.withWriter(row.threadId, action, { resumeProject: row.workspace }),
     initializeCodexApproval: (row, mode) => codexBackend.initializeNewTaskApproval(row.threadId, row.workspace, mode, { requireRequested: true }),

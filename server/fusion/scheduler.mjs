@@ -16,20 +16,41 @@ export class FusionScheduler {
   }
   *dispatchWaiters(app) {
     for (const job of this.queue) {
-      if (job.dispatch?.app === app && this.canStart(job)) yield job.dispatch;
+      if (job.dispatch?.app === app && !job.checkingGate && this.canStart(job)) yield job.dispatch;
     }
   }
   remove(job) {
     this.queue.splice(this.queue.indexOf(job), 1);
     if (job.dispatch) dispatchQueueChanged(job.dispatch.app);
   }
-  drain(app) {
+  checkGate(job) {
+    if (job.checkingGate) return;
+    job.checkingGate = true;
+    job.gated().then(pending => {
+      if (!this.queue.includes(job)) return;
+      if (pending) {
+        const timer = setTimeout(() => { job.checkingGate = false; this.drain(); }, 500);
+        timer.unref();
+      } else {
+        job.checkingGate = false;
+        this.drain(undefined, job);
+      }
+    }).catch(error => {
+      if (this.queue.includes(job)) { this.remove(job); job.reject(error); }
+    });
+  }
+  drain(app, checked) {
     const ordered = this.queue.filter(job => !app || (job.app || job.dispatch?.app) === app)
       .sort((a, b) => a.dispatch && b.dispatch ? compareDispatchWaiters(a.dispatch, b.dispatch)
         : Number(!!a.dispatch) - Number(!!b.dispatch) || (b.priority || 0) - (a.priority || 0));
     for (const job of ordered) {
       const main = job.lane === 'main';
-      try { if (!this.canStart(job) || job.claim && !job.claim()) continue; }
+      if (checked && checked !== job) continue;
+      try {
+        if (!this.canStart(job)) continue;
+        if (job.gated && !checked) { this.checkGate(job); continue; }
+        if (job.claim && !job.claim()) continue;
+      }
       catch (error) {
         this.remove(job);
         job.reject(error);

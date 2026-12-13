@@ -195,6 +195,8 @@ test('Fusion submit receipts route their suggested observation to the original n
   const sent = await call('ra_control', { action: 'fusion_submit', target: 'worker',
     params: { project_path: '/workspace', prompt: 'Produce a report', client_request_id: 'fusion-route-receipt' } });
   assert.equal(sent.operation_id, operation_id);
+  assert.equal(sent.callback_available, 'unknown');
+  assert.equal(sent.callback_reason, 'host_subscription_unconfirmed');
   assert.deepEqual(sent.main_terminal_subscription, { event: 'fusion.main_terminal',
     params: { target, task_id: work_id, run_id, replay: 'retained' }, run_in_current_thread: true });
   const restored = await call('ra_read', { action: 'operation_status', params: { operation_id } });
@@ -224,6 +226,9 @@ test('long poll wakes for authorized events and hides events after a policy chan
   } });
   assert.deepEqual((await call('ra_read', 'list_event_subscriptions', {})).subscriptions, []);
   const sub = await call('ra_control', 'update_event_subscription', subscribe, 'worker');
+  assert.equal(sub.callback_available, false);
+  assert.equal(sub.callback_reason, 'pull_only');
+  assert.deepEqual(sub.next_call.arguments, { action: 'pull_events', params: { id: sub.id, wait_ms: 25000 } });
   const job = (await store.reserve(target, id, 'submit_task', undefined, 'job-request', {}, true)).row;
   await store.bindOperation(job, randomUUID(), 'job');
   const pull = call('ra_read', 'pull_events', { id: sub.id, wait_ms: 1000 });
@@ -654,4 +659,31 @@ test('Hub routes feedback to its authorized maintainer and preserves cross-node 
   delete maintenancePeer.capabilities.feedback_maintainer;
   assert.equal((await call('ra_control', 'feedback', { ...params, client_request_id: 'new-report' })).error, 'feedback_maintainer_unavailable');
   assert.equal((await call('ra_control', 'feedback', params)).operation_id, feedbackId);
+});
+
+test('idle mail groups resolve the authorized alias before reserving the original write', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const principal = await enrollFixture(store, 'agent', 'group-mail-client', { scope: 'control' },
+    { label: 'Mail sender', scope: 'ra:read ra:control' });
+  const access = { device: { id: principal.id }, scope: 'ra:read ra:control', client: 'group-mail-client' };
+  const frames = [], operation_id = randomUUID();
+  const peer = {
+    busy: () => false,
+    capabilities: { ra_read: ['operation_status'], ra_control: ['mail_send'], canonical_write: true },
+    async request(frame) {
+      frames.push(frame.type);
+      assert.equal(frame.arguments.params.to, 'node:' + target + '@idle');
+      return { result: hubPacket({ operation: 'mail_send', operation_id, state: 'SUCCEEDED', result: { delivered: 2 } }) };
+    },
+  };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const call = to => router.dispatch(access, 'ra_control', { action: 'mail_send',
+    params: { to, kind: 'note', body: 'idle test', client_request_id: 'idle-group' } }, { authorized: () => true }).then(toolPayload);
+  assert.equal((await call('node:unknown@idle')).error, 'target_mismatch');
+  assert.deepEqual(frames, []);
+  const sent = await call('node:worker@idle');
+  assert.equal(sent.operation_id, operation_id, JSON.stringify(sent));
+  assert.equal(sent.result.delivered, 2);
+  assert.deepEqual(frames, ['call']);
 });

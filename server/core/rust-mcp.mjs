@@ -5,19 +5,22 @@ import { getCurrentRequestKey, historicalPwaReceipt, requestKeyDigest } from './
 import { rustHostJournal } from './rust-host-journal.mjs';
 import { IS_WIN, localFilePath } from '../../lib/platform.mjs';
 import { windowsProjectPath } from '../../lib/platform/windows.mjs';
-import { configuredWorkspace, peerWorkspaceScope, workspaceAllowsSession } from '../agent/task-workspace.mjs';
+import { configuredWorkspace, peerWorkspaceScope, workspaceAllowsSession, workspaceIsRestricted } from '../agent/task-workspace.mjs';
 import { insidePath } from '../../lib/platform.mjs';
 import { outputPreview, storedTaskOutput, storedTaskView, taskStatusView, unknownRecovery } from './task-projection.mjs';
 import { publicDispatchSlots } from './dispatch-capacity.mjs';
 
-const actions = new Set(['submit_task','get_task','list_tasks','read_task_output','operation_status',
-  'approve_task','cancel_task','retry_task','list_task_occupancy','settle_task_occupancy']);
+const actions = new Set(['gate_create','gate_resolve','gate_status','submit_task','get_task','list_tasks','read_task_output','operation_status',
+  'approve_task','cancel_task','retry_task','list_task_occupancy','settle_task_occupancy','worker_result','task_abandon','lease_file','release_file']);
+const mailReads = new Set(['mail_peek', 'mail_wait', 'mail_status']);
+const mailWrites = new Set(['mail_send', 'mail_read', 'mail_ack']);
 const historicalTaskReceipts = new Set(['create_task', 'start_task', 'reconcile_task']);
 
+const leaseActions = new Set(['lease_file','release_file']);
 const taskProjectAllowed = project => workspaceAllowsSession({ workspace: project });
 
 function projectTask(row, preview = false, allowsProject = taskProjectAllowed) {
-  if (!allowsProject(row?.project)) throw Error('task_not_found');
+  if (!allowsProject(row?.isolated_workspace?.source ?? row?.project)) throw Error('task_not_found');
   const stored = storedTaskView(row);
   if (!preview) return stored;
   const task = taskStatusView(row, stored);
@@ -49,16 +52,21 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
 
   function request(access, action, data, options) {
     const authority = authorityFor(access, action, options);
+    if (action === 'submit_task' && data.isolation && data.isolation !== 'current' && workspaceIsRestricted())
+      authority.workspace_scope ??= configuredWorkspace();
     if (options.pairedAuthority && ['submit_task', 'retry_task', 'cancel_task', 'approve_task'].includes(action)
         && hubAuthority?.remember(authority, options.authorizeBackground || options.authorized) !== true)
       throw Error('durable_dispatch_not_authorized');
+    if (leaseActions.has(action) || action === 'operation_status' && (leaseActions.has(data.action) || options.leaseReceipt)) {
+      authority.workspace_scope ??= configuredWorkspace();
+    }
     return runtime.request(action, { ...data, authority });
   }
 
   const readRow = async (access, id, options, observe) => {
     const params = { task_id: id, mcp_v3: true, observe: false };
     const { task } = await request(access, 'get_task', params, options);
-    if (!workspaceAllowsSession({ workspace: task?.project })) throw Error('task_not_found');
+    if (!workspaceAllowsSession({ workspace: task?.isolated_workspace?.source ?? task?.project })) throw Error('task_not_found');
     if (!observe) return task;
     const observed = await request(access, 'get_task', { ...params, observe: true }, options);
     return observed.task;
@@ -68,12 +76,14 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
     let observed;
     try { observed = await request(access, 'operation_status', { ...ref, mcp_v3: true }, options); }
     catch (error) {
+      if (error.code === 'operation_not_found' && ref.operation_id && !options.leaseReceipt && !options.pairedAuthority)
+        return receipt(access, ref, {...options, leaseReceipt:true}, writing);
       if (writing && error.code === 'kernel_unavailable') error.retry = 'query_original';
       throw error;
     }
     const { operation, current_task } = observed;
     const projected = current_task && projectTask(current_task, !writing);
-    const result = operation.result?.task_id
+    const result = operation.result?.task_id && !['worker_result','task_abandon'].includes(operation.name)
       ? projectTask({ ...current_task, ...operation.result })
       : writing && projected ? projected : operation.result;
     return { ...operation, computer_id: computerId(), device_id: access.device.id,
@@ -99,7 +109,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
       if (granted !== true) throw Error('durable_dispatch_not_authorized');
       return authority;
     },
-    handles(action) { return actions.has(action); },
+    handles(action) { return actions.has(action) || mailReads.has(action) || mailWrites.has(action); },
     async dispatchSlots(access, app, options) {
       const { capacity } = await request(access, 'capacity_snapshot', { app, host_view: true }, options);
       return capacity.map(publicDispatchSlots);
@@ -117,6 +127,33 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
       return { app: task.app, project_path: task.project };
     },
     async run(access, action, input, options) {
+      if (action.startsWith('gate_')) {
+        const { operation_id, ...args } = input;
+        if (args.task_id) await readRow(access, args.task_id, options, false);
+        if (action !== 'gate_status') {
+          options.beforeKernelWrite?.();
+          args.client_request_id = options.clientRequestId;
+          if (options.routedIntent) args.routed_intent = options.routedIntent;
+        }
+        try { return await request(access, action, args, options); }
+        catch (error) {
+          if (action !== 'gate_status' && error.code === 'kernel_unavailable') error.retry = 'query_original';
+          throw error;
+        }
+      }
+      if (mailReads.has(action) || mailWrites.has(action)) {
+        const { operation_id, ...args } = input;
+        if (mailWrites.has(action)) {
+          options.beforeKernelWrite?.();
+          args.client_request_id = options.clientRequestId;
+          if (options.routedIntent) args.routed_intent = options.routedIntent;
+        }
+        try { return await request(access, action, args, options); }
+        catch (error) {
+          if (mailWrites.has(action) && error.code === 'kernel_unavailable') error.retry = 'query_original';
+          throw error;
+        }
+      }
       if (action === 'list_task_occupancy') return request(access, action, input, options);
       if (action === 'settle_task_occupancy') {
         options.beforeKernelWrite?.();
@@ -128,6 +165,22 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
           throw error;
         }
         return { ...result, computer_id: computerId(), device_id: access.device.id };
+      }
+      if (['worker_result','task_abandon'].includes(action)) {
+        const { operation_id, ...args } = input;
+        if (!args.run_id) await readRow(access, args.task_id, options, false);
+        options.beforeKernelWrite?.();
+        const result = await request(access, action, { ...args, client_request_id: options.clientRequestId,
+          ...(options.routedIntent && { routed_intent: options.routedIntent }) }, options);
+        return { ...result, computer_id: computerId(), device_id: access.device.id };
+      }
+      if (leaseActions.has(action)) {
+        const project_path = localFilePath(input.project_path);
+        if (!taskProjectAllowed(project_path)) throw Error('task_project_outside_paired_root');
+        const { operation_id: _, ...args } = input;
+        options.beforeKernelWrite?.();
+        await request(access, action, { ...args, project_path, client_request_id: options.clientRequestId }, options);
+        return receipt(access, { action, client_request_id: options.clientRequestId }, options, true);
       }
       if (action === 'get_task') return projectTask(await readRow(access, input.task_id, options, true), true);
       if (action === 'read_task_output') return storedTaskOutput(
@@ -163,7 +216,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         const { action: name, operation_id, client_request_id } = input;
         if (rustHostJournal()) {
           let id = operation_id;
-          if (client_request_id && !actions.has(name)) {
+          if (client_request_id && !actions.has(name) && !mailWrites.has(name)) {
             try {
               const legacy = await historicalPwaReceipt(access, name, client_request_id);
               id = legacy?.id ?? (await getCurrentRequestKey(requestKeyDigest(access, name, client_request_id))).id;
@@ -171,7 +224,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
             catch (error) { if (error.code === 'ENOENT') throw Error('operation_not_found'); throw error; }
           }
           const row = id && await readCurrentOperation(id);
-          if (row && !actions.has(row.name) && !historicalTaskReceipts.has(row.name))
+          if (row && !actions.has(row.name) && !mailWrites.has(row.name) && !historicalTaskReceipts.has(row.name))
             return readHostOperationStatus(access.device, access.scope, id,
               { ...options, controllerClient: access.client, receiptAction: name });
         }
@@ -186,7 +239,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         if ((args.native_scope || args.exact_project) && (!options.pairedAuthority || !insidePath(configuredWorkspace(), args.project_path)))
           throw Error('task_project_outside_paired_root');
         prepareTaskInput({ ...args, window_id, thread_id, transport }, options);
-        args.session_policy = options.sessionPolicy;
+        args.session_policy = args.isolation && args.isolation !== 'current' ? 'new' : options.sessionPolicy;
         if (options.continuation) args.continue_task_id = options.continuation;
         if (thread_id) args.native_ref = { app: args.app, project_path: args.project_path,
           window_id: window_id || '', thread_id, transport };

@@ -10,6 +10,7 @@ import { allFusionRuns } from '../../fusion/state.mjs';
 import { fusionOutboxEvent, recordFusionOutboundDelivery } from '../../fusion/task-events.mjs';
 import { hasControl, hasRead } from './compact.mjs';
 import { projectRoot, projectScope, taskEventId as eventIdFor } from '../../core/mcp.mjs';
+import { callbackDelivery } from './action-guidance.mjs';
 import { CallbackError, callbackUrl, createWebhookDelivery, webhookSecret } from './webhook.mjs';
 import { WORK_WAKEUP, WAKEUP_RECEIPT } from './work-wakeup.mjs';
 
@@ -17,6 +18,7 @@ export const FUSION_MAIN_TERMINAL = 'fusion.main_terminal';
 
 const events = {
   [FUSION_MAIN_TERMINAL]: 'A Fusion main agent reaches a confirmed native terminal state. Select the work by task_id and run_id, optionally restricting it to one attempt_id.',
+  'task.integration_finished': 'An isolated task completed its Git integration or received a final integration failure.',
   'task.completed': 'A tracked RA task has a confirmed completion.',
   'task.failed': 'A tracked RA task has a confirmed failure.',
   'task.cancelled': 'A tracked RA task has a confirmed native interruption.',
@@ -708,7 +710,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     const pull = isPull(row);
     if (method === 'events/status') {
       const last = !pull && (row.held?.at(-1) || row.overflow?.at(-1));
-      return { id: row.id, expiresAt: new Date(row.expiresAt).toISOString(),
+      return { id: row.id, ...callbackDelivery(pull, row.id), expiresAt: new Date(row.expiresAt).toISOString(),
         refreshBefore: new Date(refreshOf(row)).toISOString(), cursor: String(row.cursorAt || 0),
         queue: row.queue.length, held: row.held?.length || 0, overflow: row.overflow?.length || 0,
         accepted: row.accepted?.length || 0,
@@ -913,7 +915,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       void recoverDurableEvents(pull || eventFeed ? row : undefined);
       if (!pull) schedule();
       // The client keeps its consumption cursor across subscription renewals.
-      return { id, refreshBefore: new Date(row.refreshBefore).toISOString(), cursor: null, truncated: false, capabilities,
+      return { id, ...callbackDelivery(pull, id), refreshBefore: new Date(row.refreshBefore).toISOString(), cursor: null, truncated: false, capabilities,
         ...subscriptionScope(row, requestedProject) };
     } finally {
       if (--operation.count === 0) requests.delete(id);
@@ -927,7 +929,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       if (!authorized() || !hasRead(access.scope)) forbidden();
       if (name === 'list_event_subscriptions') {
         return { subscriptions: [...subscriptions.values()].filter(visible).map(row => ({
-          id: row.id, name: row.name, ...row.filters, ...subscriptionScope(row), latest_cursor: String(row.cursorAt || 0),
+          id: row.id, ...callbackDelivery(true, row.id), name: row.name, ...row.filters, ...subscriptionScope(row), latest_cursor: String(row.cursorAt || 0),
           pending: (row.held?.length || 0) + (row.overflow?.length || 0), truncated: Boolean(row.retentionExhausted),
           expires_at: new Date(row.expiresAt).toISOString(), refresh_before: new Date(refreshOf(row)).toISOString(),
         })) };
@@ -948,7 +950,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         if (id !== undefined || event_id !== undefined || verification !== undefined) invalid();
         const result = await handle('events/subscribe', { name: selection, arguments: { ...filters, target: targetId() },
           delivery: { mode: 'pull' }, ttlMs: ttl_ms }, access, authorized, undefined, signal, true);
-        return { id: result.id, refresh_before: result.refreshBefore, ...(result.scope && { scope: result.scope }), replay: result.replay };
+        return { id: result.id, ...callbackDelivery(true, result.id), refresh_before: result.refreshBefore, ...(result.scope && { scope: result.scope }), replay: result.replay };
       }
       if (Object.keys(filters).length || params.name !== undefined || ttl_ms !== undefined || !id) invalid();
       if (action === 'unsubscribe' && (event_id !== undefined || verification !== undefined)) invalid();

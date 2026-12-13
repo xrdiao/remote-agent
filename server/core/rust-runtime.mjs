@@ -1,3 +1,4 @@
+import { listenWorkerMail } from './worker-mail-port.mjs';
 import { execFile, spawn } from 'node:child_process';
 import fs, { constants } from 'node:fs/promises';
 import path from 'node:path';
@@ -59,7 +60,7 @@ export async function startRustExecutionCore(dataDir, {
       : ['--socket', socket, '--driver-socket', driverSocket, '--parent-pid', String(process.pid)])];
   const clients = new Set();
   const idle = [];
-  let driver, child, exited, restartTimer, closed = false, closing, pageReader, pipe, startupError;
+  let workerMail, driver, child, exited, restartTimer, closed = false, closing, pageReader, pipe, startupError;
 
   function launch() {
     if (closed) return;
@@ -71,7 +72,7 @@ export async function startRustExecutionCore(dataDir, {
         const client = await connection;
         if (closed || child !== current) throw unavailable();
         return client.request(method, input, 3000);
-      }, (authority, action, fresh) => !closed && child === current && authorizeDispatch(authority, action, fresh));
+      }, (authority, action, fresh) => !closed && child === current && authorizeDispatch(authority, action, fresh), workerMail);
       const connection = connectRustStdio(current, handle).then(verify);
       void connection.catch(() => {});
       pipe = { child: current, connection };
@@ -178,6 +179,7 @@ export async function startRustExecutionCore(dataDir, {
   function close() {
     if (closing) return closing;
     closed = true;
+    const workerMailClosed = workerMail?.close();
     clearTimeout(restartTimer);
     for (const slot of clients) slot.client.close();
     clients.clear();
@@ -190,13 +192,18 @@ export async function startRustExecutionCore(dataDir, {
     current?.kill('SIGTERM');
     const force = current && setTimeout(() => current.kill('SIGKILL'), 2000);
     force?.unref();
-    closing = Promise.all([exited, driverClosed]).then(() => socketDir && fs.rm(socketDir, { recursive: true, force: true }))
+    closing = Promise.all([exited, driverClosed, workerMailClosed]).then(() => socketDir && fs.rm(socketDir, { recursive: true, force: true }))
       .finally(() => clearTimeout(force));
     return closing;
   }
 
   try {
+    workerMail = await listenWorkerMail(request, (authority, action, fresh) =>
+      !closed && authorizeDispatch(authority, action, fresh), dataDir, socketDir && path.join(socketDir, 'm.sock')).catch(error => {
+      console.error('[rust-core] worker mailbox unavailable', error.code || 'listen_failed');
+    });
     if (!stdio) driver = await listenRustDriverHost(driverSocket, socket, {
+      workerMail,
       authorizeDispatch: (authority, action, fresh) => !closed && authorizeDispatch(authority, action, fresh),
     });
     launch();

@@ -29,6 +29,7 @@ function kindOf(event) {
   if (event.type === channelNoticeEvent) return 'external';
   if (event.type !== 'task_event') return;
   if (event.data.name === 'fusion.main_terminal' && fusionTerminals.has(event.data.state)) return 'fusion';
+  if (event.data.name === 'gate.requires_human') return event.data.run_id ? 'fusion' : 'task';
   if (taskTerminals.has(event.data.name)) return 'task';
 }
 

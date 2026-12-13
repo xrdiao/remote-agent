@@ -17,6 +17,8 @@ impl Ledger {
             "SELECT queued.payload, submit.payload FROM tasks AS queued
              JOIN operations AS submit ON submit.id=json_extract(queued.payload,'$.operation_id')
              WHERE queued.state='QUEUED' AND queued.archived=0
+               AND NOT EXISTS (SELECT 1 FROM decision_gates AS g WHERE g.kind='task'
+                       AND g.subject=queued.id AND g.answer IS NULL)
                AND queued.app IN (SELECT value FROM json_each(?4))
                AND submit.state='QUEUED' AND json_extract(submit.payload,'$.rust_managed')=1
                AND json_type(queued.payload,'$.rust_dispatch')='object'
@@ -34,7 +36,9 @@ impl Ledger {
                        THEN 'pending:' || occupying.id
                        ELSE 'session:' || json_extract(occupying.payload,'$.thread_id') END AS seat
                     FROM tasks AS occupying WHERE occupying.device=queued.device AND occupying.app=queued.app
-                      AND occupying.archived=0 AND occupying.state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+                      AND occupying.archived=0 AND (occupying.state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+                      OR (occupying.state='UNKNOWN' AND json_extract(occupying.payload,'$.error')='stop_unknown'
+                          AND json_extract(occupying.payload,'$.worker_abandoned_at') IS NULL))
                     UNION SELECT json_extract(source.value,'$[2]') FROM json_each(?3,'$.occupied') AS source
                     WHERE json_extract(source.value,'$[0]')=queued.device AND json_extract(source.value,'$[1]')=queued.app
                     UNION SELECT json_extract(source.value,'$[1]') FROM json_each(?3,'$.shared') AS source
@@ -48,7 +52,9 @@ impl Ledger {
                       AND json_extract(source.value,'$[2]')='session:' || json_extract(queued.payload,'$.thread_id'))
                AND NOT EXISTS (SELECT 1 FROM tasks AS occupying
                     WHERE occupying.app=queued.app AND occupying.archived=0
-                      AND occupying.state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+                      AND (occupying.state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+                      OR (occupying.state='UNKNOWN' AND json_extract(occupying.payload,'$.error')='stop_unknown'
+                          AND json_extract(occupying.payload,'$.worker_abandoned_at') IS NULL))
                       AND json_extract(queued.payload,'$.thread_id')<>''
                       AND json_extract(occupying.payload,'$.thread_id')=json_extract(queued.payload,'$.thread_id')
                       AND coalesce(json_extract(occupying.payload,'$.window_id'),'')=coalesce(json_extract(queued.payload,'$.window_id'),'')
@@ -75,7 +81,9 @@ impl Ledger {
                 "SELECT coalesce(json_extract(payload,'$.window_id'),''),
                         json_extract(payload,'$.thread_id') FROM tasks
                  WHERE app=?1 AND archived=0 AND id<>?2 AND json_extract(payload,'$.thread_id')<>''
-                   AND state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')"
+                   AND (state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+                     OR (state='UNKNOWN' AND json_extract(payload,'$.error')='stop_unknown'
+                         AND json_extract(payload,'$.worker_abandoned_at') IS NULL))"
             )?;
             stmt.query_map(params![required(&task,"app")?,task_id], |row| Ok((row.get(0)?,row.get(1)?)))?
                 .collect::<std::result::Result<Vec<_>,_>>()?
@@ -83,6 +91,12 @@ impl Ledger {
         let now = timestamp();
         if !phase_fences {
             task["rust_dispatch"] = json!({"authority":auth.as_json()});
+        }
+        task["dispatch_id"] = operation["dispatch_attempt_id"].clone();
+        if task["worker_result_required"] == true {
+            let prompt = required(&intent["arguments"], "prompt")?;
+            let dispatch = required(&operation, "dispatch_attempt_id")?;
+            task["native_prompt"] = json!(crate::mail_runtime::dispatch_prompt(prompt, &task_id, dispatch));
         }
         task["state"] = json!("SUBMITTING");
         task["updated"] = json!(now);
@@ -102,7 +116,9 @@ impl Ledger {
         let mut stmt = self.db.prepare_cached(
             "SELECT device,app,CASE WHEN coalesce(json_extract(payload,'$.thread_id'),'')=''
                  THEN 'pending:' || id ELSE 'session:' || json_extract(payload,'$.thread_id') END
-             FROM tasks WHERE archived=0 AND state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')"
+             FROM tasks WHERE archived=0 AND (state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+                     OR (state='UNKNOWN' AND json_extract(payload,'$.error')='stop_unknown'
+                         AND json_extract(payload,'$.worker_abandoned_at') IS NULL))"
         )?;
         Ok(stmt.query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?)

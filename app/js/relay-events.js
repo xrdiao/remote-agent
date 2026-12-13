@@ -5,6 +5,8 @@ function receiveRelayEvent(link, event, handshake) {
   link.lastRx = Date.now();
   stopComputerProbe(link);
   const wasReady = computerBindingReady(link);
+  if (m.t === 'status' && m.gate_id && link.authed && !document.body.classList.contains('conv'))
+    return ovToast('<span class="ovRaw">' + esc(m.msg) + '</span>');
   if (m.t === 'commandResult') return receiveCommandResult(link, m);
   if (m.t === 'operation') return receiveDesktopOperation(link, m);
   if (m.t === 'auth' && !authenticateComputerSocket(link, m, handshake)) return;

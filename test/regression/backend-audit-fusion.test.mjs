@@ -106,7 +106,7 @@ test('a stop requested after native completion preserves worker completion', asy
     const observed = agent.observe(runtime, false);
     await runner.stop({ taskId });
     const terminal = await observed;
-    runner.completed(attemptId, terminal);
+    await runner.completed(attemptId, terminal);
     t.diagnostic(JSON.stringify({ native: { completed: wireResult.completed, stopped: wireResult.stopped || false },
       stopWrites, unsubscribed, persistedTerminal: run.attempts[0].nativeTerminal,
       attemptStatus: run.attempts[0].status, taskStatus: run.tasks[0].status }));
@@ -124,8 +124,8 @@ test('a confirmed Fusion worker native cancellation reaches an existing pull sub
   const relay = eventService(path.join(scope, 'cancel-pull.json'), () => [run]);
   try {
     const { id } = await relay.subscribe('cancelled', taskId);
-    runner.completed(attemptId, terminal);
-    runner.completed(attemptId, terminal);
+    await runner.completed(attemptId, terminal);
+    await runner.completed(attemptId, terminal);
     const after = await relay.pull(id);
     t.diagnostic(JSON.stringify({ nativeStopped: run.attempts[0].nativeTerminal.stopped, status: run.tasks[0].status,
       eventIds: after.events.map(row => row.event_id), continuation: after.continuations }));
@@ -147,7 +147,7 @@ for (const [name, fields] of [
     let liveEvents;
     try {
       const { id } = await existing.subscribe(name, taskId);
-      runner.completed(attemptId, terminal);
+      await runner.completed(attemptId, terminal);
       liveEvents = (await existing.pull(id)).events;
       assert.equal(liveEvents.length, 1, 'control: live delivery for the same terminal shape works');
     } finally { existing.close(); }
@@ -280,7 +280,7 @@ for (const transport of ['in-memory', 'unix-socket']) {
     try {
       const { id } = await service.subscribe('completed', taskId, webhookMode);
       service.close();
-      silentRunner(run).completed(attemptId, terminal);
+      await silentRunner(run).completed(attemptId, terminal);
       const persisted = new FusionState({ store: new FusionStore(store.file) });
       persisted.initialize();
       const loaded = persisted.find(run.id);

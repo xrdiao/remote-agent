@@ -136,11 +136,14 @@ export function unknownRecovery(row, archived = false, checkProject = false) {
 export function taskNextAction(row, waitingReason, nativeObservedAt) {
   if (pendingCancel(row)) return { waiting_reason: row.cancel_waiting?.reason || 'native_cancel_confirmation_pending', next_action: 'get_task' };
   if (row.state === 'UNKNOWN') {
+    if (row.worker_abandoned_at) return { waiting_reason: 'dispatch_abandoned', next_action: 'retry_task' };
     const recovery = unknownRecovery(row);
     return { waiting_reason: row.cancel_waiting?.reason || (row.note === cancelTimeoutNote ? cancelTimeoutNote : row.dispatch_isolation
       ? 'native_session_isolated' : 'native_outcome_unconfirmed'), recovery,
       next_action: recovery.status === 'native_check_possible' ? 'get_task' : 'review_unconfirmed_task' };
   }
+  if (row.worker_task_status === 'retryable') return { next_action: 'retry_task' };
+  if (row.gate_pending) return { waiting_reason: 'gate_pending', next_action: 'gate_status' };
   if (row.state === 'QUEUED') {
     if (row.dispatch_intent || row.rust_dispatch || row.rust_awaiting_dispatch) return { waiting_reason: waitingReason || (waitsForIdleQueue(row) && row.note === idleQueueWait
       ? idleQueueWait : 'automatic_dispatch_pending'), next_action: 'await_automatic_dispatch' };

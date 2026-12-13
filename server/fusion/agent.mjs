@@ -1,5 +1,5 @@
 import { matchesNativeTurn, sameNativeConversation } from '../session/identity.mjs';
-import { withSessionMutation } from '../core/driver.mjs';
+import { localFusionCoreCommands, withSessionMutation, observeFusionHealth } from '../core/driver.mjs';
 import { timing } from '../task-timing.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -244,15 +244,19 @@ export class FusionAgent {
       return !!current && sameNativeConversation(current, binding);
     });
     const target = hubWorkerTarget(project);
-    if (target) {
+    const localCore = !project.host && Boolean(task.isolation);
+    if (target || localCore) {
       const current = candidates.find(row => row.id === agent.bindingId);
       const scope = JSON.stringify(task.workerMode === 'core' ? ['core', task.access, task.scope] : [task.access, task.scope]);
-      if (current?.remote?.scope === scope && current.remote.taskId) return { binding: current };
-      verifyHubWorkerProject(project);
+      if (!task.isolation && !current?.remote?.isolation && current?.remote?.scope === scope && current.remote.taskId)
+        return { binding: current };
+      if (!localCore) verifyHubWorkerProject(project);
       const id = crypto.randomUUID();
       this.commit(controller, next => {
-        next.bindings.push({ id, role: 'worker', app: assignment.app, windowId: project.host,
-          threadId: '', host: project.host, project, remote: { target, scope }, created: Date.now() });
+        next.bindings.push({ id, role: 'worker', app: assignment.app, windowId: localCore ? 'local-core' : project.host,
+          threadId: '', host: project.host, project, remote: { target: localCore ? controller.externalAuthority.computer_id : target, scope,
+            ...(localCore && { localCore: true }),
+            ...(task.isolation && {isolation:task.isolation}) }, created: Date.now() });
         next.agents.find(row => row.id === agent.id).bindingId = id;
       });
       return { binding: controller.bindings.find(row => row.id === id) };
@@ -305,7 +309,7 @@ export class FusionAgent {
     rememberRoutingSettings({ ...binding, workspace: binding.project.root }, actual);
   }
   async executeRemoteWorker(run, attemptId, task, work, binding, recovering, validateSubmit, runtime) {
-    verifyHubWorkerProject(binding.project);
+    const { call, target } = this.workerCoreRoute(run, binding);
     const current = () => run.attempts.find(row => row.id === attemptId);
     if (!recovering) {
       validateSubmit();
@@ -325,15 +329,16 @@ export class FusionAgent {
         attempt.collaborationMessageIds = inbox.map(message => message.id);
         attempt.prompt = input.prompt;
         attempt.promptContext = input.context;
-        attempt.baseline = { available: false, at: Date.now(), reason: '跨机工作区变更需通过目标 Core 核验' };
+        attempt.baseline = { available: false, at: Date.now(), reason: '隔离或跨机工作区变更需通过执行 Core 核验' };
       });
     }
     runtime.remoteBinding = binding;
     return executeHubWorker({
-      call: this.hubCommands(run), project: binding.project, attemptId, app: current().app,
+      call, target, project: binding.project, attemptId, app: current().app,
       model: current().model, effort: current().effort, prompt: current().prompt || '',
       previousTaskId: binding.remote.taskId, expectedThreadId: binding.threadId, taskId: current().remoteTaskId,
-      access: task.access, paths: task.scope, mode: task.workerMode, recovering, signal: runtime.abort.signal,
+      access: task.access, paths: task.scope, mode: binding.remote.localCore ? 'core' : task.workerMode, recovering, signal: runtime.abort.signal,
+      isolation: task.isolation, base: task.base, targetBranch: task.target_branch,
       onReceipt: async receipt => {
         this.commit(run, next => {
           next.attempts.find(row => row.id === attemptId).operationReceipt = receipt;
@@ -413,17 +418,22 @@ export class FusionAgent {
   hubCommands(run) {
     return hubWorkerCommands(run, this.getAgentPeer?.(), this.authorizeDispatch);
   }
+  workerCoreRoute(run, binding) {
+    if (binding.remote?.localCore) return { call: localFusionCoreCommands(run, binding.project, this.authorizeDispatch),
+      target: binding.remote.target };
+    return { call: this.hubCommands(run), target: verifyHubWorkerProject(binding.project) };
+  }
   async reconcileRemoteEffects(run) {
-    const call = this.hubCommands(run);
     for (const entry of run.effects.filter(row => row.status === 'outcomeUnknown')) {
       if (!['native-input', 'native-stop'].includes(entry.kind)) continue;
       const attempt = run.attempts.find(row => row.id === entry.data.attemptId);
       const binding = run.bindings.find(row => row.id === attempt?.bindingId);
-      if (!binding?.remote || !hubWorkerTarget(binding.project)) continue;
+      if (!binding?.remote) continue;
+      const { call, target } = this.workerCoreRoute(run, binding);
       const stopping = entry.kind === 'native-stop';
       const action = stopping ? 'cancel_task' : 'approve_task';
       const client_request_id = stopping ? entry.id : 'fusion-approval:' + hubDigest(entry.id);
-      const recover = () => hubWorkerEffect(call, verifyHubWorkerProject(binding.project), action, { client_request_id }, true);
+      const recover = () => hubWorkerEffect(call, target, action, { client_request_id }, true);
       try {
         await runNativeEffect(run, { id: entry.id, kind: entry.kind, data: entry.data,
           canSettle: () => !this.disposed, recover }, recover);
@@ -498,8 +508,9 @@ export class FusionAgent {
       if (context.routingOnly) await provider.loadContext(context);
       Object.assign(runtime, { provider, binding, current, update, stopping });
       if (!recovering && task && (provider.workerTools || provider.peerTools)) {
-        const collaboration = workerCollaborationTools({ run, binding, attemptId,
+        const collaboration = workerCollaborationTools({ run, binding, attemptId, authorize: this.authorizeDispatch,
           active: () => !abort.signal.aborted && !stopping() && !runtime.done, wake: () => this.onEvent() });
+        collaboration.instructions += ` Task ID ${task.id}. Dispatch ID ${attemptId}.`;
         let peer;
         if (task.peerGrants) {
           validateSubmit();
@@ -711,15 +722,17 @@ export class FusionAgent {
             const native = { threadId: binding.threadId, turnId: turn.turnId, messageId: turn.id || attempt.native?.messageId,
               generationId: turn.generationId || attempt.native?.generationId || '' };
             if (!native.turnId || !native.messageId) throw new Error('原生回执缺少轮次身份');
+            if (turn.supersededBy) throw Error('native_observation_identity_mismatch');
             const terminal = turn.ended ? { native, ...nativeTerminalOf(turn) } : null;
             const now = Date.now();
             if (terminal || attempt.submission !== 'accepted' || attempt.status === 'unknown' || !attempt.native?.turnId
                 || turn.current && (polling || !attempt.nativeObservedAt)) update((row, next) => {
               if (turn.current || terminal) row.nativeObservedAt = now;
+              const stopUnknown = !terminal && row.stopOutcomeUnknown;
               Object.assign(row, { native, submission: 'accepted', acceptedAt: row.acceptedAt || Date.now(),
-                status: runtime.stopping() ? 'stopping' : 'running' });
+                status: stopUnknown ? 'unknown' : runtime.stopping() ? 'stopping' : 'running' });
               if (turn.settings?.nativeModel) row.nativeModel = turn.settings.nativeModel;
-              delete row.error; delete row.outcomeUnknown;
+              if (!stopUnknown) { delete row.error; delete row.outcomeUnknown; }
               const task = next.tasks.find(value => value.id === row.taskId);
               for (const input of task?.inputs || []) if (!input.deliveredAt && row.inputIds?.includes(input.id))
                 Object.assign(input, { deliveredAt: row.acceptedAt, attemptId, nativeTurnId: native.turnId });
@@ -741,6 +754,12 @@ export class FusionAgent {
               stateOfFusionRun(run).report('stop', error, run);
             });
             this.observeInteractions(runtime, native, turn.current);
+            if (polling && attempt.kind === 'task' && !runtime.stopping()) {
+              void Promise.resolve(runtime.interactionRead).then(() => {
+                if (!runtime.done && !runtime.stopping())
+                  return observeFusionHealth(run, attemptId, native, turn, this.live.get(attemptId)?.state);
+              }).catch(error => stateOfFusionRun(run).report('health', error, run));
+            }
           } else {
             const rejection = await provider.info(this, context, 'sendError', attemptId);
             if (runtime.done) return;
@@ -822,8 +841,7 @@ export class FusionAgent {
     const runtime = this.active.get(attemptId);
     if (runtime?.remoteBinding) {
       if (runtime.stoppingJob) return runtime.stoppingJob;
-      const target = verifyHubWorkerProject(runtime.remoteBinding.project);
-      const call = this.hubCommands(runtime.run);
+      const { target, call } = this.workerCoreRoute(runtime.run, runtime.remoteBinding);
       const attempt = runtime.run.attempts.find(row => row.id === attemptId);
       runtime.stoppingJob = (async () => {
         let taskId = attempt.remoteTaskId;
@@ -878,7 +896,7 @@ export class FusionAgent {
           || !action.answers.length || action.answers.some(row => !Array.isArray(row) || row.some(v => typeof v !== 'string'))))
         throw new Error('远端问题答案格式无效');
       const id = 'native-input:' + attemptId + ':' + waiting.kind + ':' + waiting.id;
-      const target = verifyHubWorkerProject(binding.project);
+      const { target, call } = this.workerCoreRoute(run, binding);
       if (!attempt.remoteTaskId) throw Error('operation_receipt_unconfirmed');
       const params = { task_id: attempt.remoteTaskId, request_id: waiting.id, kind: waiting.kind,
         client_request_id: 'fusion-approval:' + hubDigest(id) };
@@ -887,7 +905,7 @@ export class FusionAgent {
       const previous = run.effects.find(row => row.id === id);
       if (previous?.data.decision && previous.data.decision !== params.decision) throw Error('operation_id_conflict');
       if (previous && waiting.kind === 'question') throw Error('operation_receipt_unconfirmed');
-      const effect = recovering => hubWorkerEffect(this.hubCommands(run), target, 'approve_task', params, recovering);
+      const effect = recovering => hubWorkerEffect(call, target, 'approve_task', params, recovering);
       await runNativeEffect(run, { id, kind: 'native-input',
         data: { attemptId, native: attempt.native, requestId, identity: waiting.id,
           ...(params.decision && { decision: params.decision }) },
@@ -927,10 +945,10 @@ export class FusionAgent {
     const binding = controller.bindings.find(row => row.id === bindingId);
     if (!binding) throw new Error('没有这个原生 Binding');
     if (binding.remote) {
-      const target = hubWorkerTarget(binding.project);
+      const { target, call } = this.workerCoreRoute(controller, binding);
       const task = controller.attempts.findLast(row => row.bindingId === binding.id);
       const taskId = task?.remoteTaskId;
-      const status = target && taskId ? await this.hubCommands(controller)(target, 'read_task_output', { task_id: taskId }) : undefined;
+      const status = target && taskId ? await call(target, 'read_task_output', { task_id: taskId }) : undefined;
       const output = (status?.task_id === taskId && status?.output) || task?.result?.text;
       return { binding, chat: { earlier: false, items: [
         ...(task?.prompt ? [{ k: 'human', t: task.prompt }] : []),

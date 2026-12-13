@@ -1,4 +1,5 @@
 import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
+import { retiredAction } from './action-guidance.mjs';
 import WebSocket from 'ws';
 import { computerId } from '../../../lib/auth.mjs';
 import { forwardedToolDefinitions, delegatedWrite, dispatchCompact, hasControl, isReceiptAction, forwardedParameterFailure,
@@ -91,6 +92,8 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
       ...(if_version !== undefined && { if_version }), ...(wait_ms !== undefined && { wait_ms }) } };
   } else if (frame.type === 'call' || frame.type === 'ticket_fence' || frame.type === 'ticket_receipt') {
     const allowed = tool === 'ra_read' ? readActions : tool === 'ra_control' ? controlActions : null;
+    const retired = frame.type === 'call' && allowed && retiredAction(args?.action, args?.params);
+    if (retired && !allowAction(args.action)) return { ...reply, result: toolResult(retired) };
     if (!isObject(args) || !allowed?.has(args.action)) return reject('unsupported_tool_action');
     if (frame.type !== 'call' && (tool !== 'ra_control' || !delegatedWrite(args.action, args.params)))
       return reject('invalid_receipt_reference');

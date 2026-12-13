@@ -82,13 +82,16 @@ test('the public catalog and detailed describe share the exact callable action b
   for (const [tool, actions] of Object.entries(removed)) {
     for (const action of actions) {
       const description = await read('describe', { action, detail: true });
-      assert.equal(description.error, 'unknown_action', action);
+      assert.equal(description.status, 'retired', action);
+      assert(description.replacement && description.hint);
+      assert.equal(description.next_call.name, 'ra_read');
+      assert.equal((await read('describe', { action: description.replacement })).action, description.replacement);
       const direct = await local(tool, action);
-      assert.equal(direct.isError, true, action);
-      assert.equal(toolPayload(direct).error, 'unknown_action', action);
+      assert.equal(direct.isError, false, action);
+      assert.deepEqual(toolPayload(direct), description);
       const target = await dispatchHubFrame({ type: 'call', tool, arguments: { action, params: {} } },
         { access, authorized: () => true });
-      assert.equal(target.error || toolPayload(target.result)?.error, 'unsupported_tool_action', action);
+      assert.deepEqual(toolPayload(target.result), description);
     }
   }
   const quick = await read('describe', {});
@@ -138,8 +141,9 @@ test('the public catalog and detailed describe share the exact callable action b
   for (const [tool, actions] of Object.entries(removed)) {
     for (const action of actions) {
       const response = await dispatchCompact(access, tool, { action, computer_id, params: {} }, { pairedHub });
-      assert(response.isError, action);
-      assert(['unknown_action', 'unsupported_peer_action'].includes(toolPayload(response).error), action);
+      assert.equal(response.isError, false, action);
+      assert.equal(toolPayload(response).status, 'retired', action);
+      assert.equal(toolPayload(response).next_call.name, 'ra_read');
     }
   }
   assert.equal(forwarded, 0);
@@ -278,15 +282,21 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
   };
   const initial = await invoke(reporter, 'feedback', { description: 'Observed RA feedback friction', client_request_id: 'flush-fixture-report' });
   const id = initial.result.feedback_id;
-  assert.equal(initial.next_call_kind, 'pull_subscription');
-  assert.equal(initial.next_call.arguments.action, 'update_event_subscription');
+  assert.equal(initial.next_call_kind, 'poll_receipt');
+  assert.equal(initial.callback_available, 'unknown');
+  assert.equal(initial.callback_reason, 'host_subscription_unconfirmed');
+  assert.equal(initial.next_call.name, 'ra_read');
+  assert.equal(initial.next_call.arguments.action, 'operation_status');
+  assert.equal(initial.next_call.arguments.params.operation_id, initial.operation_id);
   assert.equal(initial.work_subscription.event, 'feedback.resolved');
   assert.equal(initial.work_subscription.params.task_id, id);
   assert.equal(initial.work_subscription.params.target, computerId());
   assert.equal(initial.work_subscription.params.replay, 'retained');
   const recovered = await invoke(reporter, 'operation_status', { operation_id: id }, 'ra_read');
   assert.deepEqual(recovered.work_subscription, initial.work_subscription);
-  assert.deepEqual(recovered.next_call, initial.next_call);
+  assert.equal(recovered.next_call.arguments.action, 'operation_status');
+  assert.equal(recovered.next_call.arguments.params.operation_id, initial.operation_id);
+  assert.equal(recovered.next_call.arguments.params.if_version, recovered.version);
   const flush = { op: 'flush', client_request_id: 'flush-fixture-start' };
   assert.equal((await invoke(reporter, 'feedback_batch', flush)).error, 'scope_required');
 

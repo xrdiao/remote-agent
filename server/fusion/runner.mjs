@@ -7,12 +7,14 @@ import { dispatchObservationInterval, onDispatchQueueChanged, reconcileDispatchC
   registerDispatchWaiters, dispatchRecovery } from '../core/driver.mjs';
 import { fusionOutboxEvent, publishFusionTaskEvent, saveFusionTerminalEvent } from './task-events.mjs';
 import { publishTaskEvent } from '../core/driver.mjs';
+import { fusionWorkerKernel } from '../core/clients.mjs';
 import { FusionAgent } from './agent.mjs';
 import { fusionWorkerPeerTools } from './peer-tools.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { hubWorkerTarget, resolveHubWorkerTarget } from './hub-worker.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
+import { workGatePending } from '../core/clients.mjs';
 import { nativeCostSnapshot } from './cost.mjs';
 import { COLLABORATION_MESSAGE, collaborateWithActiveTurns, communicate, mainCollaborationActor,
   collaborationEnvelope, collaborationKind, collaborationState, collaborationTasks, goalSummary } from './collaboration.mjs';
@@ -21,10 +23,11 @@ import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attentio
 import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
 import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionWorkerProject, dispatchFusionTasks, currentPlan, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
 import { fusionState, stateOfFusionRun, fusionEvent, fusionEffect, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
-  fusionReviewBatch, fusionReviewKey, recordFusionReceipt, recordFusionEventDelivery, fusionUnsentMainFailure, NATIVE_UNSETTLED } from './state.mjs';
+  fusionReviewBatch, fusionReviewKey, recordFusionReceipt, recordFusionEventDelivery, fusionUnsentMainFailure, flushFusion, NATIVE_UNSETTLED } from './state.mjs';
 
 function recordAttemptResult(attempt, result, fields, startedAt) {
   Object.assign(attempt, fields, { result: { text: result.text, completed: result.completed, error: result.error || '' },
+    ...(result.workerReport && { workerReport: result.workerReport }),
     ...(result.operationReceipt && { operationReceipt: result.operationReceipt }),
     durationMs: (fields.endedAt || Date.now()) - (startedAt || attempt.created) });
   if (attempt.nativeTerminal) delete attempt.nativeTerminal.text;
@@ -46,6 +49,7 @@ function compactWorkerResult(run, attempt) {
     files: Array.isArray(files) ? files.slice(0, 4) : undefined,
     changes: attempt.changes?.status?.slice(0, 400),
     error: attempt.result?.error || attempt.error,
+    ...(attempt.workerReport && { worker_result: attempt.workerReport }),
     ...(task && { goal: task.goal }), ...(text.length > 3500 && { read: { action: 'read_task', taskId: attempt.taskId, attemptId: attempt.id } }),
   };
 }
@@ -265,7 +269,7 @@ export class FusionRunner {
       return { peer: toolPayload(result), events: this.pendingEvents() };
     }
     if (action.action === 'communicate') {
-      const value = await communicate(run, mainCollaborationActor(run, native, action.workId), action.message, () => this.wake())
+      const value = await communicate(run, mainCollaborationActor(run, native, action.workId), action.message, () => this.wake(), this.authorizeDispatch)
         .catch(error => {
           if (!error.collaborationFeedback) throw error;
           const { field, expected } = error.collaborationFeedback;
@@ -322,9 +326,9 @@ export class FusionRunner {
           if (!received || run.stopRequested) return { cancelled: true };
         }
         const results = attempts().map(row => {
-          const { taskId, attemptId, status, output, truncated, files, changes, error, read } = compactWorkerResult(run, row);
+          const { taskId, attemptId, status, output, truncated, files, changes, error, read, worker_result } = compactWorkerResult(run, row);
           return { taskId, attemptId, status, ...(output && { output }), ...(truncated && { truncated, read }),
-            ...(files?.length && { files }), ...(changes && { changes }), ...(error && { error }) };
+            ...(files?.length && { files }), ...(changes && { changes }), ...(error && { error }), ...(worker_result && { worker_result }) };
         });
         return { ...(dispatched ? { workId: result.workId } : result), results, events: this.pendingEvents() };
       }
@@ -547,7 +551,7 @@ export class FusionRunner {
     };
     // A persisted preparing attempt already owns its seat. Continue it under
     // the original attempt and creation IDs even if the app is full.
-    const localWorker = !main && !fusionWorkerProject(work(), task()).host;
+    const localWorker = !main && !task().isolation && !fusionWorkerProject(work(), task()).host;
     const dispatch = !recovering && localWorker && row.status !== 'preparing'
       ? { id: attemptId, app: row.app, project: main ? run.project.id : work().project.id, order: row.created, owner: run.deviceId }
       : undefined;
@@ -601,6 +605,7 @@ export class FusionRunner {
     const job = this.scheduler.submit({
       runId: run.id, lane: main ? 'main' : 'worker', app: row.app, attemptId,
       priority: main ? Number(Boolean(row.externalRequestId)) : task().priority, dispatch,
+      ...(!recovering && !main && { gated: () => workGatePending(work().id) }),
       ready, claim, execute: async () => {
         if (!ready()) {
           if (!main && this.workIsBlocked(work(), task()))
@@ -632,15 +637,37 @@ export class FusionRunner {
     recordAttemptResult(attempt, result, { status: result.completed && !result.error ? 'awaiting_review' : result.stopped ? 'stopped' : 'failed',
       endedAt: result.endedAt || Date.now(), usage: result.usage || null, changes: result.changes || null }, attempt.acceptedAt);
     const task = run.tasks.find(row => row.id === attempt.taskId);
-    if (task?.attemptIds.at(-1) === attempt.id) task.status = attempt.status;
+    if (task?.attemptIds.at(-1) === attempt.id) {
+      task.status = (result.integrationFailed || result.workerReport?.status === 'failed' && !result.stopped && !result.circuitOpen)
+        ? 'retryable' : attempt.status;
+    }
     const agent = task && run.agents.find(row => row.id === task.workerId);
     if (agent) agent.status = 'idle';
-    fusionEvent(run, result.error && (!run.projectScoped || !result.stopped) ? 'native_error' : 'task_result', { workId: attempt.workId, taskId: attempt.taskId, attemptId: attempt.id }, `result:${attempt.id}`);
+    fusionEvent(run, result.workerReport || !result.error || run.projectScoped && result.stopped ? 'task_result' : 'native_error',
+      { workId: attempt.workId, taskId: attempt.taskId, attemptId: attempt.id,
+        ...(result.workerReport && { worker_result: result.workerReport }) }, `result:${attempt.id}`);
     this.settleExecution(run, attempt, 'done');
     saveFusionTerminalEvent(run, attempt);
   }
-  completed(attemptId, result, { wake = true } = {}) {
+  async completed(attemptId, result, { wake = true } = {}) {
     const attempt = () => this.run.attempts.find(row => row.id === attemptId);
+    const active = attempt();
+    if (!this.closed && !active?.endedAt && (active?.nativeTerminal || active?.remoteObservation?.terminal)) {
+      await flushFusion(this.run);
+      const outcome = await fusionWorkerKernel(this.run, active, 'terminal');
+      if (outcome?.abandoned) {
+        await this.settleAbandonedWorkers();
+        return;
+      }
+      if (outcome) {
+        const report = outcome.result;
+        const success = report.status === 'succeeded' && !outcome.user_cancelled && !result.integrationFailed;
+        result = { ...result, workerReport: report, circuitOpen: outcome.circuit_open,
+          completed: success, stopped: outcome.user_cancelled,
+          error: success || outcome.user_cancelled ? '' : result.integrationFailed ? result.error : report.summary || 'worker_failed',
+          text: result.text || report.summary };
+      }
+    }
     if (!this.closed && !attempt()?.endedAt) {
       this.commit(next => this.completeAttempt(next, next.attempts.find(row => row.id === attemptId), result));
       const event = fusionOutboxEvent(this.run, attempt());
@@ -671,11 +698,12 @@ export class FusionRunner {
       return;
     }
     const unknown = !error.cancelled && !error.nativeRejected && attempt.submission !== 'not_submitted';
+    const stopUnknown = unknown && attempt.stopRequested;
     const failedEvent = !error.cancelled && !unknown && !error.creationUnknown
       && error.message !== 'native_task_approval_initialization_blocked';
     this.commit(next => {
       const row = next.attempts.find(value => value.id === attemptId);
-      Object.assign(row, { status: error.cancelled ? 'cancelled' : unknown ? 'unknown' : 'failed', error: error.message,
+      Object.assign(row, { status: error.cancelled ? 'cancelled' : unknown ? 'unknown' : 'failed', error: stopUnknown ? 'stop_unknown' : error.message,
         outcomeUnknown: unknown, endedAt: unknown ? null : Date.now() });
       const task = next.tasks.find(value => value.id === row.taskId);
       if (task?.attemptIds.at(-1) === row.id) task.status = row.status;
@@ -858,7 +886,13 @@ export class FusionRunner {
       this.report('stop', error);
       if (!this.writeBlocked) this.commit(next => {
         const row = next.attempts.find(row => row.id === attemptId);
-        if (!row.endedAt && !row.nativeTerminal) row.stopError = error.message;
+        if (row.endedAt || row.nativeTerminal) return;
+        row.stopError = error.message;
+        if (row.kind === 'task' && !error.nativeRejected) {
+          Object.assign(row, { status: 'unknown', error: 'stop_unknown', outcomeUnknown: true, stopOutcomeUnknown: true });
+          const task = next.tasks.find(value => value.id === row.taskId);
+          if (task?.attemptIds.at(-1) === row.id) task.status = 'unknown';
+        }
       });
     }).finally(() => { this.stops.delete(attemptId); this.wake(); });
     this.stops.set(attemptId, job);
@@ -903,13 +937,14 @@ export class FusionRunner {
     if (!pending.length) return;
     for (const attempt of pending) {
       if (attempt.kind === 'main') await this.mainEnded(attempt.id, attempt.nativeTerminal);
-      else this.completed(attempt.id, attempt.nativeTerminal, { wake: false });
+      else await this.completed(attempt.id, attempt.nativeTerminal, { wake: false });
     }
     this.finishStop();
     return true;
   }
   async reconcile() {
     const run = this.run;
+    await this.settleAbandonedWorkers();
     await this.settlePersistedTerminals();
     await this.agent.reconcileRemoteEffects?.(run);
     const unresolved = run.attempts.filter(row => row.status === 'unknown' && row.bindingId
@@ -925,7 +960,28 @@ export class FusionRunner {
         await this.controller.reconcile(row);
     }
   }
+  async settleAbandonedWorkers() {
+    for (const attempt of this.run.attempts.filter(row => row.kind === 'task' && row.status === 'unknown' && !row.endedAt)) {
+      const observed = await fusionWorkerKernel(this.run, attempt, 'read');
+      if (!observed?.abandoned) continue;
+      this.commit(next => {
+        const row = next.attempts.find(value => value.id === attempt.id);
+        if (row.endedAt || row.status !== 'unknown') return;
+        row.endedAt = Date.now();
+        this.settleExecution(next, row, 'cancelled');
+        const task = next.tasks.find(value => value.id === row.taskId);
+        if (task?.attemptIds.at(-1) === row.id) task.status = 'retryable';
+        const worker = next.agents.find(value => value.id === task?.workerId);
+        if (worker) worker.status = 'idle';
+      });
+      if (this.run.attempts.find(row => row.id === attempt.id)?.endedAt) {
+        this.agent.active?.get(attempt.id)?.abort.abort(Error('dispatch_abandoned'));
+        this.scheduler.cancelAttempt(this.run.id, attempt.id);
+      }
+    }
+  }
   async reconcileStale({ startup = false } = {}) {
+    await this.settleAbandonedWorkers();
     const { run } = this;
     const canCheck = () => staleRunCandidate(run) && !this.closed && !this.writeBlocked
       && !this.settingUp && !this.recovering && !this.controller.context && !this.controller.starting
@@ -1028,6 +1084,7 @@ export class FusionRunner {
   }
   async restore() {
     const run = this.run;
+    await this.settleAbandonedWorkers();
     const interrupted = run.effects.filter(row => row.status === 'executing'
       && (row.kind === 'stop' || row.kind !== 'execute' && this.recoveringFromDisk));
     if (interrupted.length) this.commit(next => {

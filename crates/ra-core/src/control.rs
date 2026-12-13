@@ -27,6 +27,10 @@ fn approval_args(input: &Value) -> Result<Value> {
         return Err(Error::invalid("invalid_approval"));
     }
     let mut arguments = json!({"kind":kind,"request_id":native,"decision":decision});
+    if let Some(reason) = string(input,"reason") {
+        if decision!="reject" || reason.len()>3200 { return Err(Error::invalid("invalid_approval")); }
+        arguments["reason"]=json!(reason);
+    }
     if let Some(answers) = input.get("answers") {
         if !answers.is_array() { return Err(Error::invalid("invalid_approval_answers")); }
         arguments["answers"] = answers.clone();
@@ -64,6 +68,9 @@ impl Ledger {
         let current = required(&task,"state")?.to_owned();
         if !approval && current == "QUEUED" && !archived {
             return Ok(Control::LocalCancel);
+        }
+        if !approval && current == "UNKNOWN" && task["error"] == "stop_unknown" {
+            return Err(Error { code:"stop_unknown", retry:"query_original" });
         }
         if archived || current == "UNKNOWN" { return Err(Error::unknown()); }
         let terminal = matches!(current.as_str(),"COMPLETED" | "CANCELLED" | "FAILED");
@@ -108,6 +115,7 @@ impl Ledger {
             answered.push(json!(native));
             task["answered_request_ids"] = json!(answered);
             task["approval_response"] = json!({"request_id":native,"decision":arguments["decision"],"state":"UNCONFIRMED"});
+            if let Some(reason)=arguments.get("reason") { task["approval_response"]["reason"]=reason.clone(); }
             task["approval_operation_id"] = json!(id);
         } else if !terminal {
             if string(&task,"cancel_operation_id").is_some() { return Err(Error::unknown()); }
@@ -175,6 +183,9 @@ impl Ledger {
             }
         }
         let state = if proof.is_some() { "ACKNOWLEDGED" } else { "UNKNOWN" };
+        if work["action"] == "cancel_task" && state == "UNKNOWN" {
+            operation["error"] = json!("stop_unknown");
+        }
         operation["state"] = json!(state);
         operation["completedAt"] = json!(at);
         if !archived {
@@ -228,7 +239,9 @@ impl Ledger {
             let mut task = super::parse(raw)?;
             crate::contract::set_task_state(&mut task, "UNKNOWN")?;
             task["note"] = json!("native_cancel_confirmation_timeout");
-            task["error"] = task["note"].clone();
+            task["error"] = json!("stop_unknown");
+            tx.execute("UPDATE operations SET state='UNKNOWN',payload=json_set(payload,'$.state','UNKNOWN','$.error','stop_unknown') WHERE id=?1",
+                [required(&task,"cancel_operation_id")?])?;
             task["updated"] = json!(now);
             task["pending"] = Value::Null;
             if let Some(row) = task.as_object_mut() {

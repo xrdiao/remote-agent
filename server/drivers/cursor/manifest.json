@@ -1,4 +1,5 @@
 {
+  "principles": {"directory": ".grok"},
   "id": "cursor",
   "name": "Grok Build",
   "role": "executor",

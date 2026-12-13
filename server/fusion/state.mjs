@@ -169,7 +169,11 @@ export class FusionState {
     next.updated = Date.now(); next.revision++;
     const owner = this.#owners[run.deviceId], current = next.removedAt && owner.current === run.id ? '' : owner.current;
     for (const binding of next.bindings) {
-      if (!record.value.bindings.some(old => sameNativeConversation(old, binding)))
+      const coreProjection = binding.remote?.localCore === true && binding.role === 'worker'
+        && record.value.bindings.some(old => old.id === binding.id && old.remote?.localCore === true && !old.threadId)
+        && next.attempts.some(attempt => attempt.bindingId === binding.id && attempt.remoteTaskId
+          && attempt.remoteTaskId === binding.remote.taskId && attempt.native?.threadId === binding.threadId);
+      if (!coreProjection && !record.value.bindings.some(old => sameNativeConversation(old, binding)))
         assertNativeSessionUnclaimedByTask(binding);
     }
     const value = structuredClone(next);
@@ -220,7 +224,7 @@ function localDispatchActivity(run) {
     if (attempt.endedAt || !NATIVE_UNSETTLED.includes(attempt.status)) return [];
     const observation = { boundAt: attempt.startedAt || attempt.submittedAt || attempt.created,
       nativeObservedAt: attempt.nativeObservedAt, nativeTurnId: attempt.native?.turnId,
-      nativeMessageId: attempt.native?.messageId, occupies: attempt.status !== 'unknown' };
+      nativeMessageId: attempt.native?.messageId, occupies: attempt.status !== 'unknown' || attempt.error === 'stop_unknown' };
     const binding = run.bindings.find(row => row.id === attempt.bindingId);
     if (attempt.kind === 'main') return (binding && !binding.remote && !binding.host || !binding && attempt.status === 'preparing' && !run.main.target)
       ? [{ ...identity, ...observation, pool: 'main', id: attempt.id, app: binding?.app || attempt.app, threadId: binding?.threadId,
@@ -230,7 +234,7 @@ function localDispatchActivity(run) {
     if (attempt.kind !== 'task') return [];
     const task = run.tasks.find(row => row.id === attempt.taskId);
     const work = run.works.find(row => row.id === attempt.workId);
-    if (!task || task.executor === 'main' || !work || binding?.remote || work.project.host?.startsWith('ra-peer:')) return [];
+    if (!task || task.executor === 'main' || task.isolation || !work || binding?.remote || work.project.host?.startsWith('ra-peer:')) return [];
     return [{ ...identity, ...observation, pool: 'fusion', id: attempt.id, app: attempt.app, threadId: binding?.threadId, windowId: binding?.windowId,
       project: work.project.root, taskId: task.id, status: attempt.status,
       reason: attempt.error || attempt.reason, bindingId: binding?.id }];
