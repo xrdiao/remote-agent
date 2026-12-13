@@ -65,3 +65,5 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 ## Worker 的执行目录和附加电脑
 
 Worker 的 `scope` 以实际执行目录为基准，可以填写该目录下的绝对路径。用 `target.workspace` 指定授权远端 Worker 的执行目录。在本机开发时用本机路径作为 `scope`，用 `peerGrants` 在同一请求按电脑 ID 指定附加权限。形如 `{"access":"read","paths":["/srv/project/input.json"]}` 的 grant 只允许访问指定路径。工作项创建时的 `peer_computers` 是上限，目标实际权限与原生审批继续生效。
+
+派发、续接回执和 `read_task` 的 `permissions` 提供本轮请求的本地范围、附加节点授权、原生确认状态与当前工作项的授权上限。指定 `attemptId` 可核对对应历史尝试的请求与原生确认。

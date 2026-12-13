@@ -461,6 +461,18 @@ function taskCost(run, execution) {
   return { reason: '原生模型目录，金额未确认。', sources: run.capabilities.filter(row =>
     row.app === execution.app && row.available).slice(0, 1).map(row => row.id) };
 }
+function taskPermissionView(work, requested, native) {
+  if (!requested || !['read', 'write'].includes(requested.access)) return undefined;
+  return {
+    access: requested.access,
+    scope: requested.scope,
+    peerGrants: requested.peerGrants ?? [],
+    state: native?.state ?? 'pending_native_confirmation',
+    ...(native && { native }),
+    limits: { scope: currentPlan(work)?.scope ?? [], peerGrants: work.peerGrants ?? [] },
+  };
+}
+
 function assign(controller, work, task, execution, cost, selection, providers) {
   authorizeFusionTask(work, task, controller.projectScoped === true);
   if (typeof execution?.input !== 'string') throw new Error('execution.input 需要字符串；没有补充时填空字符串');
@@ -501,7 +513,8 @@ function assign(controller, work, task, execution, cost, selection, providers) {
   delete task.stopRequested;
   fusionEffect(controller, 'execute', { attemptId: attempt.id }, attempt.id);
   work.status = 'running';
-  return { taskId: task.id, workerId: agent.id, assignmentId: assignment.id, attemptId: attempt.id, status: 'queued' };
+  return { taskId: task.id, workerId: agent.id, assignmentId: assignment.id, attemptId: attempt.id, status: 'queued',
+    ...(controller.projectScoped && { permissions: taskPermissionView(work, attempt.permissions) }) };
 }
 function cancelTask(controller, task, reason) {
   task.cancelReason = text(reason, '取消原因');
@@ -533,7 +546,11 @@ function readFusionTask(controller, action, query) {
   const { reviews, inputs, assignmentIds, attemptIds, ...spec } = task;
   const assignment = controller.assignments.find(row => row.id === selected?.assignmentId);
   const { input, ...assignmentInfo } = assignment || {};
-  return { task: { ...spec, attemptCount: attemptIds.length, memory: taskMemory(task) }, work: workView(findWork(controller, task.workId)),
+  const work = findWork(controller, task.workId);
+  const requested = selected?.permissions ?? (selected === attempts.at(-1) ? task : undefined);
+  const permissions = taskPermissionView(work, requested, selected?.nativePermissions);
+  return { task: { ...spec, attemptCount: attemptIds.length, memory: taskMemory(task) }, work: workView(work),
+    ...(permissions && { permissions }),
     ...(selected?.endedAt && selected.status === 'awaiting_review' ? { review: reviewTemplate(task, selected) } : {}),
     assignments: assignment ? [{ ...assignmentInfo, input: { characters: input.length, read: read('assignments') } }] : [],
     attempts: selected ? [{ ...attempt, result: resultView(selected), changes: snapshotView(selected, 'changes'), baseline: snapshotView(selected, 'baseline') }] : [],
@@ -773,7 +790,7 @@ export function applyFusionControl(controller, action, native, { providers = fus
       if (permissionChange) {
         const attempt = next.attempts.find(row => row.id === result.attemptId);
         attempt.permissionResumeBindingId = priorAttempt.bindingId;
-        result.permissions = { access: task.access, scope: task.scope, peerGrants: task.peerGrants ?? [], state: 'pending_native_confirmation' };
+        result.permissions ??= taskPermissionView(work, attempt.permissions);
       }
     } else if (action.action === 'review') {
       const task = findTask(next, action.taskId);

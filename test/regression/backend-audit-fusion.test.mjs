@@ -10,7 +10,7 @@ import { FusionAgent } from '../../server/fusion/agent.mjs';
 import { FusionRunner, batchReviewReady, fusionWakePrompt } from '../../server/fusion/runner.mjs';
 import { collaborateWithActiveTurns, collaborationInbox, communicate, mainCollaborationActor, workerCollaborationTools } from '../../server/fusion/collaboration.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
-import { applyFusionControl, fusionDeliveryIssue } from '../../server/fusion/control.mjs';
+import { applyFusionControl, fusionDeliveryIssue, readFusionSnapshot } from '../../server/fusion/control.mjs';
 import { fusionWorkflowView } from '../../server/fusion/presenter.mjs';
 import { fusionInteractionCalls, resolveFusionResponse } from '../../server/fusion/mcp-host.mjs';
 import { normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from '../../server/fusion/contract.mjs';
@@ -624,4 +624,35 @@ test('continue_task refuses a native permission change for a non-Codex driver wi
     /fusion_native_dynamic_permissions_unsupported/);
   assert.equal(run.attempts.length, before);
   assert.equal(run.tasks[0].access, 'read');
+});
+
+test('Fusion permission discovery preserves the requested scope and native state of each attempt', () => {
+  const { run, attemptId, taskId } = workspace('permission-discovery');
+  const runner = silentRunner(run);
+  runner.commit(next => {
+    const work = next.works[0];
+    work.planId = 'permission-plan';
+    work.plans.push({ id: work.planId, confirmed: true, scope: ['.'], criteria: [] });
+    work.peerGrants = [{ computer_id: 'sysu', access: 'write' }];
+    const task = next.tasks[0];
+    next.assignments[0].input = '';
+    Object.assign(next.attempts[0], {
+      permissions: { access: 'read', scope: ['old'], peerGrants: [] },
+      nativePermissions: { state: 'confirmed', sandbox: 'readOnly' },
+    });
+    Object.assign(task, { access: 'write', scope: ['new'], peerGrants: work.peerGrants });
+    newFusionAttempt(next, task, next.assignments[0]);
+  });
+  const read = fields => readFusionSnapshot(run, { action: 'read_task', taskId, ...fields },
+    { threadId: 'main-thread', turnId: 'main-turn', requestId: 'read-permissions' }).permissions;
+  assert.deepEqual(read({ attemptId }), {
+    access: 'read', scope: ['old'], peerGrants: [], state: 'confirmed',
+    native: { state: 'confirmed', sandbox: 'readOnly' },
+    limits: { scope: ['.'], peerGrants: [{ computer_id: 'sysu', access: 'write' }] },
+  });
+  assert.deepEqual(read({}), {
+    access: 'write', scope: ['new'], peerGrants: [{ computer_id: 'sysu', access: 'write' }],
+    state: 'pending_native_confirmation',
+    limits: { scope: ['.'], peerGrants: [{ computer_id: 'sysu', access: 'write' }] },
+  });
 });
