@@ -198,10 +198,22 @@ test('Grok answers only the exact native request including integer zero and pres
   assert.equal(request.id, 'grok:n:0');
   assert.equal(request.wireId, 0);
   assert.equal(request.toolId, 'command\nfixture-tool');
+  const duplicate = { id: request.wireId, method: 'session/request_permission', params: { sessionId: ref.nativeSessionId,
+    toolCall: { toolCallId: request.toolId }, options: request.options } };
+  const calls = t.mock.method(turn.client, 'respond');
+  turn.client.emit('request', duplicate);
+  assert.equal(calls.mock.callCount(), 0, 'duplicate frames must not cancel the active permission');
   await assert.rejects(send(cli, ref, 'overwrite', 'must not submit'), { code: 'session_busy_or_waiting' });
   assert.throws(() => cli.answer(turn, '1', 'once'), { code: 'native_approval_not_current' });
   assert.throws(() => cli.answer(turn, 'grok:n:0', 'always'), { code: 'native_approval_not_current' });
   assert.equal(await cli.approvalEvidence(cli.answer(turn, 'grok:n:0', 'once')), request.toolId);
+  // Progress has been observed, but replaying the original wire request cannot
+  // recreate a card or send a second response within this turn.
+  if (!turn.terminal) {
+    turn.client.emit('request', duplicate);
+    assert.equal(turn.pending.size, 0);
+    assert.equal(calls.mock.callCount(), 1);
+  }
   await turn.completion.promise;
   assert.equal(turn.state, 'completed');
   const tool = (await cli.history(ref)).rows.find(row => row.role === 'tool');
@@ -279,10 +291,12 @@ test('Grok Fusion sends only on its project and session and settles complete, re
   assert.equal(lost.error, 'grok_acp_native_turn_lost');
   assert.equal(lost.ended, true);
   assert.equal(lost.completed, false);
-  const disconnected = await run('fusion-disconnected', 'cancel me');
+  const disconnected = await run('fusion-disconnected', 'permission');
+  await pendingPermission(cli, disconnected);
   disconnected.client.close();
   await disconnected.completion.promise;
   const broken = await read(disconnected);
+  assert.equal(disconnected.pending.size, 0);
   assert.equal(broken.ended, true);
   assert.equal(broken.completed, false);
   assert.match(broken.error, /closed/);

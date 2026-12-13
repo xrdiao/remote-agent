@@ -17,7 +17,7 @@ const nativeContract = (description, properties, required, examples, conditions 
 const contracts = {
   ...mailboxContracts,
   ...channelNoticeContracts,
-  list_nodes: nativeContract('Discover accessible Hub nodes; use target or params.targets for detail.',
+  list_nodes: nativeContract('Discover accessible Hub nodes and currently connected build fingerprints. Use target or params.targets for detail. Source hashes compare exact server snapshots; compare release_commit when advertised by packed releases.',
     { targets: list(boundedText(80), 32), app: boundedText(40), capability: choice('scoped_execution', 'core_task'),
       tag: boundedText(80), online: bool, detail: bool, effective_access: choice('control','read','none'), fresh: bool }, [],
     [{ goal: 'Find online authorized nodes', params: { online: true } }]),

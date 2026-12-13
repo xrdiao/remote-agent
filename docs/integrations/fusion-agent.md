@@ -47,7 +47,7 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 - 默认模式可在本轮 Worker 会话中直接使用已授权工具。显式 `ask` 保留原生审批，目标机上的原生任务审批继续生效。拒绝、丢失回执及目标机原始终态应分别处理。
 - 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，用原 `target` 调用 `ra_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `ra_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
 
-历史 Hub 实测涵盖 lihe 本地 Codex Worker 到 sysu 隔离 Relay 的读写、命令及断连后按原键取回回执。本轮证据见 [当前交接](../../HANDOFF.md)。
+历史 Hub 实测涵盖 lihe 本地 Codex Worker 到 sysu 隔离 Relay 的读写、命令及断连后按原键取回回执。证据见 [交接归档](../history/HANDOFF-before-slim-20261213.md)。
 
 ### 目标 Core 上的原生 Worker
 

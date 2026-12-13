@@ -9,7 +9,7 @@ import { fusionOutboxEvent, publishFusionTaskEvent, saveFusionTerminalEvent } fr
 import { publishTaskEvent } from '../core/driver.mjs';
 import { fusionWorkerKernel } from '../core/clients.mjs';
 import { FusionAgent } from './agent.mjs';
-import { fusionWorkerPeerTools } from './peer-tools.mjs';
+import { fusionWorkerPeerTools } from './hub-worker-tools.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { hubWorkerTarget, resolveHubWorkerTarget } from './hub-worker.mjs';
 import { FusionController } from './controller.mjs';

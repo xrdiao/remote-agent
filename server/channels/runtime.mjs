@@ -39,6 +39,8 @@ export async function submitChannelTurn({ call, channelId, binding, message, con
     params.project_path = requireValue(binding.project_path, 'default_project');
     params.session_policy = 'new';
     params.when = 'idle';
+    if (binding.new_task_approval_mode !== undefined)
+      params.approval_mode = binding.new_task_approval_mode;
   }
   // Do not reinterpret an uncertain receipt or submit again with a new key.
   const receipt = await call('submit_task', params, binding.target);

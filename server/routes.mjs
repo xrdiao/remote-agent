@@ -366,7 +366,11 @@ export const ROUTES = {
   openEditorChat: { run: s => runAppMethod(s, 'openEditorChat') },
   closeTab: { run: (s, m) => runAppMethod(s, 'closeTab', String(m.id ?? '')) },
   file: { switchRead: true,  run: (s, m) => s.openFile(String(m.path ?? ''), String(m.diff ?? ''), m.changes === true, m.requestId) },
-  click: { run: (s, m) => s.clickButton(m.item, m.n, m.actionId, m.label, m.sel, m.requestId) },
+  click: {
+    run: (s, m) => s.clickButton(m.item, m.n, m.actionId, m.label, m.sel, m.requestId),
+    fail: (s, m, error) => s.emit({ t: 'clickDone', sel: m.sel || s.selectionKey(), item: m.item,
+      actionId: m.actionId, requestId: m.requestId, clicked: false, unknown: error?.outcomeUnknown === true, error: error?.message }),
+  },
   codexRetry: { fast: true, nativeFast: true, fastRun: () => {} },
   queue: {
     readOnly: (s, m) => m.action === 'read',

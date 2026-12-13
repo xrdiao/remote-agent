@@ -13,7 +13,10 @@ const safeError = error => /^[a-z][a-z0-9_]+$/.test(error?.message) ? error.mess
 const terminal = state => state === 'COMPLETED' || state === 'FAILED' || state === 'CANCELLED';
 const transferCauses = new Set(['source_offline', 'source_transfer_unsupported', 'receiver_transfer_busy',
   'source_connection_changed', 'source_reply_missing', 'source_invalid_binary_reply', 'source_read_timeout',
-  'hub_reply_timeout', 'receiver_hub_disconnected']);
+  'hub_reply_timeout', 'receiver_hub_disconnected', 'receiver_connection_changed',
+  'receiver_peer_scope_required', 'hub_transfer_request_invalid', 'source_authorization_unconfirmed',
+  'authentication_required', 'scope_required', 'unknown_target', 'node_peer_control_disabled',
+  'principal_target_not_allowed', 'node_inbound_disabled', 'node_inbound_read_only', 'principal_scope_read_only']);
 
 function checkAccess(device, authorized, signal) {
   signal?.throwIfAborted();

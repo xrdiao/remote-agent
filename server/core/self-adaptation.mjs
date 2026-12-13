@@ -265,9 +265,14 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
 
   function workProgress(batch) {
     const read = Number.isSafeInteger(batch.firstReadAt);
+    const observedAt = read ? batch.firstReadAt : batch.readyAt;
+    const reviewAfter = Number.isSafeInteger(observedAt) ? observedAt + batchMaxWaitMs : undefined;
     return {
       processing_state: batch.completion ? 'results_received' : read ? 'work_batch_read' : 'awaiting_work',
-      batch: { ready_at: batch.readyAt, ...(read && { first_read_at: batch.firstReadAt }) },
+      batch: { ready_at: batch.readyAt, ...(read && { first_read_at: batch.firstReadAt }),
+        ...(!batch.completion && Number.isSafeInteger(reviewAfter) && {
+          review_after_at: reviewAfter, review_due: Date.now() >= reviewAfter,
+        }) },
     };
   }
 

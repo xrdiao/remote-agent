@@ -7,7 +7,7 @@ import test from 'node:test';
 import { addDevice, computerId } from '../../lib/auth.mjs';
 import { toolPayload, toolResult } from '../../lib/mcp-tool-result.mjs';
 import { hubUnknown } from '../../server/hub/protocol.mjs';
-import { fusionWorkerPeerTools, resolveFusionPeerGrants, fusionLocalTransferPath } from '../../server/fusion/peer-tools.mjs';
+import { fusionWorkerPeerTools, resolveFusionPeerGrants, fusionLocalTransferPath } from '../../server/fusion/hub-worker-tools.mjs';
 
 assert.equal(os.homedir(), process.env.RA_MCP_TEST_ROOT);
 const direct = '532b52ca61b868b5', hub = '4e2d673fa8976eeb', other = '0000000000000000';
@@ -29,7 +29,7 @@ function fixture(access, local, bothWrite = false, select = grants => grants) {
       calls.push({ input, scope });
       if (input.action === 'list_nodes') return toolResult({ nodes: devices.filter(row => input.params.targets.includes(row.computer_id))
         .map(row => ({ computer_id: row.computer_id, alias: row.name, online: true,
-          effective_access: scope === 'ra:read' ? 'read' : row.peer_access })) });
+          effective_access: scope === 'ra:read' ? 'read' : row.peer_access, peer_targets: [hub, other] })) });
       if (input.tool === 'ra_control') return hubUnknown(undefined, input);
       return toolResult({ state: 'SUCCEEDED', operation_id: 'original-receipt' });
     } };
@@ -44,6 +44,7 @@ test('Fusion Worker peer permission is the intersection of caller, task and curr
   const f = fixture('read');
   const listed = await f.invoke('ra_read', {action:'list_nodes'});
   assert.deepEqual(listed.nodes.map(({ computer_id, effective_access }) => [computer_id, effective_access]), [[direct, 'read'], [hub, 'read']]);
+  assert.deepEqual(listed.nodes[0].peer_targets, [hub]);
   const args = { target: direct, action: 'create_file', params: { client_request_id: 'test-original', path: 'proof.txt', content: 'fixture' } };
   assert.equal((await f.invoke('ra_control', args)).error, 'fusion_peer_read_only');
   assert.equal((await f.invoke('ra_read', { target: other, action: 'list_files' })).error, 'fusion_peer_not_authorized');

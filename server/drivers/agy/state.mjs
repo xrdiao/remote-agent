@@ -130,7 +130,7 @@ export class AgyRuntime extends AcpRuntime {
     if (!idValue(result?.sessionId) || this.sessions.has(result.sessionId))
       throw agyError('outcome_unknown', 'native_creation_identity_mismatch');
     const row = this.makeSession(client, { sessionId: result.sessionId, cwd: project, title: '', updatedAt: Date.now() }, result, [], tools);
-    this.emit('catalog');
+    this.emit('catalog', this.meta(row));
     return row;
   }
 
@@ -308,21 +308,26 @@ export class AgyRuntime extends AcpRuntime {
   onRequest(client, frame) { return this.requestPermission(client, frame); }
 
   requestPermission(client, row) {
-    if (client === this.client && receiveAcpElicitation(client, row, id => this.active.get(id), turn => {
+    const prompt = id => {
+      const turn = this.active.get(id);
+      // The active slot also reserves the session during the async send fence.
+      if (turn?.client === client && client.pending.get(turn.requestId)?.method === 'session/prompt') return turn;
+    };
+    if (client === this.client && receiveAcpElicitation(client, row, prompt, turn => {
       this.accept(turn);
       turn.nativeObservedAt = Date.now();
       this.changed(turn);
     })) return;
     if (client !== this.client || row.method !== 'session/request_permission') { client.reject(row.id, -32601); return; }
-    const turn = this.active.get(row.params?.sessionId), tool = row.params?.toolCall, options = row.params?.options;
-    if (!turn || turn.client !== client || !idValue(tool?.toolCallId) || !Array.isArray(options)
+    const turn = prompt(row.params?.sessionId), tool = row.params?.toolCall, options = row.params?.options;
+    if (!turn || !idValue(tool?.toolCallId) || !Array.isArray(options)
         || !options.length || options.length > 20 || options.some(option => !idValue(option?.optionId))
         || new Set(options.map(option => option.optionId)).size !== options.length) {
       client.respond(row.id, { outcome: { outcome: 'cancelled' } }); return;
     }
     const id = 'agy-perm-' + digest(JSON.stringify([client.generation, turn.requestId, row.id]));
     if (turn.pending.has(id)) return;
-    turn.pending.set(id, { id, kind: 'permission', requestId: row.id, toolUseId: tool.toolCallId,
+    turn.pending.set(id, { id, kind: 'permission', requestId: row.id, toolUseId: tool.toolCallId, sessionId: row.params.sessionId,
       title: String(tool.title || '').slice(0, 240),
       command: agyToolCommand(tool),
       options: options.map(option => ({

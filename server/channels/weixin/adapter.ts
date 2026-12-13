@@ -81,6 +81,7 @@ async function serve(){
  state.mailboxComputer??=c.mailbox_computer_id||node.computer_id;
  const gateway=new ConversationGateway({call,channelId,binding:{owner:a.owner,target:node.computer_id,
   computer_id:state.mailboxComputer,app:c.app,project_path:c.project_path,projects:c.projects,session_id:c.session_id,
+  new_task_approval_mode:c.new_task_approval_mode,
   platform:'weixin',name:c.name||'RA Weixin'},
   state,save:()=>writeJson(runtimeFile,state),
   send:async row=>{

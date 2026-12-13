@@ -107,7 +107,8 @@ export class CommandScheduler {
     const execute = () => this.#run(task, () => send ? this.#sends.run(send, () => this.#execute(task)) : this.#execute(task));
     if (imageAction) this.#imageActions.push({ task, execute });
     if (flag(route?.background, session, msg)) this.#enqueue(this.#queue, execute, msg);
-    else if (questions.has(msg.t)) this.#questions = this.#enqueue(Promise.all([this.#questions, this.#barrier]), execute, msg);
+    else if (questions.has(msg.t) || msg.t === 'click' && route?.native && msg.item?.startsWith?.('permission:'))
+      this.#questions = this.#enqueue(Promise.all([this.#questions, this.#barrier]), execute, msg);
     else if (task.switching) this.#barrier = this.#queue = this.#enqueue(Promise.all([this.#queue, this.#questions]), execute, msg);
     else this.#queue = this.#enqueue(this.#queue, execute, msg);
   }

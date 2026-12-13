@@ -716,10 +716,21 @@ test('independent OAuth and MCP sessions exchange durable mail without native ex
     const input = { session_key, computer_id: computer, app, name, client_request_id: id };
     return write(invoke, 'register_agent', input).then(async result => {
       assert.match(result.agent_id, /^[0-9a-f-]{36}$/);
+      assert.equal(result.identity_source, 'self_declared');
       assert.deepEqual(await write(invoke, 'register_agent', input), result);
       return { agent_id: result.agent_id, session_key };
     });
   };
+  for (const action of ['list_agent_sessions', 'pull_channel_notices']) {
+    const missing = await read(raw, action, {});
+    assert.deepEqual(missing.fields, ['agent_id', 'session_key']);
+    assert.match(missing.hint, /register_agent/);
+    assert.equal(missing.next_call.arguments.params.action, 'register_agent');
+  }
+  const missingComputer = await write(raw, 'register_agent', {
+    app: 'external', name: 'No computer', session_key: randomBytes(32).toString('hex'), client_request_id: 'missing-computer',
+  });
+  assert.deepEqual(missingComputer.fields, ['computer_id']);
   const one = await register(raw, source, 'codex', 'First', 'register');
   const another = await register(raw, source, 'gpt', 'Same principal', 'register');
   const two = await register(viaSdk, target, 'claude', 'Second', 'register');
@@ -859,6 +870,24 @@ test('independent OAuth and MCP sessions exchange durable mail without native ex
   const unread = await read(viaSdk, 'read_inbox', { ...two, after_cursor: history.next_cursor - 1 });
   assert.deepEqual(unread.messages.map(row => row.message_id), [whileOffline.message_id]);
   assert.equal((await read(raw, 'read_inbox', { ...one, direction: 'outbox' })).messages[0].state, 'read');
+  const waitingParams = { ...two, after_cursor: unread.next_cursor, wait_ms: 2000 };
+  const wrongOwner = await read(raw, 'read_inbox', waitingParams);
+  assert.equal(wrongOwner.error, 'agent_session_not_found');
+  let settled = false;
+  const pickup = read(viaSdk, 'read_inbox', waitingParams).finally(() => { settled = true; });
+  await delay(40);
+  assert.equal(settled, false, 'the empty inbox waits for its recipient');
+  const notice = await write(raw, 'send_agent_message', {
+    ...input, body: 'wake only this waiting inbox', client_request_id: 'wake-inbox',
+  });
+  const page = await Promise.race([pickup, delay(900).then(() => null)]);
+  assert(page, 'the committed message wakes the inbox before the timeout');
+  assert.deepEqual(page.messages.map(row => row.message_id), [notice.message_id]);
+  assert.equal(page.messages[0].delivered_at, null);
+  assert.equal(page.messages[0].read_at, null);
+  const empty = await read(viaSdk, 'read_inbox', { ...waitingParams, after_cursor: page.next_cursor, wait_ms: 20 });
+  assert.deepEqual(empty.messages, []);
+
   await hub.admin({ command: 'set-principal', args: [b.grant, JSON.stringify({ targets: [target] })] });
   const hidden = await read(raw, 'list_agent_sessions', one);
   assert(!hidden.agents.some(row => row.agent_id === two.agent_id));

@@ -22,7 +22,7 @@ import { publishSessionCleanup } from '../../lib/session-library.mjs';
 import { markFusionSubmitting, nativeStopId, nativeTerminalOf, recordNativeTerminal, runNativeEffect, runNativeStop } from './effects.mjs';
 import { confirmedFusionClose, fusionRouteCapabilities } from './provider-contract.mjs';
 import { acknowledgeCollaboration, collaborationInbox, workerCollaborationTools } from './collaboration.mjs';
-import { fusionWorkerPeerTools } from './peer-tools.mjs';
+import { fusionWorkerPeerTools } from './hub-worker-tools.mjs';
 import { hubDigest } from '../hub/protocol.mjs';
 import { executeHubWorker, hubWorkerCommands, hubWorkerEffect, hubWorkerRequest, hubWorkerTarget, verifyHubWorkerProject } from './hub-worker.mjs';
 

@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stripCode } from './js-code-mask.mjs';
 
-const publicModules = new Set(['driver', 'pwa', 'mcp', 'protocol', 'clients', 'peer', 'lifecycle', 'maintenance', 'receipts']
+const publicModules = new Set(['driver', 'pwa', 'mcp', 'protocol', 'clients', 'lifecycle', 'maintenance', 'receipts']
   .map(entry => 'server/core/' + entry + '.mjs'));
 const independentSqlite = new Set([
   'server/hub/storage.mjs', 'server/agent/task-diagnostics.mjs', 'server/control-log.mjs',
 ]);
 const retiredWriters = new Set(['tasks', 'operations', 'task-store', 'database', 'index',
-  'import-legacy', 'legacy-import-database', 'legacy-task-retention']
+  'import-legacy', 'legacy-import-database', 'legacy-task-retention', 'peer']
   .map(entry => 'server/core/' + entry + '.mjs'));
 const explicitReadOnlySqlite = new Set(['server/core/maintenance.mjs', 'server/drivers/devin/local-data.mjs']);
 const ownCorePath = new Set([

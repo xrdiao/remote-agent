@@ -424,8 +424,8 @@ async function checkNativePhotoCancellation(c, app) {
   c.equal(await c.b.read('desktopAttachments.length'), 0, '专用会话没有旧附件');
   c.equal(await c.b.read('text.value'), '', '专用会话没有旧草稿');
   const samples = projectPhotos(target.root), draft = c.marker + '-ATTACHMENTS-CANCEL';
-  const nativeReceipts = new Map();
-  const stopObserving = observeNativePhotoUploads(c.b, nativeReceipts);
+  const nativeReceipts = await c.b.read('lastChat?.nativeDetails === false') ? null : new Map();
+  const stopObserving = nativeReceipts && observeNativePhotoUploads(c.b, nativeReceipts);
   let actionError;
   try {
     await Promise.all(samples.map(file => fs.writeFile(file.file, file.bytes)));
@@ -437,7 +437,7 @@ async function checkNativePhotoCancellation(c, app) {
     throw error;
   } finally {
     try { await cleanupComposerPhotos(c, target, selection, samples, actionError, nativeReceipts); }
-    finally { stopObserving(); }
+    finally { stopObserving?.(); }
   }
 }
 

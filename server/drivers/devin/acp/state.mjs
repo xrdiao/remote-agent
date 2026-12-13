@@ -2,7 +2,8 @@ import { acpModeCategories, acpText as textOf, appendAcpUpdate, hasAcpToolProgre
   normalizeAcpSettings, rememberAcpTool } from '../../shared/acp-session-updates.mjs';
 import { acpPromptTerminalState, createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
 import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
-import { acpWaiting, observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
+import { acpPermissionReplyKey, acpWaiting, observeAcpPermissionProgress,
+  observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { acpProjectMismatch as mismatch, acpProjectDirectory as devinProject, acpSessionMetadata, AcpRuntime, readAcpDirectory } from '../../shared/acp-runtime.mjs';
 import os from 'node:os';
 import { timing } from '../../../task-timing.mjs';
@@ -157,12 +158,14 @@ export class DevinAcpRuntime extends AcpRuntime {
       _meta: { 'cognition.ai/persistOnCreate': true } });
     if (!nativeId(result?.sessionId)) throw acpError('outcome_unknown', 'native_creation_identity_mismatch');
     const exact = { ...binding, threadId: devinThread(result.sessionId), nativeSessionId: devinThread(result.sessionId) };
+    let created;
     try {
       await this.release(client, exact.threadId);
-      await this.exact(exact);
+      created = await this.exact(exact);
     } catch (cause) {
       throw acpError('outcome_unknown', 'native_creation_identity_mismatch', cause);
     }
+    this.emit('directory', created);
     return exact;
   }
 
@@ -326,11 +329,7 @@ export class DevinAcpRuntime extends AcpRuntime {
       turn.output = (turn.output + textOf([update.content])).slice(-32000);
     if (nativeId(update.toolCallId)) {
       rememberAcpTool(turn.tools, update);
-      const approval = turn.approvals.get(update.toolCallId);
-      if (approval && hasAcpToolProgress(update)) {
-        approval.resolve(update.toolCallId);
-        turn.approvals.delete(update.toolCallId);
-      }
+      if (hasAcpToolProgress(update)) observeAcpPermissionProgress(turn, update.toolCallId);
     }
     observeAcpElicitation(turn, update.sessionUpdate);
     appendAcpUpdate(turn.rows, update, replay);
@@ -349,9 +348,9 @@ export class DevinAcpRuntime extends AcpRuntime {
     const toolId = frame.params.toolCall?.toolCallId, options = frame.params.options, wireId = frame.id;
     const id = Number.isSafeInteger(wireId) ? 'acp-permission/' + acpWireKey(wireId) : wireId;
     if (!acpWireId(wireId) || typeof wireId === 'string' && !nativeId(wireId)) return;
-    if (turn?.client === client && turn.pending.has(id)) return;
+    if (turn?.client === client && (turn.pending.has(id) || turn.approvals.has(acpPermissionReplyKey(id, toolId)))) return;
     if (!turn || turn.client !== client || !this.owns(turn) || !nativeId(toolId)
-        || !Array.isArray(options) || options.length > 20 || options.some(row => !nativeId(row?.optionId))
+        || !Array.isArray(options) || !options.length || options.length > 20 || options.some(row => !nativeId(row?.optionId))
         || new Set(options.map(row => row.optionId)).size !== options.length) {
       client.respond(frame.id, { outcome: { outcome: 'cancelled' } });
       return;
@@ -360,11 +359,10 @@ export class DevinAcpRuntime extends AcpRuntime {
     const observed = tool?.rawInput?.command;
     const command = tool?.kind === 'execute' && typeof observed === 'string' && (editable === undefined || editable === observed)
       ? observed : undefined;
-    const choices = options.filter(row => ['allow_once','reject_once'].includes(row.kind));
-    if (!choices.length) return client.respond(wireId, { outcome: { outcome: 'cancelled' } });
     acceptAcpTurn(turn);
     turn.observedAt = Date.now();
-    turn.pending.set(id, { id, wireId, toolId, title: tool?.title || 'Devin', command, options: choices });
+    turn.pending.set(id, { id, wireId, toolId, sessionId: frame.params.sessionId,
+      title: tool?.title || String(frame.params.toolCall.title || 'Devin'), command, options });
     this.changed(turn);
   }
 
@@ -373,10 +371,10 @@ export class DevinAcpRuntime extends AcpRuntime {
     const kind = { once: 'allow_once', reject: 'reject_once' }[decision];
     const choices = request?.options?.filter(option => option.kind === kind);
     if (!turn.accepted || !this.owns(turn) || choices?.length !== 1 || !kind) throw refused('native_approval_not_current');
-    const proof = Promise.withResolvers();
-    turn.approvals.set(request.toolId, proof);
+    const proof = Promise.withResolvers(), key = acpPermissionReplyKey(id, request.toolId);
+    turn.approvals.set(key, { ...proof, toolId: request.toolId });
     try { turn.client.respond(request.wireId, { outcome: { outcome: 'selected', optionId: choices[0].optionId } }); }
-    catch (error) { turn.approvals.delete(request.toolId); throw error; }
+    catch (error) { turn.approvals.delete(key); throw error; }
     request.proof = proof.promise;
     turn.pending.delete(id);
     this.changed(turn);
@@ -409,7 +407,7 @@ export class DevinAcpRuntime extends AcpRuntime {
     if (turn.terminal) return;
     observeAcpElicitation(turn, reason);
     turn.terminal = true;
-    turn.finishedAt = Date.now();
+    turn.finishedAt = turn.observedAt = Date.now();
     turn.userIds = turn.rows.filter(row => row.role === 'user' && row.nativeId).map(row => row.nativeId);
     turn.state = state;
     turn.reason = reason;

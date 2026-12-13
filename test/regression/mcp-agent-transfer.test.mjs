@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, fork } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
+import { createHubAuthorityPolicy } from '../../server/hub/authority.mjs';
 import fs from 'node:fs';
 import { request } from 'node:https';
 import { createServer, request as httpRequest } from 'node:http';
@@ -172,7 +173,7 @@ async function authorize(http, store, scope) {
   assert.equal(token.status, 200);
   const grant = store.grants().find(row => row.client === client_id)?.id;
   assert(grant, 'OAuth pairing creates one Hub principal');
-  return { authorization: 'Bearer ' + token.json.access_token, grant };
+  return { authorization: 'Bearer ' + token.json.access_token, grant, client: client_id };
 }
 
 async function startNativeSubmitFixture(t) {
@@ -777,6 +778,42 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     return receipt.current_transfer?.state === transferState && receipt;
   }, 'Hub-routed ' + transferState);
 
+  await t.test('delegated transfer reads the originating node under the principal and target grants', async () => {
+    const { inbound, can_control_peers, peer_targets } = store.computer(src.id);
+    await setNode(src.id, { inbound: 'control', can_control_peers: true, peer_targets: [dst.id] });
+    try {
+      await until(async () => (await source.call('directory')).devices.some(row => row.computer_id === dst.id && row.peer_access === 'control'),
+        'origin is delegated control of only the receiving node');
+      const policy = createHubAuthorityPolicy(store, () => true);
+      const scope = 'ra:read ra:control';
+      const subject = { kind: 'principal', id: hubOperator.grant, client: hubOperator.client, scope };
+      const delegation = policy.issue(subject, src.id, scope);
+      assert.equal(policy.execution(delegation, src.id), undefined, "signed origin control");
+      assert.deepEqual(policy.delegated(delegation, { id: src.id, key: src.publicKey }, scope), subject, "signed origin delegation");
+      const request = {
+        computer_id: dst.id, action: 'transfer_file', tool: 'ra_control',
+        params: { ...intent('binary.dat', 'delegated-origin.dat'), source_path: sourceFile('binary.dat'),
+          client_request_id: randomUUID() },
+        delegation, task_scope: scope,
+      };
+      const accepted = await source.call('invoke', request);
+      assert.ok(accepted.operation_id && !accepted.error, JSON.stringify(accepted));
+      const done = await readStatus(invoke, accepted.operation_id, 'COMPLETED');
+      assert.equal(done.current_transfer.sha256, sha(small));
+      readBack('delegated-origin.dat', small);
+      assert.equal((await source.call('invoke', request)).operation_id, accepted.operation_id);
+
+      await setNode(src.id, { inbound: 'read' });
+      const denied = await source.call('invoke', { ...request, params: {
+        ...request.params, destination_path: 'delegated-denied.dat', client_request_id: randomUUID(),
+      } });
+      assert.equal(denied.error, 'authentication_required');
+      assert.equal(fs.existsSync(targetFile('delegated-denied.dat')), false);
+    } finally {
+      await setNode(src.id, { inbound, can_control_peers, peer_targets });
+    }
+  });
+
   await t.test('Hub transfer_file enforces both endpoint policies and recovers its original receipt after an HTTP disconnect', async () => {
     const params = { ...intent('binary.dat', 'hub-native.dat'), client_request_id: randomUUID() };
     await setNode(src.id, { inbound: 'off' });
@@ -791,7 +828,14 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert.equal(describeDenied.next_call, undefined);
     await setNode(dst.id, { inbound: 'control' });
     const args = { action: 'transfer_file', target: dst.id, params };
-    const lost = await dropHubResponse({ origin: issuer, ca: certificate, authorization: hubOperator.authorization }, 'ra_control', args);
+    await setNode(dst.id, { can_control_peers: false, peer_targets: [] });
+    let lost;
+    try {
+      lost = await dropHubResponse({ origin: issuer, ca: certificate, authorization: hubOperator.authorization }, 'ra_control', args);
+      assert.equal((await readStatus(invoke, lost.operation_id, 'COMPLETED')).current_transfer.sha256, sha(small));
+    } finally {
+      await setNode(dst.id, { can_control_peers: true, peer_targets: [src.id] });
+    }
     assert(lost.operation_id, JSON.stringify(lost));
     const done = await readStatus(invoke, lost.operation_id, 'COMPLETED');
     const recovered = await invoke({ target: dst.id, tool: 'ra_read', action: 'operation_status',

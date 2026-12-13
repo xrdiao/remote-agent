@@ -5,7 +5,7 @@ import { publishTaskEvent } from './task-events.mjs';
 import { sameNativeConversation } from '../session/identity.mjs';
 import { registerTaskApprovalOwnership, registerNativeTaskOwnership } from './task-ownership.mjs';
 
-export async function createRustTaskEvents(core) {
+export async function createRustTaskEvents(core, computerId) {
   let cursor = await core.request('delivery_head'), closed = false, busy = false;
   const readActive = async () => (await core.request('delivery_active_tasks'))
     .map(row => ({ ...row, taskId: row.id }));
@@ -14,8 +14,20 @@ export async function createRustTaskEvents(core) {
     if (occupancyError) throw occupancyError;
     return seats.filter(row => row.app === app);
   });
-  const detachOwnership = registerNativeTaskOwnership(binding =>
-    seats.some(row => sameNativeConversation(row, binding)));
+  const detachOwnership = registerNativeTaskOwnership(
+    binding => seats.some(row => sameNativeConversation(row, binding)),
+    async binding => {
+      const claimed = seats.filter(row => sameNativeConversation(row, binding));
+      const device = binding.deviceId;
+      // The terminal driver signal can precede the periodic Rust observation.
+      // Ask Core to observe the previous task for this same signed device.
+      await Promise.allSettled(claimed.filter(row => row.owner === device && row.project === binding.projectPath && computerId).map(row =>
+        core.request('get_task', { task_id: row.id, mcp_v3: true, authority: {
+          action: 'get_task', authorization_ref: 'paired-pwa', principal_id: 'pwa:' + device,
+          device_id: device, computer_id: computerId,
+        } })));
+      return (await readActive()).some(row => sameNativeConversation(row, binding));
+    });
   const detachApproval = registerTaskApprovalOwnership(binding =>
     seats.find(row => row.exclusiveApproval && sameNativeConversation(row, binding))?.id);
   const readPage = (pending, after) => core.request('delivery_list', { pending, after });

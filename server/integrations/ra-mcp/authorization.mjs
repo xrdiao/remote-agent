@@ -186,16 +186,19 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
       challenge:q.get('code_challenge'),exp:Date.now()+600000,request:null};
     transactions.set(id,tx);
     const nonce=crypto.randomBytes(16).toString('base64');
+    const openEnrollment = pairing
+      ? '请机主在 Hub 管理中选择 Agent，设置本次授权的电脑和权限并开启配对窗口。窗口开启后再点击申请授权。'
+      : '请在运行 Relay 的电脑上进入 RA 安装目录，运行 npm run pair -- --headless。保持窗口打开，再点击申请授权并核对验证码。';
     const markup='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RA MCP 配对</title></head>'+
     '<body style="font:16px system-ui;margin:5vh auto;max-width:520px;padding:24px;line-height:1.6">'+
     '<h2>配对 '+esc(c.name)+' 至 Remote Agent</h2>'+
     '<p>请机主开启授权窗口并核对本次申请。' +(pairing ? '批准入口在 Hub 管理。' : '批准入口在电脑终端或本机授权窗口。')+ '</p>'+
     '<p>申请权限：'+(scope.split(' ').includes('ra:control')?'控制 Agent、文件和终端':'只读访问')+'</p>'+
     '<form id="f"><button type="submit">申请授权</button></form><p id="s"></p>'+
-    '<script nonce="'+nonce+'">const tx='+JSON.stringify(id)+';const f=document.getElementById("f"),s=document.getElementById("s");'+
+    '<script nonce="'+nonce+'">const tx='+JSON.stringify(id)+';const openEnrollment='+JSON.stringify(openEnrollment)+';const f=document.getElementById("f"),s=document.getElementById("s");'+
     'f.addEventListener("submit",async e=>{e.preventDefault();'+
     'const r=await fetch("/oauth/consent",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({tx})});'+
-    'const x=await r.json();s.textContent=r.ok?"请机主核对并批准本次授权请求"+(x.confirmation?"，核对码："+x.confirmation:""):"授权失败："+x.error;'+
+    'const x=await r.json();s.textContent=r.ok?"请机主核对并批准本次授权请求"+(x.confirmation?"，核对码："+x.confirmation:""):x.error==="enrollment_not_open"?openEnrollment:"授权失败："+x.error;'+
     'if(r.ok){f.querySelector("button").disabled=true;poll();}});'+
     'async function poll(){const r=await fetch("/oauth/status?tx="+encodeURIComponent(tx));const x=await r.json();'+
     'if(x.state==="approved"&&x.redirect){location.assign(x.redirect);return;}'+

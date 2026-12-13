@@ -60,6 +60,11 @@ export function createHubAuthorityPolicy(store,connection,{oauthAllowed}={}) {
       const origin=store.computer(destination);
       return check(subject,source,'read',{source:destination,sourceKey:hubDigest(origin.public),online:false,live:true});
     }
+    // The signed invoke already checked the origin's key, the principal's
+    // control of the origin, and the origin's delegation to the receiver.
+    // Reading from that origin uses the principal's live source access.
+    if (subject.kind === 'principal' && source === payload.source)
+      return check(subject, source, 'read', { online: false, live: true });
     return check(subject,source,'read',options);
   }
   return {subjectFor,nodeSubject,check,issue,decode,delegated,execution,transfer};

@@ -2,7 +2,8 @@ import { acpChoice as choice, acpMessageRole, acpText as grokText, appendAcpUpda
   hasAcpToolProgress, normalizeAcpSettings } from '../../shared/acp-session-updates.mjs';
 import { acpPromptTerminalState, createAcpRoutingSettings, pruneAcpTurnHistory } from '../../shared/acp-records.mjs';
 import { acceptAcpTurn, acpProbeDetails, observeAcp, ownsAcpTurn } from '../../shared/acp-observation.mjs';
-import { observeAcpElicitation, receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
+import { acpPermissionReplyKey, observeAcpPermissionProgress, observeAcpElicitation,
+  receiveAcpElicitation } from '../../shared/acp-elicitation.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { acpProjectMismatch as mismatch, acpProjectDirectory as grokProject, acpSessionMetadata, AcpRuntime, readAcpDirectory } from '../../shared/acp-runtime.mjs';
@@ -151,8 +152,9 @@ export class GrokAcpRuntime extends AcpRuntime {
     if (!nativeGrokId(result?.sessionId)) throw unknown('native_creation_identity_mismatch');
     const id = prefix + result.sessionId;
     // Grok's native directory omits an empty session until its first prompt.
-    this.fresh.set(id, { id, cwd, client, rows: [], config: options(result), mcpServers, updatedAt: Date.now(), provisional: true });
-    this.emit('directory');
+    const created = { id, cwd, title: '', updatedAt: Date.now() };
+    this.fresh.set(id, { ...created, client, rows: [], config: options(result), mcpServers, provisional: true });
+    this.emit('directory', created);
     return { ...binding, threadId: id, nativeSessionId: result.sessionId };
   }
 
@@ -322,10 +324,7 @@ export class GrokAcpRuntime extends AcpRuntime {
     if (acpMessageRole[update.sessionUpdate] || update.sessionUpdate === 'tool_call') acceptAcpTurn(turn);
     if (update.sessionUpdate === 'agent_message_chunk')
       turn.output = (turn.output + grokText([update.content])).slice(-32000);
-    if (hasAcpToolProgress(update)) {
-      turn.approvals.get(update.toolCallId)?.resolve(update.toolCallId);
-      turn.approvals.delete(update.toolCallId);
-    }
+    if (hasAcpToolProgress(update)) observeAcpPermissionProgress(turn, update.toolCallId);
     observeAcpElicitation(turn, update.sessionUpdate);
     appendAcpUpdate(turn.rows, update, replay);
     turn.observedAt = Date.now();
@@ -347,21 +346,16 @@ export class GrokAcpRuntime extends AcpRuntime {
     // number and string identities, and answer the original wire ID.
     const id = Number.isSafeInteger(wireId) ? 'grok:' + key : requestIdValue(wireId)
       ? 'grok:s:' + createHash('sha256').update(wireId).digest('hex') : null;
+    if (turn?.client === client && (turn.pending.has(id) || turn.approvals.has(acpPermissionReplyKey(id, tool?.toolCallId)))) return;
     if (!turn || turn.client !== client || !this.owns(turn) || !id
-        || !toolIdValue(tool?.toolCallId) || !Array.isArray(list) || list.length > 20
-        || list.some(row => !requestIdValue(row?.optionId)) || new Set(list.map(row => row.optionId)).size !== list.length
-        || turn.pending.has(id)) {
-      client.respond(wireId, { outcome: { outcome: 'cancelled' } });
-      return;
-    }
-    const options = list.filter(row => ['allow_once', 'reject_once'].includes(row.kind));
-    if (!options.length) {
+        || !toolIdValue(tool?.toolCallId) || !Array.isArray(list) || !list.length || list.length > 20
+        || list.some(row => !requestIdValue(row?.optionId)) || new Set(list.map(row => row.optionId)).size !== list.length) {
       client.respond(wireId, { outcome: { outcome: 'cancelled' } });
       return;
     }
     acceptAcpTurn(turn);
-    turn.pending.set(id, { id, wireId, toolId: tool.toolCallId, title: String(tool.title || 'Grok Build'),
-      command: tool.kind === 'execute' && typeof tool.rawInput?.command === 'string' ? tool.rawInput.command : undefined, options });
+    turn.pending.set(id, { id, wireId, toolId: tool.toolCallId, sessionId: raw, title: String(tool.title || 'Grok Build'),
+      command: tool.kind === 'execute' && typeof tool.rawInput?.command === 'string' ? tool.rawInput.command : undefined, options: list });
     turn.observedAt = Date.now();
     this.changed(turn);
   }
@@ -380,10 +374,10 @@ export class GrokAcpRuntime extends AcpRuntime {
     const choices = request?.options?.filter(row => row.kind === kind);
     if (!this.owns(turn) || !turn.accepted || choices?.length !== 1 || !kind)
       throw refused('native_approval_not_current');
-    const progress = Promise.withResolvers();
-    turn.approvals.set(request.toolId, { ...progress, decision });
+    const progress = Promise.withResolvers(), key = acpPermissionReplyKey(id, request.toolId);
+    turn.approvals.set(key, { ...progress, decision, toolId: request.toolId });
     try { turn.client.respond(request.wireId, { outcome: { outcome: 'selected', optionId: choices[0].optionId } }); }
-    catch (error) { turn.approvals.delete(request.toolId); throw error; }
+    catch (error) { turn.approvals.delete(key); throw error; }
     turn.pending.delete(id);
     this.changed(turn);
     return { ...request, proof: progress.promise };
@@ -414,8 +408,8 @@ export class GrokAcpRuntime extends AcpRuntime {
     turn.userIds = turn.rows.filter(row => row.role === 'user' && row.nativeId).map(row => row.nativeId);
     if (state === 'failed' && !turn.accepted) turn.rows.pop();
     turn.pending.clear();
-    for (const [toolId, approval] of turn.approvals)
-      approval.resolve(state === 'cancelled' && !turn.cancelSent && approval.decision === 'reject' ? toolId : undefined);
+    for (const approval of turn.approvals.values())
+      approval.resolve(state === 'cancelled' && !turn.cancelSent && approval.decision === 'reject' ? approval.toolId : undefined);
     turn.approvals.clear();
     turn.acceptance.resolve(turn.accepted);
     this.changed(turn);

@@ -6,6 +6,7 @@ import { DEVIN_ACP, DEVIN_ACP_WINDOW } from './acp/client.mjs';
 import { devinAcp, devinAcpBinding, devinSessionStatus } from './acp/state.mjs';
 import { devinAcpDriver } from './acp/driver.mjs';
 import { manageAcpSession, previewAcpSession } from '../shared/acp-session-actions.mjs';
+import { acpPwaInteraction } from '../shared/acp-elicitation.mjs';
 
 const backend = { transport: DEVIN_ACP, transportLabel: 'ACP' };
 let catalog = [], inFlight, refreshedAt = 0, revision = 0;
@@ -20,9 +21,21 @@ const refresh = () => {
   inFlight ||= devinAcp.list().then(commit, () => commit([])).finally(() => { inFlight = null; });
   return inFlight;
 };
-devinAcp.on('directory', () => { revision++; refreshedAt = 0; });
+devinAcp.on('directory', created => {
+  revision++;
+  refreshedAt = 0;
+  if (created) catalog = [...catalog.filter(row => row.id !== created.id), created];
+});
 
-function collect({ selection, selectedThread, excluded, projectId, api }) {
+devinAcp.on('change', (binding, turn) => {
+  if (!turn.terminal) return;
+  revision++;
+  refreshedAt = 0;
+  catalog = catalog.map(row => row.id === binding.threadId && row.cwd === binding.projectPath
+    ? { ...row, state: undefined, busy: false, waiting: '' } : row);
+});
+
+function collect({ deviceId, selection, selectedThread, excluded, projectId, api }) {
   const { home } = safeHomePath(), library = readLibrary().devin || {};
   for (const row of catalog) {
     if (selection && row.id !== selectedThread || !projectPathAllowed(row.cwd, home) || excluded?.sessions?.has(fusionSessionKey('devin', row.id, DEVIN_ACP_WINDOW))) continue;
@@ -31,10 +44,16 @@ function collect({ selection, selectedThread, excluded, projectId, api }) {
     const local = turn?.binding.projectPath === row.cwd;
     const saved = library[row.id];
     if (row.archived || saved?.archived || saved?.deleted) continue;
+    const interaction = acpPwaInteraction(devinAcpBinding(deviceId, row.cwd, row.id), turn).status;
+    // The daemon's directory state carries no permission/question ID or owner.
+    const status = local ? { busy: !turn.terminal && !interaction.waiting, statusKnown: true } : devinSessionStatus(row);
+    const external = !local && row.held && row.state === 'waiting';
     const win = { win: 'devin', app: 'devin', windowId: DEVIN_ACP_WINDOW, host: '', workspace: row.cwd, projectId: key, project: path.basename(row.cwd) };
     api.windows.push(win);
     api.sessions.push({ ...win, ...backend, threadId: row.id, title: row.title || 'Devin',
-      ...devinSessionStatus(row, local ? turn : null), observedAt: local ? turn.observedAt : refreshedAt,
+      ...status, ...interaction,
+      ...(external && { interactionUnavailable: 'other_owner' }),
+      observedAt: local ? turn.observedAt : refreshedAt,
       routeReason: local ? 'devin_acp_writer' : row.held ? 'devin_acp_external_writer' : 'devin_acp_directory',
       lastUsed: row.updatedAt, actions: [],
     });

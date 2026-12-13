@@ -15,6 +15,7 @@ const { createDevinContextReader } = await import('../../server/drivers/devin/ac
 const { createGrokContextReader } = await import('../../server/drivers/cursor/acp/context.mjs');
 const { grokBinding } = await import('../../server/drivers/cursor/acp/state.mjs');
 const { createAcpWindowUi } = await import('../../server/drivers/shared/acp-window-ui.mjs');
+const { acpPwaInteraction } = await import('../../server/drivers/shared/acp-elicitation.mjs');
 const { acpProjectChanges } = await import('../../server/drivers/shared/acp-workspace.mjs');
 const { FusionAgent } = await import('../../server/fusion/agent.mjs');
 const { createDevinFusion } = await import('../../server/drivers/devin/fusion-acp.mjs');
@@ -29,6 +30,8 @@ const { buildFilePreview } = await import('../../server/file-preview.mjs');
 const { resolveRoute } = await import('../../server/routes.mjs');
 const { manageOverviewSession } = await import('../../server/overview-actions.mjs');
 const { overviewSnapshot } = await import('../../server/overview.mjs');
+const { createRustTaskEvents } = await import('../../server/core/rust-events.mjs');
+const { assertFreshNativeSessionUnclaimedByTask } = await import('../../server/core/driver.mjs');
 
 const root = await fs.mkdtemp(path.join(homedir(), 'workspace-'));
 const other = await fs.mkdtemp(path.join(homedir(), 'unrelated-'));
@@ -42,7 +45,7 @@ test('Devin default PWA and MCP creation use ACP with a canonical backend addres
   assert.equal(plan.binding.windowId, 'backend');
 });
 
-function viewFixture(app, { history, availability, readContext, submitted, live = false, makeBinding, threadId = thread } = {}) {
+function viewFixture(app, { history, availability, readContext, submitted, approve, live = false, makeBinding, threadId = thread } = {}) {
   const trace = [], active = new Map(), events = new EventEmitter(), frames = new EventEmitter();
   const client = new EventEmitter();
   client.ping = payload => queueMicrotask(() => client.emit('pong', payload));
@@ -53,6 +56,7 @@ function viewFixture(app, { history, availability, readContext, submitted, live 
     startView: () => ({ available: true, capabilities: { promptCapabilities: { image: availability !== false } } }), renderImages: true,
     unsupported: () => { throw Error('unsupported'); }, labels: {}, readContext,
     driver: {
+      control: { approve },
       events: { subscribe(fn) { events.on('turn', fn); return () => events.off('turn', fn); } },
       session: {
         listSessions: async () => [{ id: threadId, cwd: root }],
@@ -81,8 +85,104 @@ function viewFixture(app, { history, availability, readContext, submitted, live 
     }
     assert.fail('expected context frame');
   }
-  return { ui, view, trace, events, waitForFrame, send: (type, message = {}) => ui.routes[type].call(view, message) };
+  return { ui, view, trace, active, events, waitForFrame, send: (type, message = {}) => ui.routes[type].call(view, message) };
 }
+
+test('ACP conversation and overview project the same exact pending request and reject stale approval cards', async () => {
+  const calls = [];
+  const { ui, view, trace, active, send } = viewFixture('devin', {
+    async approve(binding, approval) {
+      calls.push({ binding, ...approval });
+      return { nativeProgressId: 'tool-one' };
+    },
+  });
+  const binding = devinAcpBinding(device, root, thread);
+  const request = { id: 'reused', wireId: 17, sessionId: 'owned', kind: 'permission', toolId: 'tool-one', title: 'Native action',
+    options: [{ optionId: 'exact', kind: 'allow_once' }, { optionId: 'other', kind: 'reject_once' }] };
+  const turn = { binding, requestId: 'turn-1', client: { generation: 'generation-one' },
+    pending: new Map([[request.id, request]]) };
+  active.set(thread, turn);
+  await ui.attach.call(view, { project: { root }, threadId: thread });
+  await send('refresh');
+  const chat = trace.at(-1).chat, card = chat.items.find(item => item.kind === 'permission');
+  assert.equal(chat.waiting, 'approval');
+  assert.deepEqual(chat.nativeInteraction, acpPwaInteraction(binding, turn).status.nativeInteraction);
+  assert.deepEqual(card.actions, ['once', 'reject']);
+  for (const unowned of [{ ...binding, deviceId: 'different-device' }, { ...binding, projectPath: other },
+    { ...binding, threadId: 'other-thread' }]) {
+    const state = acpPwaInteraction(unowned, turn).status;
+    assert.equal(state.waiting, '');
+    assert.equal(state.nativeInteraction, undefined);
+  }
+  const click = { sel: view.selectionKey(), item: card.i, actionId: 'once' };
+  active.set(thread, { ...turn, requestId: 'turn-2' });
+  await assert.rejects(send('click', click), /审批已结束/);
+  assert.equal(calls.length, 0);
+  await send('refresh');
+  const replacement = trace.at(-1).chat.items.find(item => item.kind === 'permission');
+  await send('click', { ...click, item: replacement.i });
+  assert.equal(calls[0].requestId, request.id);
+  assert.equal(calls[0].turn.requestId, 'turn-2');
+  assert.equal(trace.at(-1).nativeProgressId, 'tool-one');
+  assert.equal(acpPwaInteraction(binding, { ...turn, terminal: true }).status.waiting, '');
+  const unsupported = { ...request, options: [{ optionId: 'persistent', kind: 'allow_always' }] };
+  assert.deepEqual(acpPwaInteraction(binding, { ...turn, pending: new Map([[request.id, unsupported]]) }).status,
+    { waiting: '', waitingText: '', interactionUnavailable: 'native_options' });
+});
+
+test('ACP send refreshes the paired owner’s exact prior task before relying on a stale occupancy snapshot', async t => {
+  const binding = devinAcpBinding(device, root, thread);
+  const holder = { app: 'devin', windowId: 'backend', threadId: thread, owner: device, project: root, id: 'previous-task' };
+  let active = [holder];
+  const calls = [];
+  const events = await createRustTaskEvents({
+    async request(method, input) {
+      if (method === 'delivery_head') return 0;
+      if (method === 'delivery_list') return { cursor: 0, events: [] };
+      if (method === 'delivery_active_tasks') return active;
+      assert.equal(method, 'get_task');
+      calls.push(input);
+      assert.equal(input.authority.device_id, device);
+      assert.equal(input.authority.authorization_ref, 'paired-pwa');
+      assert.equal(input.task_id, holder.id);
+      active = [];
+      return { task: { state: 'COMPLETED' } };
+    },
+  }, 'fixture-computer');
+  t.after(() => events.close());
+  await assert.rejects(assertFreshNativeSessionUnclaimedByTask({ ...binding, deviceId: 'other-device' }), /native_session_claimed/);
+  await assert.rejects(assertFreshNativeSessionUnclaimedByTask({ ...binding, projectPath: other }), /native_session_claimed/);
+  assert.equal(calls.length, 0);
+  await assertFreshNativeSessionUnclaimedByTask(binding);
+  assert.equal(calls.length, 1);
+});
+
+test('Devin directory waiting is distinct from the paired owner’s actionable approval', t => {
+  const id = 'acp/devin-cli/externally-held';
+  const target = { win: 'devin', windowId: 'backend', threadId: id };
+  const read = owner => overviewSnapshot(owner, target, null, { rememberStatus: false }).sessions[0];
+  devinAcp.emit('directory', { id, cwd: root, state: 'waiting', held: true });
+  assert.equal(read(device).waiting, '');
+  assert.equal(read(device).interactionUnavailable, 'other_owner');
+  assert.equal(read(device).nativeInteraction, undefined);
+
+  const binding = devinAcpBinding(device, root, id);
+  const permission = { id: 'exact', wireId: 17, sessionId: 'externally-held', kind: 'permission',
+    title: 'Native action', options: [{ optionId: 'once', kind: 'allow_once' }] };
+  const turn = { binding, requestId: 'exact-turn', observedAt: Date.now(), pending: new Map([[permission.id, permission]]) };
+  devinAcp.active.set(id, turn);
+  t.after(() => devinAcp.active.delete(id));
+  assert.equal(read(device).waiting, 'approval');
+  assert.equal(read(device).nativeInteraction.approval.requestId, permission.id);
+  assert.equal(read('other-device').waiting, '');
+  assert.equal(read('other-device').interactionUnavailable, 'other_owner');
+
+  turn.terminal = true;
+  devinAcp.emit('change', binding, turn);
+  devinAcp.active.delete(id);
+  assert.equal(read(device).waiting, '');
+  assert.equal(read(device).interactionUnavailable, undefined);
+});
 
 test('shared Devin and Grok ACP PWA browse, edit and find project files without CDP', async () => {
   const run = promisify(execFile);
@@ -138,6 +238,29 @@ test('ACP reports a claimed native session without replacing the current binding
   await assert.rejects(ui.attach.call(view, { project: { root }, threadId: thread }), { code: 'native_session_claimed' });
   assert.equal(view.sel, 0);
   assert.equal(trace.some(row => row.t === 'attached'), false);
+});
+
+test('ACP resolves cross-project attaches and keeps each acknowledged draft with its original session', async () => {
+  const { ui, view, trace, send } = viewFixture('devin', {
+    history: async binding => {
+      assert.equal(binding.projectPath, root);
+      return { rows: [], config: {} };
+    },
+  });
+  const attach = request => ui.attach.call(view, request);
+  const read = async () => { await send('draft'); return trace.at(-1); };
+  await attach({ project: { root: other } });
+  await send('draft', { text: 'draft in the other project' });
+  await attach({ threadId: thread });
+  assert.equal(view.nativeProject, root);
+  assert.equal((await read()).read, false);
+  await send('draft', { text: 'draft in the native session' });
+  await attach({ project: { root: other } });
+  assert.equal((await read()).text, 'draft in the other project');
+  await attach({ threadId: thread });
+  assert.equal((await read()).text, 'draft in the native session');
+  await send('send', { text: 'draft in the native session', requestId: 'confirm-native-draft' });
+  assert.equal((await read()).text, '');
 });
 
 test('prefixed Grok and Devin sessions deliver real context readers through attach, usage and terminal updates', async t => {

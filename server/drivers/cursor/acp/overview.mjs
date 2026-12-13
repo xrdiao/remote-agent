@@ -1,4 +1,4 @@
-import { acpWaiting } from '../../shared/acp-elicitation.mjs';
+import { acpPwaInteraction } from '../../shared/acp-elicitation.mjs';
 import { fusionSessionKey } from '../../../../lib/session-library.mjs';
 import path from 'node:path';
 import { readLibrary } from '../../../../lib/session-library.mjs';
@@ -9,15 +9,28 @@ import { grokAcp, grokBinding } from './state.mjs';
 import { grokDriver } from './driver.mjs';
 import { manageAcpSession, previewAcpSession } from '../../shared/acp-session-actions.mjs';
 
-let catalog = [], refreshing, refreshedAt = 0;
+let catalog = [], refreshing, refreshedAt = 0, revision = 0;
 async function refresh() {
   if (Date.now() - refreshedAt < 3000) return refreshing;
-  refreshing ||= grokAcp.list().then(rows => { catalog = rows; }, () => { catalog = []; })
-    .finally(() => { refreshedAt = Date.now(); refreshing = null; });
+  const requested = revision;
+  const commit = rows => {
+    if (requested !== revision) return;
+    catalog = rows;
+    refreshedAt = Date.now();
+  };
+  refreshing ||= grokAcp.list().then(commit, () => commit([])).finally(() => { refreshing = null; });
   return refreshing;
 }
-grokAcp.on('directory', () => { refreshedAt = 0; });
-grokAcp.on('change', (_binding, _turn, terminal) => { if (terminal) refreshedAt = 0; });
+grokAcp.on('directory', created => {
+  revision++;
+  refreshedAt = 0;
+  if (created) catalog = [...catalog.filter(row => row.id !== created.id), created];
+});
+grokAcp.on('change', (_binding, _turn, terminal) => {
+  if (!terminal) return;
+  revision++;
+  refreshedAt = 0;
+});
 
 export const grokOverview = {
   refresh, settle: refresh,
@@ -30,7 +43,7 @@ export const grokOverview = {
     if (session.transport !== GROK_TRANSPORT) return;
     return manageAcpSession(grokDriver, grokBinding(device, session.workspace, session.threadId), action, name);
   },
-  collect({ selection, selectedThread, excluded, projectId, api, selectionMatches }) {
+  collect({ deviceId, selection, selectedThread, excluded, projectId, api, selectionMatches }) {
     if (!selectionMatches(selection, 'cursor', GROK_WINDOW)) return;
     const home = safeHomePath().home, library = readLibrary().cursor || {};
     const projects = new Map();
@@ -43,12 +56,13 @@ export const grokOverview = {
         projectId: key, project: path.basename(row.cwd) };
       projects.set(key, window);
       const turn = grokAcp.active.get(row.id);
-      const active = turn?.binding.projectPath === row.cwd && !turn.terminal;
+      const local = turn?.binding.projectPath === row.cwd;
+      const active = local && !turn.terminal;
       api.sessions.push({ ...window, threadId: row.id, title: row.title || 'Grok Build',
         transport: GROK_TRANSPORT, transportLabel: 'Grok ACP',
         routeReason: active ? 'grok_acp_writer' : 'grok_acp_directory',
-        busy: !!active, ...acpWaiting(active ? turn : null),
-        statusKnown: !!turn, observedAt: turn?.observedAt || refreshedAt, actions: [], lastUsed: row.updatedAt,
+        busy: !!active, ...acpPwaInteraction(grokBinding(deviceId, row.cwd, row.id), turn).status,
+        statusKnown: !!local, observedAt: local ? turn.observedAt : refreshedAt, actions: [], lastUsed: row.updatedAt,
       });
     }
     api.windows.push(...projects.values());

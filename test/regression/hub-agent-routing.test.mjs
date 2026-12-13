@@ -243,6 +243,77 @@ test('long poll wakes for authorized events and hides events after a policy chan
   assert.equal(toolPayload(mismatch).next_call.name, 'ra_control');
 });
 
+test('node details project outbound targets through the caller and delegated visibility', async t => {
+  const { store, enroll } = fixture(t);
+  const hidden = 'cccccccccccccccc';
+  const allowed = 'dddddddddddddddd';
+  await enroll(source, { alias: 'origin', inbound: 'control', can_control_peers: true,
+    peer_targets: ['worker', 'visible-peer', hidden] });
+  await enroll(target, { alias: 'worker', inbound: 'control', can_control_peers: true,
+    peer_targets: [hidden, 'hidden-peer', 'tag:hidden', 'tag:shared'] });
+  await enroll(hidden, { alias: 'hidden-peer', inbound: 'control', tags: ['hidden', 'shared'] });
+  await enroll(allowed, { alias: 'visible-peer', inbound: 'control', tags: ['shared'] });
+  const scope = 'ra:read ra:control';
+  const principal = await enrollFixture(store, 'agent', 'node-visibility-agent', {
+    scope: 'control', targets: ['origin', 'worker', 'visible-peer'],
+  }, { label: 'node-visibility-agent', scope });
+  const router = createHubRouter(store, id => id === allowed ? undefined : { capabilities: {} });
+  const call = (params, target) => router.dispatch({ device: { id: principal.id }, scope }, 'ra_read',
+    { action: 'list_nodes', params, ...(target && { target }) }, { authorized: () => true }).then(toolPayload);
+  for (const output of [await call({ detail: true }), await call({}, 'worker'), await call({ targets: ['worker'] })]) {
+    assert.deepEqual(output.nodes.find(row => row.computer_id === target).peer_targets, [allowed]);
+    assert.doesNotMatch(JSON.stringify(output), /cccccccccccccccc|hidden-peer|tag:hidden/);
+  }
+  const identity = { kind: 'principal', id: principal.id, client: store.grant(principal.id).client, scope };
+  const peer = await router.dispatchPeer({ id: source, key: store.computer(source).public }, {
+    computer_id: target, tool: 'ra_read', action: 'list_nodes', params: { detail: true },
+    delegation: router.authority.issue(identity, source, scope), task_scope: scope,
+  }, () => true).then(toolPayload);
+  assert.deepEqual(peer.nodes[0].peer_targets, [allowed]);
+  assert.doesNotMatch(JSON.stringify(peer), /cccccccccccccccc|hidden-peer|tag:hidden/);
+  assert.deepEqual(router.nodeViews(store.cli, true, [store.computer(target)])[0].peer_targets,
+    [hidden, 'hidden-peer', 'tag:hidden', 'tag:shared']);
+});
+
+test('cluster capability and task queries preserve per-node readiness and caller scope', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(source, { alias: 'origin', inbound: 'control' });
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const scope = 'ra:read ra:control';
+  const principal = await enrollFixture(store, 'agent', 'cluster-read-agent', {
+    scope: 'control', targets: ['*'],
+  }, { label: 'cluster-read-agent', scope });
+  const peer = {
+    busy: () => false,
+    snapshot: { observed_at: Date.now(), agents: [{ app: 'opencode', ready: true }] },
+    build: { package_version: '1.0.0', source: 'server_source_snapshot', sha256: 'a'.repeat(64),
+      release_commit: 'b'.repeat(40) },
+    capabilities: { ra_read: ['list_tasks', 'list_app_capabilities'], ra_control: [] },
+    async request(frame) {
+      return { result: hubPacket(frame.arguments.action === 'list_tasks'
+        ? { matched: 0, complete: true, tasks: [], capacity: [{ app: 'codex', limit: 3, remaining_slots: 3 }] }
+        : { apps: { codex: { available: false } }, partial: false }) };
+    },
+  };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const call = (action, params, target) => router.dispatch({ device: { id: principal.id }, scope }, 'ra_read',
+    { action, params, ...(target && { target }) }, { authorized: () => true }).then(toolPayload);
+  const nodes = await call('list_nodes', {});
+  assert.match(nodes.hub_build.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(nodes.nodes.find(row => row.computer_id === target).build.release_commit, 'b'.repeat(40));
+  assert.equal(nodes.nodes.find(row => row.computer_id === source).build, undefined);
+  const catalog = await call('list_app_capabilities', { app: 'codex' });
+  assert.equal(catalog.nodes.find(row => row.computer_id === target).apps.codex.available, false);
+  assert.equal(catalog.nodes.find(row => row.computer_id === source).state, 'target_offline');
+  assert.equal(catalog.partial, true);
+  const rows = await call('list_tasks', { app: 'codex' });
+  const worker = rows.nodes.find(row => row.computer_id === target);
+  assert.equal(worker.scope, 'caller_only');
+  assert.deepEqual(worker.capacity, [{ app: 'codex', ready: false, limit: 3, remaining_slots: null }]);
+  assert.equal((await call('list_tasks', {}, 'worker')).scope, 'caller_only');
+  assert.equal((await call('list_app_capabilities', { app: 'codex', include_models: true })).error, 'target_required');
+});
+
 test('peer_invoke intersects original principal, source-node policy, task scope and target inbound policy', async t => {
   const { store, enroll } = fixture(t);
   await enroll(source, { alias: 'origin', inbound: 'control', can_control_peers: true, peer_targets: ['worker'] });

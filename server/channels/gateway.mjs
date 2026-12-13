@@ -12,6 +12,14 @@ const attention = new Set(['task.question_required', 'task.approval_required', '
 const finalEvent = new Set(['task.completed', 'task.failed', 'task.cancelled']);
 const clip = value => String(value ?? '').slice(0, 3200);
 
+function pendingEntry(computer, task) {
+  const url = new URL('https://xrdiao.github.io/remote-agent/');
+  const { app, thread_id: threadId, window_id: windowId, project: root } = task;
+  if (/^[a-f0-9]{16}$/.test(computer) && app && threadId && root && (windowId === 'backend' || windowId === root))
+    url.hash = new URLSearchParams({ win: JSON.stringify({ computer, win: app, windowId, threadId, project: { root } }) });
+  return url.href;
+}
+
 export class ConversationGateway {
   #tail = Promise.resolve();
   #pump;
@@ -161,7 +169,8 @@ export class ConversationGateway {
     let receipt;
     try {
       receipt = await submitChannelTurn({
-        call: this.call, channelId: this.channelId, binding: { ...turn.route, owner: this.binding.owner },
+        call: this.call, channelId: this.channelId, binding: { ...turn.route, owner: this.binding.owner,
+          new_task_approval_mode: this.binding.new_task_approval_mode },
         message: { sender: this.binding.owner, id: turn.id, text: turn.prompt },
         continuation: this.state.routes[routeId(turn.route)],
       });
@@ -224,7 +233,10 @@ export class ConversationGateway {
     } else if ((event && attention.has(event.data.name) || !event) && view.pending) {
       const id = channelRequestId(this.channelId, 'attention', JSON.stringify([task.id, view.pending]));
       if (id === task.attention) return;
-      await this.#deliver({ messageId: id, kind: 'task', text: '需要你处理。\n' + JSON.stringify(view.pending) });
+      await this.#deliver({ messageId: id, kind: 'task', text:
+        '需要人工处理。任务 ID：' + task.id + (view.thread_id ? '。会话 ID：' + view.thread_id : '')
+        + '。原生请求：' + JSON.stringify(view.pending)
+        + '\n请在已授权 PWA 中打开对应会话，核对原生请求后再决定：\n' + pendingEntry(task.target, view) });
       task.attention = id;
       await this.#forget(id);
     }

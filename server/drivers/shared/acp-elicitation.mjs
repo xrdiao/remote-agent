@@ -44,13 +44,42 @@ function acpInteractionIdentity(turn, row) {
     turnId: turn.receiptTurnId || turn.requestId };
 }
 
-export function acpNativeInteraction(turn) {
-  const rows = pendingRows(turn);
-  const question = rows.find(row => row.kind === 'question' && !row.submitted)
-    || rows.find(row => row.kind === 'question');
-  const approval = !question && rows.find(isPermission);
-  return { ...(question && { question: acpInteractionIdentity(turn, question) }),
-    ...(approval && { approval: acpInteractionIdentity(turn, approval) }) };
+export function acpPwaInteraction(binding, turn) {
+  const sameSession = turn && turn.binding.threadId === binding.threadId && turn.binding.projectPath === binding.projectPath;
+  const rows = pendingRows(sameSession ? turn : null);
+  const owned = sameSession && turn.binding.deviceId === binding.deviceId;
+  const questions = owned ? rows.filter(row => row.kind === 'question') : [];
+  const approvals = owned ? rows.filter(row => isPermission(row) && acpPermissionOptions(row).length) : [];
+  const question = questions.find(row => !row.submitted) || questions[0];
+  const approval = approvals[0];
+  const waiting = question || approval;
+  return {
+    status: {
+      waiting: question ? 'q:' : approval ? 'approval' : '',
+      waitingText: (question ? questions : approvals).map(row => row.command || row.title).filter(Boolean).join('\n'),
+      ...(waiting && { nativeInteraction: {
+        ...(question && { question: acpInteractionIdentity(turn, question) }),
+        ...(approval && { approval: acpInteractionIdentity(turn, approval) }),
+      } }),
+      ...(rows.length && !waiting && { interactionUnavailable: owned ? 'native_options' : 'other_owner' }),
+    },
+    approvals,
+    owned,
+  };
+}
+
+export function acpPermissionCardId(turn, request) {
+  const scoped = createHash('sha256').update(JSON.stringify([
+    turn.client.generation, turn.binding.threadId, turn.requestId, request.id, request.toolId ?? request.toolUseId,
+  ])).digest('hex');
+  return 'permission:' + scoped;
+}
+
+export const acpPermissionReplyKey = (id, toolId) => JSON.stringify([id, toolId]);
+
+export function observeAcpPermissionProgress(turn, toolId) {
+  for (const approval of turn.approvals.values())
+    if (approval.toolId === toolId) approval.resolve(toolId);
 }
 
 export function prepareAcpFusionQuestion(runtime, turn, ref, action) {

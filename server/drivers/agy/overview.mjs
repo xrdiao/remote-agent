@@ -1,4 +1,4 @@
-import { acpWaiting } from '../shared/acp-elicitation.mjs';
+import { acpWaiting, acpPwaInteraction } from '../shared/acp-elicitation.mjs';
 import { manageAcpSession } from '../shared/acp-session-actions.mjs';
 import { agyBinding } from './driver.mjs';
 import path from 'node:path';
@@ -9,11 +9,19 @@ import { AGY, AGY_TRANSPORT, agy } from './state.mjs';
 import { agyDriver } from './ui.mjs';
 import { DESKTOP, DESKTOP_WINDOW, agyDesktop, agyDesktopDriver, desktopBinding } from './desktop/runtime.mjs';
 
-let catalog = [], read, last = 0;
+let catalog = [], read, last = 0, revision = 0;
+agy.on('catalog', created => {
+  revision++;
+  last = 0;
+  if (created) catalog = [...catalog.filter(row => row.transport !== AGY_TRANSPORT || row.sessionId !== created.sessionId),
+    { ...created, transport: AGY_TRANSPORT }];
+});
 function refreshAgyOverview() {
   if (read) return read;
   if (Date.now() - last < 5000) return Promise.resolve();
+  const requested = revision;
   read = Promise.allSettled([agyDriver.session.listSessions(), agyDesktopDriver.runtime.discover()]).then(([acp, desktop]) => {
+    if (requested !== revision) return;
     const native = desktop.status === 'fulfilled' ? desktop.value : { projects: [], rows: [] };
     const rows = [...(acp.value || []).map(row => ({ ...row, transport: AGY_TRANSPORT })),
       ...native.rows.map(row => ({ ...row, transport: DESKTOP })),
@@ -21,7 +29,8 @@ function refreshAgyOverview() {
 
     const { home } = safeHomePath();
     catalog = rows.filter(row => projectPathAllowed(row.cwd, home));
-  }, () => { catalog = []; }).finally(() => { read = null; last = Date.now(); });
+    last = Date.now();
+  }).finally(() => { read = null; });
   return read;
 }
 export const agyOverview = {
@@ -40,7 +49,7 @@ export const agyOverview = {
     catalog = catalog.filter(item => item.transport !== DESKTOP || item.sessionId !== row.threadId || item.cwd !== row.workspace);
     return { ...result, ok: true };
   },
-  collect({ selectedThread, headless, selection, api, selectionMatches, excluded }) {
+  collect({ deviceId, selectedThread, headless, selection, api, selectionMatches, excluded }) {
     if (!headless && !selection) return;
     const projects = new Map();
     for (const row of selectedThread ? catalog.filter(row => row.sessionId === selectedThread) : catalog) {
@@ -57,9 +66,9 @@ export const agyOverview = {
       const turn = desktop ? undefined : agy.active.get(row.sessionId);
       const native = agyDesktop.active;
       const pending = desktop && native?.binding.threadId === row.sessionId && native.binding.projectPath === row.cwd ? native : turn;
-      const wait = acpWaiting(pending?.binding.projectPath === row.cwd ? pending : null);
+      const wait = desktop ? acpWaiting(pending) : acpPwaInteraction(agyBinding(deviceId, row.cwd, row.sessionId), turn).status;
       api.sessions.push({ ...project, threadId: row.sessionId, title: row.title || 'Antigravity',
-        busy: desktop ? row.busy : Boolean(turn), waiting: wait.waiting || (desktop && row.waiting ? 'approval' : ''),
+        busy: desktop ? row.busy : Boolean(turn && !turn.terminal), ...wait, waiting: wait.waiting || (desktop && row.waiting ? 'approval' : ''),
         waitingText: wait.waitingText || row.waitingText || '',
         statusKnown: desktop || Boolean(turn?.accepted), lastUsed: row.updatedAt, actions: [] });
     }

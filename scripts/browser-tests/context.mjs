@@ -193,7 +193,7 @@ export class Context {
         {app:currentApp,windowId,threadId} : null;
       // Official preflight captures the old page before its update. A page without the status filter shows all sessions.
       const status=Object.hasOwn(ovS, 'status') ? ovS.status : 'total';
-      return {computer,view:{conversation,target,level:ovS.level,query:ovS.query,comp:ovS.comp,proj:ovS.proj,open:ovS.open,status,
+      return {computer,view:{conversation,target,level:ovS.level,allSessions:ovS.allSessions,query:ovS.query,comp:ovS.comp,proj:ovS.proj,open:ovS.open,status,
         mode,inputExpanded:document.getElementById('composerFold').getAttribute('aria-expanded')},
         width:innerWidth,height:innerHeight,touch:navigator.maxTouchPoints,draft:text.value,draftKey:activeDraft};
     })()`);
@@ -201,6 +201,7 @@ export class Context {
     if (!this.computer) throw new Unavailable('没有已配对的执行电脑');
     if (this.options.computer && this.options.computer !== this.original.computer)
       throw new Unavailable('请先在既有配对浏览器选择 --computer 指定的电脑');
+    this.b.computer = this.computer;
     this.initial = await this.b.snapshot();
   }
   async rows(app) {
@@ -241,8 +242,8 @@ export class Context {
   async reveal(target, level = 'projects') {
     await this.refreshTarget(target);
     const b = this.b; await b.home();
-    // Projects and Favorites are Overview filters as of v518, not first-level tabs.
     await b.click('#ovTabs [data-v="sessions"]');
+    await b.enterOverviewDirectory();
     if (['projects', 'favorites'].includes(level)) await b.click(`#ovFilters [data-v="${level}"]`);
     return this.revealCard(target, level);
   }
@@ -279,7 +280,9 @@ export class Context {
       }
       const b = this.b, card = await this.reveal(target), started = Date.now();
       const eventStart = b.events.length;
-      await b.click(`${card} [data-ov="full"]`);
+      const enter = `${card} [data-ov="full"]`;
+      if (!await b.has(enter)) await b.click(`${card} .ov-title`);
+      await b.click(enter);
       const outcome = await b.wait(`ovOpening?.phase==='error'?{error:ovOpening.message}:
         windowReady&&!selectedConversation.navigation&&lastChat?.thread===${attr(target.thread)}&&currentApp===${attr(target.app)}&&document.body.classList.contains('conv')?{ready:true}:null`, '会话新鲜首屏');
       if (outcome.error) throw new Error('会话打开失败：' + outcome.error);
@@ -346,8 +349,15 @@ export class Context {
   async expand(target) {
     const card = await this.reveal(target);
     if (!await this.b.has(`${card} .ov-close`)) await this.b.click(`${card} .ov-title`);
+    if (!await this.b.has(`${card} [data-ov-input]`)) await this.b.click(`${card} [data-ov="quick-reply"]`);
     await this.b.wait(`!!document.querySelector(${attr(card + ' [data-ov-input]')})&&!document.querySelector(${attr(card + ' [data-ov-input]')}).disabled`, '卡片输入就绪');
     return card;
+  }
+  async manageCard(target) {
+    const card = await this.reveal(target);
+    const more = `${card} [data-ov="session-menu"]`;
+    if (!await this.b.has(more)) await this.b.click(`${card} .ov-title`);
+    await this.b.click(more);
   }
   async create(app, slot, previous) {
     const started = performance.now();
@@ -704,6 +714,7 @@ export class Context {
     }
     await b.wait(`!menuPending&&menuSheetKind===${attr(kind)}`, kind + ' 原生菜单响应');
     const error = await b.read("document.querySelector('#sheet [role=alert]')?.textContent");
+    if (error === '当前会话没有可选的原生设置') throw new Unavailable(error);
     if (error) throw new Error(error);
     return b.read(`[...document.querySelectorAll('#sheet [data-kind=${attr(kind)}]')].map(e=>({label:e.dataset.label,checked:e.classList.contains('cur'),disabled:e.disabled}))`);
   }
@@ -760,24 +771,24 @@ export class Context {
     // A Codex archive notification reattaches an empty successor when the archived thread is still selected.
     const parked = this.cleanupParking.get(target);
     if (parked) await this.ensureCurrent(parked);
-    const card = await this.reveal(target); await b.hold(`${card} .ov-title`);
-    await b.wait("sheetKind==='agent-actions'&&!document.querySelector('#sheet [role=status]')&&document.querySelector('#sheet [data-agent-action=rename]')", '原生会话管理操作加载');
-    const archive = '#sheet [data-agent-action="archive"]', remove = '#sheet [data-agent-action="delete"]';
-    const selector = await b.has(remove) ? remove : archive;
-    if (!await b.has(selector)) throw new Error('本轮测试会话没有原生归档或删除入口');
+    await this.manageCard(target);
+    const action = await b.wait(`sheetKind==='agent-actions'&&['delete','archive','close'].find(action=>
+      document.querySelector('#sheet [data-agent-action="'+action+'"]:not(:disabled)'))`, '原生会话清理操作加载');
     const events = b.events.length;
-    await b.click(selector);
+    await b.click(`#sheet [data-agent-action="${action}"]`);
     if (await b.has('#askOk')) await b.click('#askOk');
     let native;
-    if (p0GenerationSlots.has(target.slot)) {
+    if (action === 'close' || p0GenerationSlots.has(target.slot)) {
       native = await b.wait(() => {
         const wire = b.events.slice(events), request = wire.find(event => event.type === 'overview-manage-request'
-          && event.operationId && event.computer === target.comp && event.thread === target.thread);
-        const ack = request && wire.find(event => event.type === 'overview-manage-ack' && event.operationId === request.operationId);
+          && (event.clientRequestId || event.operationId) && event.action === action && event.computer === target.comp && event.thread === target.thread);
+        const ack = request && wire.find(event => event.type === 'overview-manage-ack' && (!event.computer || event.computer === target.comp)
+          && (request.clientRequestId ? event.clientRequestId === request.clientRequestId : event.operationId === request.operationId));
         return ack && { request, ack };
       }, '精确归属会话的原生清理操作回执');
       if (!native.ack.ok) throw new Error(native.ack.error || '原生清理未获确认');
     }
+    if (action === 'close') return { ...native, historyPreserved: true };
     const query = `!d.sessions.some(r=>r.app===${attr(target.app)}&&r.threadId===${attr(target.thread)})`;
     await b.wait(`(async()=>{const d=await(await api('/api/overview')).json();return ${query}})()`, '原生清理确认');
     return native;
@@ -836,10 +847,13 @@ export class Context {
     if ((await b.read('ovS.comp')) !== view.comp)
       await b.selectComputerScope(view.comp || '');
     if (['sessions', 'projects', 'favorites'].includes(view.level)) {
-      // Projects and Favorites are Overview filters, not separate bottom tabs.
-      // Reselecting the filter also clears any QA-selected project card.
-      if ((await b.read('ovS.level')) !== view.level || (await b.read('ovS.proj')) !== view.proj)
+      const current = await b.read('({level:ovS.level,allSessions:ovS.allSessions,proj:ovS.proj})');
+      if (view.level === 'sessions' && view.allSessions === false) {
+        if (current.level !== view.level || current.allSessions || current.proj) await b.click('#ovTabs [data-v="sessions"]');
+      } else if (current.level !== view.level || current.allSessions !== view.allSessions || current.proj !== view.proj) {
+        await b.enterOverviewDirectory();
         await b.click(`#ovFilters [data-v="${view.level === 'sessions' ? 'all' : view.level}"]`);
+      }
       if (view.proj && (await b.read('ovS.proj')) !== view.proj) {
         // Do not let a QA search hide the original project before reopening it.
         if (await b.read('ovS.query')) await b.fill('#ovFilters [data-ov-search]', '');
@@ -861,10 +875,12 @@ export class Context {
       // Search is hidden in Work/Devices. Set it through the actual UI before
       // returning to the original tab; never inject the application state.
       await b.click('#ovTabs [data-v="sessions"]');
+      await b.enterOverviewDirectory();
       await b.fill('#ovFilters [data-ov-search]', view.query || '');
       await b.click(`#ovTabs [data-v="${view.level}"]`);
     }
     assert.equal(await b.read('ovS.level'), view.level, '原概览层级未恢复');
+    assert.equal(await b.read('ovS.allSessions'), view.allSessions, '原全部会话层级未恢复');
     assert.equal(await b.read('ovS.comp'), view.comp, '原电脑筛选未恢复');
     assert.equal(await b.read('ovS.proj'), view.proj, '原项目筛选未恢复');
     assert.equal(await b.read('ovS.query'), view.query, '原搜索条件未恢复');
@@ -968,7 +984,8 @@ export class Context {
       }
     };
     await cleanupNative();
-    const canRemoveProjects = !this.cleanup.errors.length && (this.owned.length > 0 || this.fusion.length > 0);
+    const canRemoveProjects = !this.cleanup.errors.length && !this.cleanup.sessions.some(row => row.native?.historyPreserved)
+      && (this.owned.length > 0 || this.fusion.length > 0);
     if (restore) await this.restore();
     else {
       try {

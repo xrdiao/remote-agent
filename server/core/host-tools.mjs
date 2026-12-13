@@ -186,8 +186,9 @@ async function exec(device, name, args, options, runCommand) {
     });
   }
   if (name === 'list_files') return process.platform === 'win32'
-    ? windowsFileOperation('list', windowsFileRoot(), filePath(args.path), undefined, undefined, { limit: args.limit })
-    : local.listFiles(workspaceRoot(), filePath(args.path), args.limit);
+    ? windowsFileOperation('list', windowsFileRoot(), filePath(args.path), undefined, undefined,
+      { limit: args.limit, cursor: args.cursor ?? '' })
+    : local.listFiles(workspaceRoot(), filePath(args.path), args.limit, args.cursor ?? '');
   if(name==='read_file')return readWorkspaceFile(args);
   if(name==='grep_files')return grepWorkspaceFiles(args, options?.signal);
   if (name === 'patch_file') return mutate(() => patchWorkspaceFile(args));

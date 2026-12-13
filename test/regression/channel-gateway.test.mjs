@@ -20,7 +20,8 @@ function fixture(state = {}, options = {}) {
       const task_id = 'task-' + ++sequence;
       const receipt = { task_id, state: 'ACKNOWLEDGED' };
       operations.set(params.client_request_id, receipt);
-      tasks.set(task_id, { task_id, target, state: 'RUNNING' });
+      tasks.set(task_id, { task_id, target, state: options.pending ? 'WAITING' : 'RUNNING',
+        ...(options.pending && { pending: options.pending }) });
       if (unknown) throw Error('connection_closed');
       return receipt;
     }
@@ -51,19 +52,51 @@ function fixture(state = {}, options = {}) {
     throw Error(action);
   };
   let stored;
-  const create = (runtime = state) => new ConversationGateway({ call, channelId: 'channel', binding, state: runtime,
+  const create = (runtime = state) => new ConversationGateway({ call, channelId: 'channel',
+    binding: { ...binding, ...options.binding }, state: runtime,
     save: async () => { stored = structuredClone(runtime); },
     send: async row => { sent.push(row); return { accepted: true }; },
     report: (...row) => reports.push(row) });
+  const attention = id => events.push({ cursor: 1 + events.length, event_id: 'attention-' + id,
+    computer_id: tasks.get(id).target, data: { task_id: id, name: 'task.approval_required' } });
   const complete = (id, announce = true) => {
     const task = tasks.get(id);
     task.state = 'COMPLETED';
     if (announce) events.push({ cursor: 1 + events.length, event_id: 'event-' + id, computer_id: task.target,
       data: { task_id: id, name: 'task.completed' } });
   };
-  return { create, state, calls, sent, tasks, reports, complete, saved: () => stored,
+  return { create, state, calls, sent, tasks, reports, attention, complete, saved: () => stored,
     resolve: () => { unknown = false; }, submits: () => calls.filter(row => row.action === 'submit_task') };
 }
+
+test('native attention notification identifies its task and request and links to the PWA without deciding', async () => {
+  const pending = { request_id: 'native-request-7', choices: ['approve', 'reject'] };
+  const computer = '8d4d1e7bdc73abff';
+  const f = fixture({}, { pending, binding: { target: computer } }), gateway = f.create();
+  await gateway.receive(msg('pending', '继续当前工作'));
+  Object.assign(f.tasks.get('task-1'), { app: 'codex', window_id: 'backend', thread_id: 'native-thread', project: '/first' });
+  f.attention('task-1');
+  await gateway.pump();
+  const notice = f.sent.find(row => row.kind === 'task' && row.text.includes('需要人工处理'));
+  assert.match(notice.text, /任务 ID：task-1/);
+  assert.match(notice.text, /native-request-7/);
+  const url = new URL(notice.text.split('\n').at(-1));
+  assert.equal(url.origin + url.pathname, 'https://xrdiao.github.io/remote-agent/');
+  assert.deepEqual(JSON.parse(new URLSearchParams(url.hash.slice(1)).get('win')),
+    { computer, win: 'codex', windowId: 'backend', threadId: 'native-thread', project: { root: '/first' } });
+  assert.equal(f.calls.some(row => ['approve_task', 'answer_task_question'].includes(row.action)), false);
+});
+
+test('the configured approval mode also reaches explicit new sessions after switching routes', async () => {
+  const f = fixture({ route: { ...binding, new_task_approval_mode: 'approve_for_me' } },
+    { binding: { new_task_approval_mode: 'ask' } });
+  const gateway = f.create();
+  await gateway.receive(msg('first', '首次'));
+  await gateway.receive(msg('new', '新建 Codex 会话：开始'));
+  await gateway.receive(msg('resume', '继续'));
+  assert.deepEqual(f.submits().map(row => row.params.approval_mode), ['ask', 'ask', undefined]);
+  assert.equal(f.submits()[2].params.continue_task_id, 'task-2');
+});
 
 test('ordinary text and natural routing use exact session and original result routes', async () => {
   const f = fixture(), gateway = f.create();

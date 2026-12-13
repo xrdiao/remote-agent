@@ -220,7 +220,7 @@ async function candidateBrowser({ options, registry, open, saveOriginal, data })
   await browser.phoneViewport();
   await browser.home();
   await browser.menu();
-  await browser.click('#sheet [data-act="hubSettings"]');
+  await browser.click('#sheet [data-act="computerHubSettings"]');
   await browser.wait("sheetKind==='hub-settings'&&!document.getElementById('hubPairForm')?.hidden&&document.getElementById('hubPairedActions')?.hidden", '候选环境 Hub 默认关闭');
   const hub = await browser.read("(async()=>{const r=await api('/api/hub');return {http:r.status,state:(await r.json()).state}})()");
   if (hub.http !== 200 || hub.state !== 'disabled') throw new Unavailable('候选 relay 未确认 Hub 关闭');

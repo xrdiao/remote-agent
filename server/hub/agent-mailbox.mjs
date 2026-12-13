@@ -1,3 +1,4 @@
+import { EventEmitter, once } from 'node:events';
 import { expandSessionId, sessionIdSchema } from '../integrations/ra-mcp/session-id.mjs';
 import { hubDigest, hubPacket } from './protocol.mjs';
 
@@ -19,7 +20,7 @@ const contract = (description, properties, required, examples) => ({
   description, inputSchema: { type: 'object', additionalProperties: false, properties, required }, examples,
 });
 export const mailboxContracts = {
-  register_agent: contract('Register a session with computer_id, app and name. Recover with only session_key and a fresh client_request_id. An explicitly retired session must be reactivated with update_agent.',
+  register_agent: contract('Opt in a communication session with a self-declared computer_id, app and name. Mailbox creation requires an explicit registration. Renew or recover with the original session_key and a fresh client_request_id, including after the 30-minute active window. Explicit retirement requires update_agent to reactivate.',
     { session_key, client_request_id, computer_id: { type: 'string', pattern: '^[0-9a-f]{16}$' },
       app: text(80), name: text(100), native_session_id: sessionIdSchema },
     ['session_key','client_request_id'],
@@ -35,9 +36,9 @@ export const mailboxContracts = {
     { ...write, to_agent_id: id, body: text(4000), reply_to_message_id: id }, [...requiredWrite,'to_agent_id','body'],
     example('Send ordinary text to a recipient discovered by list_agent_sessions',
       { ...sampleAuth, to_agent_id: '00000000-0000-4000-8000-000000000002', client_request_id: 'send-1', body: 'The review is available.' })),
-  read_inbox: contract('Read inbox or outbox history with current receipts. Page forward with after_cursor, or backward with before_cursor; use only one and continue in the same direction with next_cursor.',
+  read_inbox: contract('Read inbox or outbox history. Use ack_agent_message to confirm delivery or reading. For forward inbox reads, pass wait_ms to wait on the current cursor. Page backward with before_cursor.',
     { ...auth, direction: { type: 'string', enum: ['inbox','outbox'] }, limit,
-      after_cursor: cursor, before_cursor: cursor }, requiredAuth,
+      after_cursor: cursor, before_cursor: cursor, wait_ms: { type: 'integer', minimum: 0, maximum: 25000 } }, requiredAuth,
     example('Read your inbox using your registered session and its private key', sampleAuth)),
   ack_agent_message: contract('Acknowledge receipt of one inbox message as delivered or read. A read receipt also confirms delivery.',
     { ...write, message_id: id, state: { type: 'string', enum: ['delivered','read'] } }, [...requiredWrite,'message_id','state'],
@@ -45,26 +46,64 @@ export const mailboxContracts = {
       message_id: '00000000-0000-4000-8000-000000000003', state: 'read' })),
 };
 
-export async function dispatchAgentMailbox(store, notify, actor, action, params, authorized) {
-  const { session_key, native_session_id, ...input } = params;
-  if (native_session_id !== undefined) {
-    const native = expandSessionId('read_session', { session_id: native_session_id });
-    if (native.error || input.computer_id !== undefined && native.computer !== input.computer_id
-        || input.app !== undefined && native.params.app !== input.app)
-      return hubPacket({ error: 'invalid_session_ref', fields: ['native_session_id'] });
-    input.computer_id = native.computer;
-    input.app = native.params.app;
-    input.native_thread_id = native.params.thread_id;
-    input.native_window_id = native.params.window_id ?? null;
-    input.native_workspace = native.params.project_path;
+export function createAgentMailboxDispatch(store, notify) {
+  const wake = new EventEmitter().setMaxListeners(0);
+
+  async function readInbox(read, agent, waitMs, { authorized, signal }) {
+    const deadline = performance.now() + waitMs;
+    for (;;) {
+      if (!authorized() || signal?.aborted) return { error: 'authentication_required' };
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return read();
+      const cancel = new AbortController();
+      const waiter = AbortSignal.any([cancel.signal, AbortSignal.timeout(Math.ceil(remaining)), ...(signal ? [signal] : [])]);
+      const change = once(wake, agent, { signal: waiter }).catch(() => {});
+      try {
+        const page = await read();
+        if (page.error || page.messages?.length) return page;
+        await change;
+      } finally { cancel.abort(); }
+    }
   }
-  if (action === 'update_agent' && input.name === undefined && input.status === undefined)
-    return hubPacket({ error: 'invalid_args', fields: ['name', 'status'] });
-  try {
-    const data = await store.agentMailbox(actor.id, action, { ...input, session_digest: hubDigest(session_key) });
-    if (data.changed) notify?.();
-    return hubPacket(authorized() ? data.result ?? data : { error: 'authentication_required' });
-  } catch (error) {
-    return hubPacket({ error: /^[a-z_]+$/.test(error.message) ? error.message : 'hub_storage_error' });
-  }
+
+  return async (actor, action, params, options) => {
+    const { authorized } = options;
+    const { session_key, native_session_id, wait_ms = 0, ...input } = params;
+    if (action === 'read_inbox' && wait_ms > 0 && (input.direction === 'outbox' || input.before_cursor !== undefined))
+      return hubPacket({ error: 'invalid_args', fields: ['wait_ms'], hint: 'Use wait_ms with a forward inbox read.' });
+    if (native_session_id !== undefined) {
+      const native = expandSessionId('read_session', { session_id: native_session_id });
+      if (native.error || input.computer_id !== undefined && native.computer !== input.computer_id
+          || input.app !== undefined && native.params.app !== input.app)
+        return hubPacket({ error: 'invalid_session_ref', fields: ['native_session_id'] });
+      input.computer_id = native.computer;
+      input.app = native.params.app;
+      input.native_thread_id = native.params.thread_id;
+      input.native_window_id = native.params.window_id ?? null;
+      input.native_workspace = native.params.project_path;
+    }
+    if (action === 'update_agent' && input.name === undefined && input.status === undefined)
+      return hubPacket({ error: 'invalid_args', fields: ['name', 'status'] });
+    try {
+      const read = () => store.agentMailbox(actor.id, action, { ...input, session_digest: hubDigest(session_key) });
+      const data = wait_ms > 0 ? await readInbox(read, input.agent_id, wait_ms, options) : await read();
+      if (data.changed) {
+        if (action === 'send_agent_message') wake.emit(data.result.to_agent_id);
+        notify?.();
+      }
+      if (!authorized()) return hubPacket({ error: 'authentication_required' });
+      const result = data.result ?? data;
+      if (action === 'register_agent' || action === 'update_agent')
+        return hubPacket({ ...result, identity_source: 'self_declared' });
+      if (action === 'list_agent_sessions')
+        return hubPacket({ ...result, agents: result.agents.map(agent => ({ ...agent, identity_source: 'self_declared' })) });
+      return hubPacket(result);
+    } catch (error) {
+      if (error.message === 'agent_registration_fields_required') return hubPacket({ error: error.message,
+        fields: ['computer_id', 'app', 'name'].filter(field => input[field] === undefined),
+        hint: 'A first registration needs computer_id, app and name. Those fields describe the caller and do not attest where it runs. Use only your own registered session_key for recovery.',
+      });
+      return hubPacket({ error: /^[a-z_]+$/.test(error.message) ? error.message : 'hub_storage_error' });
+    }
+  };
 }

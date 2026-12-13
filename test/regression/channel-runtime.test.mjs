@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChannelInbox, publishChannelNotice, submitChannelTurn } from '../../server/channels/runtime.mjs';
+import { compactDefinitions, describeActions } from '../../server/integrations/ra-mcp/compact.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,6 +37,24 @@ test('ordinary conversation text uses a configured native destination without co
   assert.notEqual(calls[2][1].client_request_id,calls[0][1].client_request_id);
   await assert.rejects(submitChannelTurn({ call, channelId: 'wx-1', binding, message: {...message,sender:'other'} }), /channel_sender_not_bound/);
   assert.equal(calls.length, 3);
+});
+
+test('selected native approval mode is passed only when creating a new session', async () => {
+  const calls = [];
+  const call = async (action, params) => {
+    const contract = JSON.parse(describeActions({ action, detail: true }, compactDefinitions).content[0].text);
+    for (const key of Object.keys(params)) assert.ok(Object.hasOwn(contract.inputSchema.properties, key), key);
+    calls.push(params);
+    return { task_id: 'task-1' };
+  };
+  const selected = { ...binding, new_task_approval_mode: 'ask' };
+  await submitChannelTurn({ call, channelId: 'wx-1', binding: selected, message });
+  assert.equal(calls[0].approval_mode, 'ask');
+  await submitChannelTurn({ call, channelId: 'wx-1', binding: selected, message: { ...message, id: 'wx-message-2' }, continuation: 'task-1' });
+  assert.equal(calls[1].approval_mode, undefined);
+  await submitChannelTurn({ call, channelId: 'wx-1', binding: { ...selected, session_id: 'session-1' },
+    message: { ...message, id: 'wx-message-3' } });
+  assert.equal(calls[2].approval_mode, undefined);
 });
 
 test('mailbox publishing uses original source identity and a stable request ID', async () => {

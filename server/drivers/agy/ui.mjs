@@ -95,7 +95,7 @@ const cli = createAcpWindowUi({
   app: AGY, name, projectFromWindow: value => path.isAbsolute(value || '') ? value : null, nativeTransport: '',
   makeBinding: (deviceId, project, threadId) => agyBinding(deviceId, project, threadId, 'pwa'),
   project: agyDirectory, runtime: agy, driver: agyDriver, queue: agyQueue, labels: reasons, unsupported: rejectUnsupported,
-  startView: agyDriver.runtime.probe, renderImages: true, effort: true, retainDrafts: true, mainContext: fusionMainContext,
+  startView: agyDriver.runtime.probe, renderImages: true, effort: true, retainSubmittedDrafts: true, mainContext: fusionMainContext,
   capabilities: { editor: false, usage: true, effort: true, attachments: true },
   readHistory: binding => agy.load(binding),
   currentHistory(binding) {
@@ -119,7 +119,7 @@ const cli = createAcpWindowUi({
   presentation: {
     text: transcriptText, tool: transcriptTool,
     settingLabel: setting => setting?.items.find(row => row.checked)?.label,
-    observePermissions: true, permissionMenu: true, emptyEffort: '', raQueue: binding => binding.origin !== 'fusion',
+    permissionMenu: true, emptyEffort: '', raQueue: binding => binding.origin !== 'fusion',
     session: row => ({ window: path.basename(row.cwd), running: agy.active.has(row.sessionId), lastUsed: row.updatedAt }),
   },
 });

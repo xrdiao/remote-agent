@@ -62,7 +62,10 @@ function receiveRelayEvent(link, event, handshake) {
   if (m.t === 'attached' || m.t === 'chat') deliverDeferredOperations(link);
   let statusChanged = false;
   if (link.authed && currentNavigation && !m.cached && m.chat && ['attached', 'chat'].includes(m.t)) {
-    const state = JSON.stringify([m.sel, m.chat.thread, !!m.chat.busy, !!m.chat.waiting, m.chat.run?.id, m.chat.run?.status]);
+    const { busy, waiting, interactionUnavailable, nativeInteraction, run } = m.chat;
+    const pending = nativeInteraction?.question || nativeInteraction?.approval;
+    const state = JSON.stringify([m.sel, m.chat.thread, !!busy, waiting, interactionUnavailable,
+      pending?.turnId, pending?.requestId, run?.id, run?.status]);
     statusChanged = state !== link.overviewState;
     link.overviewState = state;
   }

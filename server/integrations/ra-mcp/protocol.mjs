@@ -43,8 +43,11 @@ async function snapshotServerBuild() {
 
 let build;
 export function observeMcpServerBuild() {
-  build ??= snapshotServerBuild().then(sha256 => ({
+  build ??= Promise.all([snapshotServerBuild(),
+    readFile(path.join(root, 'ra-release.json'), 'utf8').then(data => JSON.parse(data).commit).catch(() => undefined),
+  ]).then(([sha256, commit]) => ({
     package_version: packageInfo.version, source: 'server_source_snapshot', sha256,
+    ...(typeof commit === 'string' && /^[a-f0-9]{40,64}$/.test(commit) && { release_commit: commit }),
   }), () => ({ package_version: packageInfo.version, source: 'unavailable', sha256: null }));
   return build;
 }

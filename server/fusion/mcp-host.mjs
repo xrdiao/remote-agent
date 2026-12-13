@@ -11,7 +11,7 @@ import { FusionAgent } from './agent.mjs';
 import { validateExecution } from './cost.mjs';
 import { resolveHubWorkerTargets } from './hub-worker.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { resolveFusionPeerGrants } from './peer-tools.mjs';
+import { resolveFusionPeerGrants } from './hub-worker-tools.mjs';
 import { boundedFusionPeerGrants } from './control.mjs';
 import { fusionCanResumeRecoveredWork, fusionRunner, fusionRuntime } from './runner.mjs';
 import { fusionNativeAgentObservations, fusionNativeCollaboration, fusionWorkflowAttention, fusionWorkflowView } from './presenter.mjs';

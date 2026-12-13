@@ -185,7 +185,8 @@ test('Codex skips persist across metadata refresh and process restart without se
 function acpFixture(app, Runtime, prefix) {
   const replies = [];
   const runtime = new Runtime();
-  const client = { generation: 1, respond(id, value) { replies.push([id, value]); }, reject: assert.fail };
+  const client = { generation: 1, pending: new Map([['prompt-id', { method: 'session/prompt' }]]),
+    respond(id, value) { replies.push([id, value]); }, reject: assert.fail };
   runtime.client = client;
   const binding = { threadId: prefix + 'fixture', projectPath: homedir(), deviceId: 'owner' };
   const turn = { client, binding, requestId: 'prompt-id', pending: new Map(), accepted: true };

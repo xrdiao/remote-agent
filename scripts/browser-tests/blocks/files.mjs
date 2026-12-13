@@ -24,6 +24,7 @@ async function sample(c) {
 }
 async function browse(c, root) {
   await c.b.home(); await c.b.click('#ovTabs [data-v="sessions"]');
+  await c.b.enterOverviewDirectory();
   await c.b.click('#ovFilters [data-v="projects"]');
   await c.b.click(`[data-ov="computer-editor"]${by('data-id', c.computer)}`);
   await c.b.fill('#computerFilePath', root); await c.b.click('#computerFilePathForm button[type="submit"]');

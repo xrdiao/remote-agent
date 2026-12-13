@@ -390,7 +390,8 @@ function ovRecsOf(e, st) {
     const activity = s.lastActivityAt ?? s.lastMessageAt, used = Math.max(s.lastUsed || 0, activity || 0);
     const common = busy || !!wait || recentDone || agentSessionCommon({ favorite: s.favorite, lastMessageAt: activity }, st.data.now);
     out.push({ key, comp: e.id, off, state: recentDone ? 'recent' : state, run: s.run, busy, wait, waitSince, cachedStatusAt: s.cachedStatusAt || 0,
-      waitText: s.waitingText || '', last: s.last || '', tasks: s.tasks, actions: s.actions || [], devin: !!s.devin, changed: s.changed || 0, acceptAll: !!s.acceptAll,
+      waitText: s.waitingText || '', interactionUnavailable: known && s.interactionUnavailable,
+      last: s.last || '', tasks: s.tasks, actions: s.actions || [], devin: !!s.devin, changed: s.changed || 0, acceptAll: !!s.acceptAll,
       win: s.win, windowId: s.windowId, threadId: s.threadId || '', app: s.app, title: s.title || '', project: `${e.id}|${s.projectId}`, projName: s.project,
       start: since ? since - st.offset : 0, ended: done || completedAt || (s.run?.completedAt ? s.run.completedAt - st.offset : 0), used: used ? used - st.offset : 0,
       changes: s.changes || null, projectAddressed: s.projectAddressed, favorite: s.favorite === true, common, transport: s.transport, transportLabel: s.transportLabel,
@@ -423,12 +424,14 @@ function ovProjects(all) {
 function ovBadge(r) {
   if (r.off) return ovT('离线');
   if (r.dormant && !r.cachedStatusAt) return ovT('项目未打开');
+  if (r.interactionUnavailable) return ovT('当前端不可处理');
   if (r.state === 'wait') return r.fusion ? ovT('等你确认') : r.wait.startsWith('q:') ? ovT('问题') : ovT('待确认');
   if (r.state === 'run') return r.fusion ? fusionStatus(r.status) : ovT(ovS.proj ? '正在工作' : '运行中');
   return { done: ovT('已完成'), recent: ovT('最近完成'), err: ovT(r.run?.status === 'error' ? '执行失败' : '已停止'), idle: ovT(!r.common ? '不常用' : '空闲'),
     inactive: ovT('不常用'), unknown: ovT('状态待确认') }[r.state];
 }
 function ovNowHtml(r) {
+  if (r.interactionUnavailable) return ovText(interactionUnavailableText(r.interactionUnavailable));
   if (r.state === 'wait') return ovText(r.waitText, r.wait?.startsWith('q:') ? '问题' : '等你确认');
   if (r.state === 'run') return ovText(r.tasks?.current || r.last, '正在工作…');
   if (r.state === 'done') return r.last ? ovText(r.last) : r.changes?.count != null ? `<span>${r.changes.count} ${ovT('个文件')}</span>` : ovText('', '已完成');

@@ -209,7 +209,8 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
           if (!projects.has(project)) projects.set(project, taskProjectAllowed(project));
           return projects.get(project);
         };
-        return { ...rest, task_view: currentOnly ? 'current_attention' : 'ledger',
+        return { ...rest, scope: access.hub_event_owner ? 'caller_only' : 'paired_device',
+          task_view: currentOnly ? 'current_attention' : 'ledger',
           ...capacityView, tasks: tasks.map(row => projectTask(row, false, allowsProject)) };
       }
       if (action === 'operation_status') {

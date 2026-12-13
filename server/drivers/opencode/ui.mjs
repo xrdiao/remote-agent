@@ -204,7 +204,8 @@ async function ensureSession(s) {
 
 export async function manageOpenCodeSession(id, action, name) {
   const binding = openCodeBinding(id, openCodeDriver.session.cachedSession(id)?.directory);
-  return (await openCodeDriver.session.manageSession(binding, { action, name }, { signal: readScope.getStore() })).nativeResult;
+  const result = await openCodeDriver.session.manageSession(binding, { action, name }, { signal: readScope.getStore() });
+  return action === 'actions' ? result : result.nativeResult;
 }
 
 const routes = {

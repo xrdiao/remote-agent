@@ -28,7 +28,7 @@ import { observeNativeTaskChanges, subscribeTaskEvents } from '../../core/driver
 const publicDefinitions = definitions.filter(def => !actionPolicy(def.name).internal);
 const publicActionDefinition = action => actionPolicy(action).internal ? undefined : definitionForAction(action);
 const read = publicDefinitions.filter(def => def.annotations.readOnlyHint === true).map(def => def.name);
-import { rememberFeedbackContext } from '../../core/feedback-context.mjs';
+import { rememberFeedbackContext } from '../../core/mcp.mjs';
 
 const control = publicDefinitions.filter(def => def.annotations.readOnlyHint === false).map(def => def.name);
 if (read.length + control.length !== publicDefinitions.length || new Set([...read, ...control]).size !== publicDefinitions.length
@@ -331,10 +331,14 @@ function surfaceDescriptions(tools, allowed = () => true) {
   return [...entries.values()].filter(entry => names.has(entry.action) && allowed(entry.action)).map(entry => {
     if (entry.action === 'transfer_file' && surface === addressing.hub) return {
       ...entry,
-      description: 'Copy a file to target. Both target and source_computer_id accept a Hub alias or computer ID. Follow next_call to wait for transfer progress and verify the final sha256.',
+      description: 'Copy a file to target. Both target and source_computer_id accept a Hub alias or computer ID. Direct Hub calls require caller read on the source and control on target. Fusion calls also require a valid work delegation. For replacement, expected_sha256 is the current destination SHA-256. Omit it for a new file. Follow next_call to verify the transferred source digest.',
       inputSchema: { ...entry.inputSchema, properties: { ...entry.inputSchema.properties,
         source_computer_id: { type: 'string', minLength: 1, maxLength: 80, description: 'Source Hub alias or computer ID.' },
       } },
+    };
+    if (entry.action === 'list_app_capabilities' && surface === addressing.hub) return {
+      ...entry,
+      description: entry.description + ' Omit target for per-node readiness and errors. Project, models, settings, sessions and detailed evidence require a target.',
     };
     if (entry.action !== 'operation_status' || surface === addressing.relay) return entry;
     const schema = entry.inputSchema;
@@ -855,6 +859,9 @@ function actionHint(action, code, params) {
     hint: 'This driver does not enforce native_scope. Check scoped_execution on the target before choosing a native executor for a path-bounded task.',
     ...(params?.app && { next_call: { name: 'ra_read', arguments: { action: 'list_app_capabilities',
       params: { app: params.app, detail: true } } } }),
+  };
+  if (['transfer_file', 'manage_transfer'].includes(action) && code === 'transfer_authorization_lost') return {
+    hint: 'Verify the original authorization for source read and destination write. For Fusion, also verify the work item delegation to the receiver. Look up the original request or transfer ID before retrying.',
   };
   if (action === 'transfer_file' && code === 'expected_sha256_mismatch') return {
     hint: 'expected_sha256 refers to the current destination version. For a new file omit it. For replacement, confirm the destination digest before using a new request ID.',

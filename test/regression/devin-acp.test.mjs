@@ -159,6 +159,7 @@ test('Devin permissions can be the first acceptance event and keep numeric and s
   const frame = id => ({ id, method: 'session/request_permission', params: { sessionId,
     toolCall: { toolCallId: 'tool:' + typeof id }, options: [{ optionId: 'allow', kind: 'allow_once' }] } });
   client.emit('request', frame(77));
+  client.emit('request', frame(77));
   client.emit('request', frame('77'));
   assert.equal(await runtime.accepted(turn), true);
   assert.equal(turn.pending.size, 2);
@@ -166,6 +167,10 @@ test('Devin permissions can be the first acceptance event and keep numeric and s
     runtime.answer(turn, request.id, 'once');
     assert.equal(client.calls.at(-1)[1], request.wireId);
   }
+  client.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tool:number', status: 'in_progress' });
+  client.emit('request', frame(77));
+  assert.equal(turn.pending.size, 0);
+  assert.deepEqual(client.calls.filter(([method]) => method === 'reply').map(([, id]) => id), [77, '77']);
   runtime.cancel(turn);
   client.end(turn.requestId, 'cancelled');
   await turn.completion.promise;
@@ -258,9 +263,13 @@ test('wrong terminal message identity and disconnection release without inventin
   assert.equal(turn.state, 'unknown');
   assert.equal(runtime.active.has(ref.threadId), false);
   turn = await send('disconnect');
+  client.emit('request', { id: 25, method: 'session/request_permission', params: { sessionId,
+    toolCall: { toolCallId: 'disconnect-tool' }, options: [{ optionId: 'once', kind: 'allow_once' }] } });
+  assert.equal(turn.pending.size, 1);
   client.close();
   await turn.completion.promise;
   assert.equal(turn.state, 'unknown');
+  assert.equal(turn.pending.size, 0);
   assert.equal(runtime.active.has(ref.threadId), false);
 });
 

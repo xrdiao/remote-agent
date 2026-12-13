@@ -58,6 +58,24 @@ for (const [key, fields] of Object.entries({
   rows.tasks.push({ ...baseTask, ...fields, task_id });
 }
 
+test('list_files returns globally sorted pages through the public contract', async () => {
+  const directory = path.join(home, 'paging');
+  fs.mkdirSync(directory);
+  const names = ['zeta', 'beta', 'Alpha', 'epsilon', 'delta', 'Beta', 'gamma', 'eta'];
+  for (const name of names) fs.writeFileSync(path.join(directory, name), name);
+  const seen = [];
+  let cursor;
+  do {
+    const page = await read('list_files', { path: 'paging', limit: 3, ...(cursor && { cursor }) });
+    assert.equal(page.error, undefined, JSON.stringify(page));
+    assert(page.entries.length <= 3);
+    seen.push(...page.entries.map(row => row.name));
+    cursor = page.next_cursor;
+    assert.equal(page.truncated, Boolean(cursor));
+  } while (cursor);
+  assert.deepEqual(seen, names.sort());
+});
+
 test('the public catalog and detailed describe share the exact callable action boundary', async () => {
   for (const tools of [eventToolDefinitions, hubToolDefinitions, forwardedToolDefinitions,
       hostToolSurface(new Set(['read_file', 'run_command']))]) {
@@ -307,6 +325,8 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
   const ready = await status();
   assert.equal(ready.processing_state, 'awaiting_work');
   assert.ok(Number.isSafeInteger(ready.batch.ready_at));
+  assert.equal(ready.batch.review_after_at, ready.batch.ready_at + 24 * 60 * 60 * 1000);
+  assert.equal(ready.batch.review_due, false);
   const query = { op: 'status', client_request_id: 'flush-fixture-find-batch' };
   assert.equal((await invoke(reporter, 'feedback_batch', query)).error, 'scope_required');
   const active = await invoke(maintainer, 'feedback_batch', query);
@@ -326,6 +346,8 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
   assert.equal(progress.processing_state, 'work_batch_read');
   assert.deepEqual(progress.batch, opened.result.batch);
   assert.ok(Number.isSafeInteger(progress.batch.first_read_at));
+  assert.equal(progress.batch.review_after_at, progress.batch.first_read_at + 24 * 60 * 60 * 1000);
+  assert.equal(progress.batch.review_due, false);
   const complete = { op: 'complete', batch_id: id, client_request_id: 'flush-fixture-complete',
     results: [{ id, disposition: 'blocked', summary: 'Original maintenance run did not deliver' }] };
   assert.equal((await invoke(maintainer, 'feedback_batch', complete)).result.processing_state, 'results_received');

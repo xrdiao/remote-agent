@@ -30,10 +30,9 @@ import { startTaskDiagnosticRetention } from './agent/task-diagnostics.mjs';
 import { createRustHubAuthority, createRustMcpTaskPort } from './core/mcp.mjs';
 import { listenForWorkWakeups } from './integrations/ra-mcp/work-wakeup.mjs';
 import { SessionRecovery } from './ws/recovery.mjs';
-import { openRustExecutionCore } from './core/lifecycle.mjs';
+import { allowsSelfAdaptation, openRustExecutionCore, selfAdaptationConfig, startSelfAdaptation } from './core/lifecycle.mjs';
 import { commandPath, commandHttp, currentPairedCommand, createCommandDispatch } from './command.mjs';
 import { createMcpAuthorization } from './integrations/ra-mcp/authorization.mjs';
-import { allowsSelfAdaptation, selfAdaptationConfig, startSelfAdaptation } from './core/self-adaptation.mjs';
 
 const recovery = new SessionRecovery();
 const stopDriverLifecycles = [];

@@ -9,7 +9,7 @@
 | 接手开发 | [当前交接](../HANDOFF.md) · [仓库协作约定](../AGENTS.md) |
 | 进行测试、全项目主动排查 | [全项目主动审计（默认测试 Prompt）](testing/full-project-audit.md) |
 | 查架构和用户可见行为 | [Core 统一](refactor/core-unify.md) · [Core RPC](refactor/kernel-contract.md) · [模块所有者](refactor/kernel-current-owners.md) · [运行架构](refactor/ra-native-runtime-architecture.md) · [驱动接入](refactor/adding-an-app.md) · [工作区 API](architecture/ra-core-v1.md) · [RA UI](architecture/ra-ui-v1.md) · [功能基线目录](baselines/README.md) · [Fusion 基线](baselines/07-fusion.md) |
-| 查历史缺陷、验收和版本差异 | [问题记录](problem.md) · [功能检查报告](functional-check-report.md) · [上一轮交接全文](history/HANDOFF-before-native-backend-20261202.md) |
+| 查历史缺陷、验收和版本差异 | [问题记录](problem.md) · [功能检查报告](functional-check-report.md) · [截至 2026-12-13 的交接全文](history/HANDOFF-before-slim-20261213.md) · [更早交接](history/HANDOFF-before-native-backend-20261202.md) |
 
 ## 专项方案与历史归档
 

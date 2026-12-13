@@ -31,7 +31,7 @@ Core 在同一事务内写入反馈和事件。待处理反馈达到 5 条，或
 
 ## Work 维护与原会话回传
 
-维护端和反馈人可沿原反馈 ID 用 `operation_status` 查看处理阶段。外层 `SUCCEEDED` 只表示反馈提交成功。Work 批次中，`batch.ready_at` 和 `batch.first_read_at` 是 Unix 毫秒时间戳。
+维护端和反馈人可沿自己的原反馈 ID 用 `operation_status` 查看处理阶段。反馈人也可传 `action: "feedback"` 加原 `client_request_id` 找回回执。`feedback_batch` 为维护主体提供整批操作。外层 `SUCCEEDED` 表示反馈提交成功。Work 批次中，`batch.ready_at` 和 `batch.first_read_at` 是 Unix 毫秒时间戳。`batch.review_after_at` 沿用队列等待阈值，自首次读取或批次就绪起计算。到期时 `batch.review_due=true`，提示核对该批次。首次读取仅是领取证据，告警和改派须通过单独的授权接续。
 
 | `result.processing_state` | 可确认的进展 |
 | --- | --- |
@@ -51,6 +51,10 @@ Core 在同一事务内写入反馈和事件。待处理反馈达到 5 条，或
 在固定 Hub 的原生事件入口登记 `feedback.batch_ready`，选 lihe 和维护项目路径，并将执行方式设置为在专用 Work 会话中运行。该会话选择 GPT-6.2-Sol、High、Standard。MCP 订阅支持在当前会话运行，执行模型和速度由 Work 宿主选择。批次事件只携带路由信息，实际反馈内容由已授权的维护 Work 读取。
 
 反馈提交回执包含 `work_subscription`。在原反馈会话通过宿主 `subscribe_to_events` 订阅该反馈的 `feedback.resolved`，选择在原会话运行。固定 Hub 的 OAuth 主体标识与 Work 会话标识分开。同一 OAuth 下的多个会话通过各自的原生订阅接收结果。普通工具拉取仍可按原反馈 ID 收到相同结果。
+
+## Chat 与 Work 的事件能力边界
+
+OpenAI 原生 MCP Events 当前仅支持 ChatGPT 网页端 Work、桌面端 Cloud Work 和 Dots，不支持普通 Chat。参见 [OpenAI MCP Events 官方文档](https://developers.openai.com/plugins/build/mcp-events)（2026-12-13 核对）。普通 Chat 可通过 `update_event_subscription` / `pull_events` 主动读取 RA 事件，或用条件等待获取结果，但不能依赖外部事件自动唤醒原 Chat 会话。RA 无法单方面解除宿主限制。普通 Chat 缺少原生事件订阅入口或不能被回调唤醒，属于平台能力边界，不应提交为 RA 缺陷；已有此类误报应撤回或以已解释结案。Work / Dots 已支持的事件订阅、Webhook 投递及唤醒原会话发生实际异常时，仍按真实 RA 缺陷排查并提交反馈。不得将两类情况混同。
 
 ## 验收
 

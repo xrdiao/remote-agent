@@ -135,10 +135,12 @@ export default [
   { id: 'models.usage', title: '上下文、额度及速度未知值处理', refs: ['F08', 'F16', 'R11'], mode: 'read', apps: true, async run(c, app) {
     await c.open(await c.target(app));
     const value = await c.b.read('({context:currentUsageMeters().context,quota:currentUsageMeters().quota,performance:lastChat.performance})');
-    for (const item of [value.context, ...value.quota].filter(Boolean))
+    const buckets = value.quota?.buckets || [];
+    for (const item of [value.context, ...buckets].filter(Boolean))
       if (item.pct != null) c.check(Number.isFinite(item.pct) && item.pct >= 0 && item.pct <= 100, '原生百分比在有效范围');
     c.check(!await c.b.read("/NaN|Infinity|\\d+\\.\\d+%/.test(document.getElementById('meters').textContent)"), '上下文和额度百分比使用整数且没有无效值');
-    return { context: value.context, quotaCount: value.quota.length, performanceAvailable: !!value.performance };
+    return { context: value.context, quotaCount: buckets.length, quotaState: value.quota?.state,
+      performanceAvailable: !!value.performance };
   } },
   { id: 'models.settings', title: 'Codex 原生设置页与 Max 成功切换', refs: ['F08', 'W03'], mode: 'manual', apps: ['codex'],
     reason: '需要提供 Max 的真实原生模型及桌面设置页，验证成功切换和返回；普通模型菜单不代替本项。功能缺失时的明确失败、原选择恢复及关闭资源仍保留关键回归。' },

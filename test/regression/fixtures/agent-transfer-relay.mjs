@@ -155,7 +155,7 @@ const handlers = {
     const { applyFusionControl } = await import('../../../server/fusion/control.mjs');
     const { fusionState, fusionProject, newFusionRun } = await import('../../../server/fusion/state.mjs');
     const { hubWorkerCommands, resolveHubWorkerTargets } = await import('../../../server/fusion/hub-worker.mjs');
-    const { resolveFusionPeerGrants } = await import('../../../server/fusion/peer-tools.mjs');
+    const { resolveFusionPeerGrants } = await import('../../../server/fusion/hub-worker-tools.mjs');
     let worker = fusionWorkers.get(previous);
     if (!worker) {
       const project = fusionProject(process.env.RA_MCP_TEST_ROOT);

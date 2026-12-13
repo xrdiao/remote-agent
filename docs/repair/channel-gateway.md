@@ -13,7 +13,7 @@
 ## 一次配置与升级
 
 - 从制品根目录执行 `npm run channel:weixin:setup` 安装嵌套锁定依赖。配置 `RA_HUB_URL` 为已批准的 HTTPS issuer。新运行目录默认是 `~/.agent-remote/channels/weixin`，可用 `RA_CHANNEL_STATE_DIR` 覆盖。已绑定微信或旧 POC 继续把它设为原私有目录，保留微信账号、接收游标、上下文和独立 OAuth。原 issuer 须保持一致。
-- `channel-config.json` 提供 `hub_url`、默认 `target`、`app`、`project_path`，或通过 `target` 和 canonical `session_id` 固定原生会话。可选 `projects` 将授权电脑别名或 ID 映射到各自的默认工作区。可选 `mailbox_computer_id` 固定通信身份所在电脑，已有 Mailbox 优先保留原绑定。启动入口为 `npm run channel:weixin`。
+- `channel-config.json` 提供 `hub_url`、默认 `target`、`app`、`project_path`，或通过 `target` 和 canonical `session_id` 固定原生会话。可选 `new_task_approval_mode` 用于新建原生会话，转换为 Command API 的 `approval_mode`，由目标软件按原生支持的模式校验。固定会话与任务续接保留原有设置。省略时沿用原生配置。可选 `projects` 将授权电脑别名或 ID 映射到各自的默认工作区。可选 `mailbox_computer_id` 固定通信身份所在电脑，已有 Mailbox 优先保留原绑定。启动入口为 `npm run channel:weixin`。
 - 新账号可在 `server/channels/weixin` 下运行 `tsx adapter.ts login` 扫码，`npm run oauth -- register`、`begin`、机主审批、`finish` 完成原 OAuth 流程。发布程序使用自己的 OAuth 运行目录和 `npm run channel:publish -- ROUTE_ID REQUEST_ID`，从标准输入读文本。追加 `--json` 接受对象 `{ "text": "...", "artifacts": [{ "path": "results/plot.png", "sha256": "…" }] }`。
 - 保留腾讯 MIT 通信原件和 LICENSE，文字与媒体使用原有发送接口，并提供稳定的客户端发送 ID。原有 quote-store 仍由结构化发送的缓存代码引用，本轮保留该模块。OAuth、命令和状态目录移至通用 Channel 模块。原 `ChannelHost` 和每来源的常驻通知进程已从候选实现移除。
 
@@ -32,6 +32,8 @@
 普通任务和 Fusion 原生终态由现有已签名 Event 批次进入统一通知流，外部程序在同一 Hub 以自己的主体调用 `publish_channel_notice`。Hub 不代来源读取任务、执行命令或复用来源凭据。未携带可核对 Hub 主体的原生历史不进入跨主体的自动通知，可由获授权程序显式发布。专用正文和产物留在授权通知流内。修改授权路由从当前 Hub 游标生效，历史超过 Hub 保留范围时提示用户查阅 RA 原结果。
 
 产物由发布者用结构化字段明确给出来源相对路径和 SHA-256。微信配置 `artifact_relay_id`、`artifact_receive_dir` 和本机对应的私有 `output_root`，用已经授权的 `transfer_file` 获取文件并核对原摘要。文本通知先发，产物独立重试，发送前重新核对通知授权。现有命令和文件路径权限继续生效。图片和其他文件走腾讯现有媒体发送，普通消息正文不触发传输或执行。
+
+微信遇到需要人工确认的原生请求时，通知保留原任务 ID、可用的原生会话 ID 和原生请求详情。回执含完整电脑、项目与会话地址时，PWA 链接直达对应会话，机主可在该会话核对原生请求后自行决定。普通微信文字继续作为对话输入。
 
 ## 当前验收边界
 

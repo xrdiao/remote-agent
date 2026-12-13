@@ -34,6 +34,7 @@ export class Browser {
     if (!target) throw new Error('既有配对浏览器标签已关闭');
     const cdp = new BrowserDevTools(target.webSocketDebuggerUrl); await cdp.connect();
     const browser = new Browser(cdp, directory, timeout);
+    const overviewCommands = new Map();
     cdp.on('Runtime.exceptionThrown', event => browser.events.push({ type: 'exception', at: Date.now(),
       message: event.exceptionDetails.exception?.description || event.exceptionDetails.text }));
     cdp.on('Network.requestWillBeSent', event => {
@@ -55,6 +56,13 @@ export class Browser {
       if (event.response.opcode !== 1) return;
       let message;
       try { message = JSON.parse(event.response.payloadData); } catch { return; }
+      if (message.t === 'commandResult' && overviewCommands.has(message.requestId)) {
+        const clientRequestId = overviewCommands.get(message.requestId);
+        overviewCommands.delete(message.requestId);
+        const result = message.result;
+        browser.events.push({ type: 'overview-manage-ack', clientRequestId, operationId: result?.operation_id,
+          computer: result?.computer_id, ok: result?.state === 'SUCCEEDED', error: result?.error });
+      }
       if (message.t === 'draftAck') browser.events.push({ type: 'draft-ack', at: Date.now(),
         sel: message.sel, epoch: message.draftEpoch, requestedEpoch: message.requestedEpoch,
         revision: message.revision, ok: message.ok, reason: message.reason });
@@ -110,9 +118,15 @@ export class Browser {
       if (browser.traceHistory && message.t === 'scrollChat' && message.history === true)
         browser.events.push({ type: 'history-request', requestId: message.requestId, socket: event.requestId,
           sel: message.sel, before: message.before });
-      if (message.t === 'overviewManage' && ['archive', 'delete', 'remove', 'rename'].includes(message.action))
+      if (message.t === 'overviewManage' && ['archive', 'close', 'delete', 'remove', 'rename'].includes(message.action))
         browser.events.push({ type: 'overview-manage-request', operationId: message.operationId, action: message.action,
           computer: message.computer, thread: message.threadId });
+      if (message.t === 'command' && message.command?.action === 'manage_session') {
+        const params = message.command.params;
+        overviewCommands.set(message.requestId, params.client_request_id);
+        browser.events.push({ type: 'overview-manage-request', clientRequestId: params.client_request_id,
+          action: params.action, computer: browser.computer, thread: params.thread_id });
+      }
       if (message.t === 'codexRequest' && message.sel?.startsWith('devin|'))
         browser.events.push({ type: 'devin-question-request', requestId: message.requestId, operationId: message.operationId,
           sel: message.sel, nativeRequest: message.id, choice: message.n });
@@ -259,6 +273,10 @@ export class Browser {
     await this.wait(`!!document.querySelector(${JSON.stringify(choice)})`, '电脑范围抽屉中的目标');
     await this.click(choice);
     await this.wait(`!document.querySelector('#sheet.open') && (ovS.comp || '') === ${JSON.stringify(value)}`, '电脑范围已更新');
+  }
+  async enterOverviewDirectory() {
+    if (await this.has('[data-ov="all-sessions"]')) await this.click('[data-ov="all-sessions"]');
+    await this.wait(() => this.has('#ovFilters [data-v="all"]'), '全部会话筛选');
   }
   async select(selector, value) {
     await this.read(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('选择框不存在');

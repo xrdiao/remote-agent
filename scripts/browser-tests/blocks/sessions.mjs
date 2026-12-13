@@ -10,10 +10,9 @@ import path from 'node:path';
 
 const archiveButton = '#sheet [data-agent-action="archive"]';
 
-async function openArchiveMenu(b, card) {
-  await b.hold(`${card} .ov-title`);
-  await b.wait("sheetKind==='agent-actions'&&!document.querySelector('#sheet [role=status]')", '原生管理菜单');
-  if (!await b.has(archiveButton)) throw new Unavailable('此原生会话未提供归档操作');
+async function openArchiveMenu(c, target) {
+  await c.manageCard(target);
+  await c.b.wait(() => c.b.has(archiveButton), '原生归档入口');
 }
 
 async function codexProjectThreads(client, root) {
@@ -85,14 +84,15 @@ export default [
     return { thread: target.thread, previewAvailable: preview.available };
   } },
   { id: 'sessions.archive', title: '原生归档成功后移除列表和管理缓存', refs: ['F05', 'F09'], mode: 'write', apps: ['codex', 'opencode'], async run(c, app) {
-    const target = await c.target(app, 'archive', true), card = await c.reveal(target);
-    await openArchiveMenu(c.b, card);
+    const target = await c.target(app, 'archive', true);
+    await openArchiveMenu(c, target);
     await c.b.click(archiveButton);
     if (await c.b.has('#askOk')) await c.b.click('#askOk');
     await c.b.wait(`!ovRecs().some(row=>row.app===${attr(app)}&&row.threadId===${attr(target.thread)})`, '归档后普通列表移除');
     c.check(!(await c.overview()).sessions.some(row => row.app === app && row.threadId === target.thread), '原生目录同步确认归档');
     if (app === 'opencode') {
-      const row = await new OpenCodeClient().request(`/session/${target.thread}`, { directory: target.root });
+      const client = new OpenCodeClient(c.options.registryConfig?.relay?.env?.OPENCODE_URL);
+      const row = await client.request(`/session/${target.thread}`, { directory: target.root });
       c.check(row.time.archived > 0, 'OpenCode 原生归档时间已保存');
     } else {
       c.equal(target.window, 'backend', 'Codex 归档使用 App Server 地址');
@@ -130,9 +130,10 @@ export default [
     const archiveReceipt = () => {
       const events = b.events.slice(start);
       const request = events.find(event => event.type === 'overview-manage-request' && event.action === 'archive'
-        && event.operationId && event.computer === comp && event.thread === thread);
-      const ack = request && events.find(event => event.type === 'overview-manage-ack' && event.operationId === request.operationId);
-      return request && { operationId: request.operationId, ok: ack?.ok };
+        && (event.clientRequestId || event.operationId) && event.computer === comp && event.thread === thread);
+      const ack = request && events.find(event => event.type === 'overview-manage-ack' && (!event.computer || event.computer === comp)
+        && (request.clientRequestId ? event.clientRequestId === request.clientRequestId : event.operationId === request.operationId));
+      return request && { operationId: ack?.operationId || request.operationId, ok: ack?.ok };
     };
     const navigation = () => {
       const events = b.events.slice(start);
@@ -162,8 +163,7 @@ export default [
       c.check(detection.before.active.length === 1 && detection.before.active[0] === thread && !detection.before.archived.length,
         '专用项目的原生目录基线只有本轮归档源');
 
-      const card = await c.reveal(target);
-      await openArchiveMenu(b, card);
+      await openArchiveMenu(c, target);
       await b.click(archiveButton);
       c.equal((await c.nativeSelection(target)).window, window, '确认归档前仍绑定本轮 Codex 原生会话');
       start = b.events.length;
@@ -257,7 +257,7 @@ export default [
     c.check(!await c.b.read("lastChat.items.some(item=>item.k==='human')"), '检查对象是尚未发送消息的空会话');
     let row;
     if (app === 'opencode') {
-      const client = new OpenCodeClient();
+      const client = new OpenCodeClient(c.options.registryConfig?.relay?.env?.OPENCODE_URL);
       row = await client.request(`/session/${target.thread}`, { directory: target.root });
       c.equal(row.id, target.thread, 'OpenCode 原生服务可按 ID 读取空会话');
       c.check((await client.sessions()).some(row => row.id === target.thread), 'OpenCode 原生界面会话目录含同一 ID');
@@ -298,14 +298,15 @@ export default [
   } },
   { id: 'sessions.rename', title: '重命名确认到原生目录', refs: ['F05'], mode: 'write', apps: true, async run(c, app) {
     const target = await c.target(app, 'A', true), title = c.marker + '-' + app;
-    const card = await c.reveal(target); await c.b.hold(`${card} .ov-title`);
+    await c.manageCard(target);
     const started = c.b.events.length;
     await c.b.dialog(title, () => c.b.click('#sheet [data-agent-action="rename"]'));
     if (app === 'devin') {
       const sent = await c.b.wait(() => c.b.events.slice(started).find(row => row.type === 'overview-manage-request'
         && row.computer === target.comp && row.thread === target.thread && row.action === 'rename'), 'Devin 同一会话的重命名请求');
       const receipt = await c.b.wait(() => c.b.events.slice(started).find(row => row.type === 'overview-manage-ack'
-        && row.operationId === sent.operationId), 'Devin 同一重命名操作的回执');
+        && (!row.computer || row.computer === target.comp)
+        && (sent.clientRequestId ? row.clientRequestId === sent.clientRequestId : row.operationId === sent.operationId)), 'Devin 同一重命名操作的回执');
       c.check(receipt.ok, receipt.error || 'Devin 原生确认重命名成功');
     }
     const feedback = await c.b.wait(`!ovBusy.has(${attr(target.key)})&&[...document.querySelectorAll('#ovToasts .ov-toast')]

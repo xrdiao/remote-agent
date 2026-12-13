@@ -173,7 +173,8 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
         const grant = permitted.get(row.computer_id);
         const bounded = row.effective_access === 'control' && mode(row.computer_id) !== 'write'
           ? readOnlyNodeView(row, 'work_read_only') : row;
-        return grant.paths ? { ...bounded, paths: grant.paths } : bounded;
+        return { ...bounded, ...(grant.paths && { paths: grant.paths }),
+          ...(Array.isArray(bounded.peer_targets) && { peer_targets: bounded.peer_targets.filter(id => permitted.has(id)) }) };
       });
       return { ...value, nodes };
     };

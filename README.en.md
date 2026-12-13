@@ -131,7 +131,7 @@ The voice installer asks for confirmation, creates an isolated Python virtual en
 
 ## Fusion
 
-Codex, Claude, Devin, Grok Build (RA ID `cursor`) and Antigravity CLI can serve as main agents or subagents. OpenCode can serve as a subagent. Fusion uses backend transports on the selected execution computer. Select a project that this computer can access directly. Use an explicitly authorized RA Peer workspace for cross-computer delegation. See the [development handoff](HANDOFF.md) for acceptance evidence.
+Codex, Claude, Devin, Grok Build (RA ID `cursor`) and Antigravity CLI can serve as main agents or subagents. OpenCode can serve as a subagent. Fusion uses backend transports on the selected execution computer. Select a project that this computer can access directly. Cross-computer delegation goes through the Hub to computers the work item is authorized to use. See the [development handoff](HANDOFF.md) for current status and the [handoff archive](docs/history/HANDOFF-before-slim-20261213.md) for past acceptance evidence.
 
 ### Getting started
 

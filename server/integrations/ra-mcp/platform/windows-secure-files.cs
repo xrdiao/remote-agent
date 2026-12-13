@@ -172,9 +172,15 @@ internal static class WindowsSecureFiles {
         return new { path = input, text = Utf8.GetString(bytes, start, count), size = bytes.Length,
             sha256 = read.Sha, total_lines = total, truncated = size > max };
     }
-    static object List(SafeFileHandle directory, string input, int limit) {
+    sealed class DirectoryEntry {
+        public string name { get; set; }
+        public string type { get; set; }
+    }
+    static object List(SafeFileHandle directory, string input, int limit, string cursor) {
         Validate(directory, true); WithinRoot(directory);
-        var entries = new List<object>(); bool more = false, restart = true;
+        var entries = new List<DirectoryEntry>(); bool more = false, restart = true;
+        bool paged = cursor != null;
+        Comparison<DirectoryEntry> byName = (a, b) => StringComparer.Ordinal.Compare(a.name, b.name);
         IntPtr buffer = Marshal.AllocHGlobal(65536);
         try { while (true) {
             if (!GetFileInformationByHandleEx(directory, restart ? 11 : 10, buffer, 65536)) {
@@ -185,14 +191,27 @@ internal static class WindowsSecureFiles {
                 int next = Marshal.ReadInt32(buffer, offset), length = Marshal.ReadInt32(buffer, offset + 60);
                 uint attributes = (uint)Marshal.ReadInt32(buffer, offset + 56);
                 string name = Marshal.PtrToStringUni(IntPtr.Add(buffer, offset + 104), length / 2);
-                if (name != "." && name != "..") {
-                    if (entries.Count == limit) { more = true; break; }
-                    entries.Add(new { name = name, type = (attributes & 0x400) != 0 ? "symlink-denied" : (attributes & 0x10) != 0 ? "directory" : "file" });
+                if (name != "." && name != ".." && (!paged || StringComparer.Ordinal.Compare(name, cursor) > 0)) {
+                    if (!paged && entries.Count == limit) { more = true; break; }
+                    entries.Add(new DirectoryEntry { name = name, type = (attributes & 0x400) != 0
+                        ? "symlink-denied" : (attributes & 0x10) != 0 ? "directory" : "file" });
+                    if (paged && entries.Count > 2 * (limit + 1)) {
+                        entries.Sort(byName);
+                        entries.RemoveRange(limit + 1, entries.Count - limit - 1);
+                    }
                 }
                 if (next == 0) break; offset += next;
             }
             if (more) break;
         } } finally { Marshal.FreeHGlobal(buffer); }
+        if (paged) {
+            entries.Sort(byName);
+            more = entries.Count > limit;
+            if (more) {
+                entries.RemoveRange(limit, entries.Count - limit);
+                return new { path = input, entries = entries, truncated = true, next_cursor = entries[limit - 1].name };
+            }
+        }
         return new { path = input, entries = entries, truncated = more };
     }
     static void Rename(SafeFileHandle source, SafeFileHandle parent, string name, bool replace) {
@@ -266,7 +285,11 @@ internal static class WindowsSecureFiles {
         var options = rawOptions as Dictionary<string, object>;
         string input = (string)command["path"]; var parts = Parts(input, action == "list");
         using (var walk = new Walk(parts, action == "list", action == "create" && Option(options, "create_parents", 0) == 1)) {
-            if (action == "list") return List(walk.Parent, input, Math.Min(512, Math.Max(1, Option(options, "limit", 128))));
+            if (action == "list") {
+                object cursor;
+                string after = options != null && options.TryGetValue("cursor", out cursor) ? cursor as string : null;
+                return List(walk.Parent, input, Math.Min(512, Math.Max(1, Option(options, "limit", 128))), after);
+            }
             if (action == "read_range") using (var h = Relative(walk.Parent, parts[parts.Length - 1], false)) {
                 return Slice(input, Read(h, 8 * 1024 * 1024), options);
             }

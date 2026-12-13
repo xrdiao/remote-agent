@@ -67,6 +67,32 @@ async function until(check, timeout = 2500) {
   assert.fail('fixture did not reach expected state');
 }
 
+test('agy binds early permissions only after the exact prompt crosses its send fence', async t => {
+  const { runtime, driver } = make();
+  t.after(() => runtime.close());
+  const binding = await nativeSession(driver);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const requestId = randomUUID();
+  const starting = runtime.start(binding, { requestId, content: [{ type: 'text', text: 'permission fixture' }],
+    async beforeSubmit() { entered.resolve(); await release.promise; },
+  });
+  await entered.promise;
+  const client = runtime.client, turn = runtime.active.get(binding.threadId);
+  const reply = t.mock.method(client, 'respond', () => {});
+  client.emit('request', { id: 'before-fence', method: 'session/request_permission', params: { sessionId: binding.threadId,
+    toolCall: { toolCallId: 'fixture-tool' }, options: [{ optionId: 'once', kind: 'allow_once' }] } });
+  release.resolve();
+  assert.deepEqual(reply.mock.calls[0]?.arguments, ['before-fence', { outcome: { outcome: 'cancelled' } }]);
+  assert.equal(turn.accepted, undefined);
+  assert.equal(turn.pending.size, 0);
+  reply.mock.restore();
+  await starting;
+  const pending = await until(() => [...turn.pending.values()][0]);
+  runtime.answer(turn, pending.id, 'once');
+  await turn.completion.promise;
+  assert.equal(turn.state, 'completed');
+});
+
 test('agy validates the explicit wrapper and does not fall through on failure', async () => {
   assert.deepEqual(await agyExecutable({ env, home }), { file: wrapper, protected: true });
   await assert.rejects(agyExecutable({ env: { ...env, RA_AGY_BIN: 'agy' }, home }), { code: 'agy_wrapper_path_invalid' });
@@ -401,9 +427,11 @@ test('agy registered PWA and Fusion reuse ACP for a send, permissions and a work
     const approvalView = events.findLast(event => event.t === 'chat').chat;
     assert.equal(approvalView.waiting, 'approval');
     assert.equal(approvalView.waitingText, pending.command || pending.title);
-    assert(approvalView.items.some(row => row.i === 'permission:' + pending.id && row.actions.includes('once')));
+    const card = approvalView.items.find(row => row.kind === 'permission' && row.actions.includes('once'));
+    assert(card);
+    assert.equal(approvalView.nativeInteraction.approval.requestId, pending.id);
     assert.equal(await transports.headless.routes.click.call(view,{
-      sel:view.selectionKey(),item:'permission:' + pending.id,actionId:'once',
+      sel:view.selectionKey(),item:card.i,actionId:'once',
     }),true);
     await turn.completion.promise;
     assert.equal(turn.state,'completed');
@@ -553,7 +581,11 @@ test('agy PWA uses the exact bound Fusion Main tools for send and native approva
     await routes.send.call(view,{ sel:view.selectionKey(), requestId:randomUUID(), text:'permission fixture' });
     const active = agy.active.get(threadId);
     const pending = await until(() => [...active.pending.values()][0]);
-    assert.equal(await routes.click.call(view,{ sel:view.selectionKey(), item:'permission:' + pending.id, actionId:'once' }),true);
+    await routes.refresh.call(view);
+    const approval = events.findLast(event => event.t === 'chat').chat;
+    assert.equal(approval.nativeInteraction.approval.requestId, pending.id);
+    const card = approval.items.find(row => row.kind === 'permission' && row.actions.includes('once'));
+    assert.equal(await routes.click.call(view,{ sel:view.selectionKey(), item:card.i, actionId:'once' }),true);
     await active.completion.promise;
     assert.equal(active.state,'completed');
   } finally {

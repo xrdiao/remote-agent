@@ -19,7 +19,10 @@ import { HUB_FRAME_LIFETIME, HUB_PENDING_LIMIT, HUB_REQUEST_TIMEOUT, HUB_VERSION
 const buildView = value => value && typeof value.package_version === 'string'
   && value.package_version.length <= 80 && value.source === 'server_source_snapshot'
   && typeof value.sha256 === 'string' && /^[a-f0-9]{64}$/.test(value.sha256)
-  ? { package_version: value.package_version, source: value.source, sha256: value.sha256 } : undefined;
+  ? { package_version: value.package_version, source: value.source, sha256: value.sha256,
+    ...(typeof value.release_commit === 'string' && /^[a-f0-9]{40,64}$/.test(value.release_commit)
+      && { release_commit: value.release_commit }),
+  } : undefined;
 const validLabel = value => typeof value === 'string' && value.length >= 1 && value.length <= 80 && !/[\x00-\x1f\x7f]/.test(value);
 const snapshotEvent = ({ agents = [], active_tasks, waiting_approvals } = {}) => ({
   ready_apps: agents.filter(agent => agent.ready !== false).map(agent => agent.app).sort(),
@@ -335,16 +338,16 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
             const authorization = frame.authorization;
             const invoke = authorization?.payload;
             const actor = invoke?.actor;
-            const agentAuthorized = () => {
-              if (connection(peer.id)!==peer) return false;
-              if (authorization)
-                return Boolean(actor?.authority && !router.authority.transfer(actor.authority,peer.id,computer_id));
+            const agentDenial = () => {
+              if (connection(peer.id) !== peer) return 'receiver_connection_changed';
+              if (authorization) return actor?.authority ? router.authority.transfer(actor.authority, peer.id, computer_id)
+                : 'authentication_required';
               if (frame.delegation)
-                return !router.authority.transfer(frame.delegation,peer.id,computer_id,{localReceive:true});
-              // A locally authenticated node may receive under its own policy;
-              // a Hub-delegated call must retain the original signed authority.
-              return Boolean(router.peerScope(peer.id,computer_id));
+                return router.authority.transfer(frame.delegation, peer.id, computer_id, { localReceive: true });
+              // Only a locally authenticated pull uses the receiver's peer policy.
+              if (!router.peerScope(peer.id, computer_id)) return 'receiver_peer_scope_required';
             };
+            const deniedTransfer = cause => reply({ error: 'transfer_authorization_lost', cause });
             if (!read.agent) return reply({ error: 'transfer_authorization_lost' });
             if (read.agent) {
               if (authorization) {
@@ -352,16 +355,17 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
                 if (invoke?.computer_id !== peer.id || invoke.tool !== 'ra_control'
                     || typeof actor?.scope !== 'string' || !actor.scope.split(/\s+/).includes('ra:control')
                     || !verifyHubFrame('invoke', peer.nonce, invoke, authorization.proof, store.key().public))
-                  return reply({ error: 'transfer_authorization_lost' });
+                  return deniedTransfer('hub_transfer_request_invalid');
                 const initial = (invoke.type === 'call' || invoke.type === 'canonical_write' && read.agent === 'probe')
                   && action === 'transfer_file' && params?.source_computer_id === computer_id
                   && (read.path === undefined || params.source_path === read.path);
                 const resume = invoke.type === 'call' && action === 'manage_transfer' && params?.action === 'resume'
                   && validOperationId(params.transfer_id) && (await store.findOperation(peer.id,
                     actor.event_owner??(actor.kind === 'peer' ? 'peer:' + actor.client : actor.client), 'transfer_file', params.transfer_id))?.action === 'transfer_file';
-                if (!initial && !resume) return reply({ error: 'transfer_authorization_lost' });
+                if (!initial && !resume) return deniedTransfer('hub_transfer_request_invalid');
               }
-              if (!agentAuthorized()) return reply({ error: 'transfer_authorization_lost' });
+              const denied = agentDenial();
+              if (denied) return deniedTransfer(denied);
               actorRef = actor ? hubDigest(JSON.stringify([peer.key,actor.event_owner??actor.client]))
                 : frame.delegation ? hubDigest(JSON.stringify([peer.key,router.authority.decode(frame.delegation)?.subject.id])) : hubDigest(peer.key);
             }
@@ -379,8 +383,10 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
                 ...(binary && { binary: true }) }, undefined, 'transfer_read');
               if (connection(computer_id) !== source) return unavailable('source_connection_changed');
               if (!result) return unavailable('source_reply_missing');
-              if (read.agent && !agentAuthorized()) return reply({ error: 'transfer_authorization_lost' });
+              const denied = read.agent && agentDenial();
+              if (denied) return deniedTransfer(denied);
               const { data, error } = result;
+              if (error === 'transfer_authorization_lost') return deniedTransfer('source_authorization_unconfirmed');
               if (error) return reply({ error, ...(result.cause === 'source_read_timeout' && { cause: result.cause }) });
               if (!binary) return reply({ data });
               if (!Buffer.isBuffer(data?.bytes)) return unavailable('source_invalid_binary_reply');

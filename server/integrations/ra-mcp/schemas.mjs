@@ -199,8 +199,9 @@ export const definitions=[
       prepare_write: { type: 'object', description: 'Parameters of a write to pre-authorize on this direct target. Supply action and its original client_request_id separately.' },
       receipt_ticket: { ...routeTicket, description: 'Private ticket for this original operation. Use without other receipt selectors.' },
       receipt_request: { type: 'object', description: 'Original submit parameters for an automatic recovery check. Requires its prepared receipt ticket.' } }), { linuxLite: true, observe: true, longPoll: true, versioned: true }),
-  withPolicy(taskTool('list_files', 'List up to 128 entries of an authorized directory by default. Use limit (1–512) to change the bound.', {
+  withPolicy(taskTool('list_files', 'List an authorized directory in name order, 128 entries by default. Use limit (1–512) and pass next_cursor as cursor with the same path to continue.', {
     ...file, limit: { ...integer(1, 512), default: 128 },
+    cursor: { ...text(1024), description: 'The next_cursor from the preceding page of this directory.' },
   }, ['path']), { host: true, workspaceFile: true }),
   withPolicy(taskTool('read_file','Read a UTF-8 file in the paired root. Line ranges are inclusive and 1-indexed. SHA-256 and size describe the whole file. truncated indicates the selected range exceeded max_bytes. For a repeat read with the same range, if_sha256 omits the text when the whole file still has that hash.',
     { ...file, start_line: integer(1, 2147483647), end_line: integer(1, 2147483647), max_bytes: integer(1, 262144), if_sha256: sha256 }, ['path']), { host: true, workspaceFile: true }),
@@ -231,7 +232,7 @@ export const definitions=[
   tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
   taskTool('feedback', 'Describe a real RA defect, friction, redundancy or missing capability encountered during your work. RA attaches recent operation references and the running build. Optional, continue your original work after reporting.',
     { ...operation, description: text(2000) }, ['description', 'operation_id'], mutation),
-  taskTool('feedback_batch', 'Work maintainer: op=status with a fresh client_request_id finds the active batch and queue without marking it read. Use op=read or complete with the original batch_id. Use op=flush without batch_id to start one pending batch early and emit feedback.batch_ready.',
+  taskTool('feedback_batch', 'Work maintainers use op=status with a fresh client_request_id to observe the active batch and queue. Use op=read or complete with the original batch_id. Use op=flush without batch_id to emit feedback.batch_ready early. Feedback reporters use operation_status with their original feedback receipt to read their own progress.',
     { ...operation, op: { type: 'string', enum: ['status', 'read', 'complete', 'flush'] }, batch_id: operation.operation_id,
       results: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false,
         required: ['id', 'disposition', 'summary'], properties: { id: operation.operation_id,
@@ -266,7 +267,7 @@ export const definitions=[
     exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation), { newTask: true, continuation: true, receipt: 'task', routedWriteOrder: 1, recoveryTicket: true }),
   withPolicy(taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation), { internal: true, receipt: 'task' }),
   withPolicy(taskTool('get_task','Read the original task and its pending approval or terminal output preview. Follow next_call to wait for a change on the same task without polling. Set detail=true for native IDs and evidence. For UNKNOWN recover on the original ID.',{...taskId,detail,if_version:versionCondition},['task_id']), { projection: 'task', longPoll: true, versioned: true, observe: true }),
-  withPolicy(taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Filter by app, project_path, project_match or state. Reuse the filters, order and limit with next_cursor. Counts cover all ledger matches. Pass app for its dispatch slots, or include_capacity=true for every app. Use detail=true for full records.',taskListInput,[]), { projection: 'taskPage', versioned: true }),
+  withPolicy(taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Hub calls count only tasks visible to the caller. Direct Relay calls list the paired device ledger. Filter by app, project_path, project_match or state. Reuse filters, order and limit with next_cursor. Counts and complete apply to the returned scope. Pass app for its dispatch slots, or include_capacity=true for every app. Use detail=true for full records.',taskListInput,[]), { projection: 'taskPage', versioned: true }),
   taskTool('mail_peek', 'Inspect the oldest unread message without consuming it. delivered_at records durable inbox insertion, read_at records consumption, and ack_at records explicit acknowledgement.',
     { mailbox: taskOptional(300) }),
   taskTool('mail_wait', 'Wait for unread mail or a change from if_version for up to 25 seconds. Keeps mail unread. Reuse next_call after unchanged.',

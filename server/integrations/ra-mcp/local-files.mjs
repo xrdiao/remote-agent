@@ -35,12 +35,29 @@ function ensureDirectory(root, parent, name) {
     catch (error) { if (error.code !== 'EEXIST') throw error; }
   } finally { fs.closeSync(fd); }
 }
-export function listFiles(root,input,limit=128) {
-  const dir=fs.opendirSync(resolve(root,input,false,true));
-  const entries=[];let more;
-  try{while((more=dir.readSync())&&entries.length<limit)entries.push({name:more.name,type:more.isSymbolicLink()?'symlink-denied':more.isDirectory()?'directory':more.isFile()?'file':'other'});}
-  finally{dir.closeSync();}
-  return {path:input,entries:entries.sort((a,b)=>a.name.localeCompare(b.name)),truncated:!!more};
+export function listFiles(root, input, limit = 128, cursor) {
+  const dir = fs.opendirSync(resolve(root, input, false, true));
+  const entries = [];
+  const byName = (a, b) => a.name < b.name ? -1 : Number(a.name > b.name);
+  const paged = cursor !== undefined;
+  let entry;
+  try {
+    while ((entry = dir.readSync())) {
+      if (!paged && entries.length === limit) break;
+      if (paged && entry.name <= cursor) continue;
+      entries.push({ name: entry.name, type: entry.isSymbolicLink() ? 'symlink-denied'
+        : entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other' });
+      if (paged && entries.length > 2 * (limit + 1)) {
+        entries.sort(byName);
+        entries.length = limit + 1;
+      }
+    }
+  } finally { dir.closeSync(); }
+  if (!paged) return { path: input, entries: entries.sort((a, b) => a.name.localeCompare(b.name)), truncated: !!entry };
+  entries.sort(byName);
+  const truncated = entries.length > limit;
+  if (truncated) entries.length = limit;
+  return { path: input, entries, truncated, ...(truncated && { next_cursor: entries.at(-1).name }) };
 }
 export function readFile(root,input,max=MAX_TEXT) {
   const r=readTextBytes(resolve(root,input),max);

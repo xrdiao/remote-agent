@@ -522,6 +522,18 @@ async function devinFileReference(c, app) {
   };
   try {
     await fs.writeFile(file, c.marker + '\n', { flag: 'wx' });
+    if (await b.read('lastChat?.nativeDetails === false')) {
+      const relative = path.relative(target.root, file).split(path.sep).join('/');
+      await c.input(draft + '@' + prefix);
+      const match = await chooseResult('new RegExp(' + attr('^' + relative.replaceAll('.', '\\.') + '$') + ')',
+        '同一 ACP 会话返回项目内的真实文件');
+      c.equal(match.req.q, prefix, '项目文件查询包含本轮文件名');
+      c.equal(match.row.path, relative, '候选路径属于本轮隔离项目');
+      const refs = await b.read(references);
+      c.equal(refs.length, 1, '添加一条结构化引用');
+      c.equal(refs[0].key, relative, '引用保存项目相对路径');
+      return { selection: sel, file, match, reference: refs[0], source: 'project' };
+    }
     await c.input(draft + '@');
     const root = await chooseResult('/^(?:files?|文件)$/i', 'Devin 原生 @ 根菜单显示文件分类');
     c.equal(root.receipt.root, true, '真实原生回包标记为根菜单');
@@ -557,6 +569,6 @@ export default [
     refs: ['F06', 'F16', 'F17'], mode: 'generate', apps: ['codex'], run: draftDuringSend },
   { id: 'composer.local-file-references', title: '添加电脑端多文件引用、取消、编辑与会话重进',
     refs: ['F06', 'F10'], mode: 'write', apps: ['codex'], run: localFileReferences },
-  { id: 'composer.devin-file-reference', title: 'Devin 原生 @ 文件分类、候选关联与草稿引用',
+  { id: 'composer.devin-file-reference', title: 'Devin 项目文件候选与草稿引用',
     refs: ['F06', 'F10'], mode: 'write', apps: ['devin'], run: devinFileReference },
 ];

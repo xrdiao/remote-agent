@@ -9,12 +9,13 @@ import { samePath } from '../../../lib/platform.mjs';
 import { acpProjectFile, acpProjectChanges, acpImageUpload, acpReferencedFiles, acpWorkspaceRoot } from './acp-workspace.mjs';
 import { projectFileMentions } from './file-mentions.mjs';
 import { safeHomePath, projectList } from '../../agent/project-paths.mjs';
-import { assertNativeSessionUnclaimedByTask } from '../../core/driver.mjs';
+import { assertFreshNativeSessionUnclaimedByTask } from '../../core/driver.mjs';
 import { ConversationRef } from '../../session/binding.mjs';
 import { deliverHistoryPage } from '../../agent/history-page.mjs';
 import { watchChatUpdates } from '../../agent/updates.mjs';
 import { markSendSubmitted } from '../../core/pwa.mjs';
-import { acpNativeInteraction, acpQuestionCards, acpWaiting, answerAcpElicitation } from './acp-elicitation.mjs';
+import { acpPermissionCardId, acpPermissionOptions, acpPwaInteraction,
+  acpQuestionCards, answerAcpElicitation } from './acp-elicitation.mjs';
 import { manageAcpSession } from './acp-session-actions.mjs';
 import { currentOperation, withOperation } from '../../core/pwa.mjs';
 import { currentTaskDiagnostic, diagnosticEvent } from '../../agent/task-diagnostics.mjs';
@@ -41,14 +42,23 @@ export function acpHistoryPage(rows, cursor, view, render) {
 export function createAcpWindowUi({ app, name, windowId, makeBinding, project, runtime, driver, queue,
   unsupported, labels, renderImages = false, effort = false, startView, capabilities, mainContext,
   nativeTransport = 'backend', projectFromWindow, readHistory = driver?.session.readHistory, currentHistory, preparePrompt,
-  mentionFiles, accountUsage, readContext, modelMenu, presentation = {}, retainDrafts = false }) {
+  mentionFiles, accountUsage, readContext, modelMenu, presentation = {}, retainSubmittedDrafts = false }) {
   const explained = method => async function (...args) {
     try { return await method.apply(this, args); }
-    catch (error) { if (labels[error.code]) error.message = labels[error.code]; throw error; }
+    catch (error) {
+      const label = labels[error.code] || (error.code === 'native_setting_not_available' && '当前会话没有可选的原生设置');
+      if (label) error.message = label;
+      throw error;
+    }
   };
   const rootOf = view => view.nativeProject || (projectFromWindow ? view.windowId : '');
   const ref = view => mainContext?.(view)?.ref || ({ ...makeBinding(view.deviceId, rootOf(view), view.threadId), origin: 'pwa' });
-  const drafts = retainDrafts ? new WeakMap() : null;
+  const drafts = new WeakMap();
+  const draftKey = binding => JSON.stringify([binding.key, binding.nativeProject]);
+  function clearSubmittedDraft(view, { key, entry }, text) {
+    const entries = drafts.get(view);
+    if (!retainSubmittedDrafts && entry?.text === text && entries?.get(key) === entry) entries.set(key, { text: '' });
+  }
   const deferred = Boolean(driver?.submission.readReceipt);
   const activeTurn = binding => {
     const turn = runtime.active.get(binding.threadId);
@@ -71,19 +81,15 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         ...(row.tool.rawInput?.command && { cmd: row.tool.rawInput.command }),
         status: row.tool.status, done: ['completed','failed'].includes(row.tool.status), ...presentation.tool?.(row.tool) }),
     }));
-    const owned = turn && turn.binding.deviceId === binding.deviceId;
-    if (turn && (owned || presentation.observePermissions))
-      for (const request of turn.pending.values()) {
-        if (request.kind === 'question') continue;
-        const choices = request.options.filter(row => ['allow_once','reject_once'].includes(row.kind));
-        if (!choices.length && !presentation.observePermissions) continue;
-        items.push({ i: 'permission:' + request.id, k: 'tool', src: app, kind: 'permission', t: request.title,
-          ...(presentation.observePermissions && { cmd: request.command }),
-          b: choices.map(row => row.name || row.optionId), actions: choices.map(row => row.kind === 'allow_once' ? 'once' : 'reject') });
-      }
-    return { thread: binding.threadId, items, busy: !!turn && !turn.terminal, ...acpWaiting(turn),
-      questions: owned ? acpQuestionCards(turn, app) : null,
-      ...(owned && { nativeInteraction: acpNativeInteraction(turn) }),
+    const interaction = acpPwaInteraction(binding, turn);
+    for (const request of interaction.approvals) {
+      const choices = acpPermissionOptions(request);
+      const i = turn.client ? acpPermissionCardId(turn, request) : 'permission:' + request.id;
+      items.push({ i, k: 'tool', src: app, kind: 'permission', t: request.title, cmd: request.command,
+        b: choices.map(row => row.name || row.optionId), actions: choices.map(row => row.kind === 'allow_once' ? 'once' : 'reject') });
+    }
+    return { thread: binding.threadId, items, busy: !!turn && !turn.terminal && !turn.finishedAt, ...interaction.status,
+      questions: interaction.owned ? acpQuestionCards(turn, app) : null,
       model: settingLabel(history.config.model) || '', ...(effort && { effort: history.config.effort?.value ?? presentation.emptyEffort }),
       permission: settingLabel(history.config.permission),
       permissionMenu: presentation.permissionMenu ?? !!history.config.permission, windowed: true, earlier: history.rows.length > count,
@@ -130,13 +136,13 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     const availability = await startView?.();
     if (availability && !availability.available) throw Object.assign(Error(availability.reason), { code: availability.reason });
     origin.assertCurrent(this);
-    let root = request.project?.root || (projectFromWindow ? projectFromWindow(request.windowId) : rootOf(this));
+    let root = request.project?.root || projectFromWindow?.(request.windowId);
     if (!root && request.threadId && !projectFromWindow) {
       const rows = (await driver.session.listSessions()).filter(row => row.id === request.threadId);
       if (rows.length !== 1) throw Error('找不到此 ' + name + ' ACP 会话');
       root = rows[0].cwd;
     }
-    const workspace = await project(safeHomePath(root || '').real);
+    const workspace = await project(safeHomePath(root || rootOf(this)).real);
     let binding = makeBinding(this.deviceId, workspace, request.threadId || '');
     if (request.newSession && !request.threadId) {
       ({ binding } = await driver.session.createSession(binding, { beforeCreate: () => origin.assertCurrent(this) }));
@@ -147,7 +153,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       windowId: projectFromWindow ? workspace : windowId, threadId: binding.threadId,
       selectedThread: binding.threadId, bindingReady: true, selectionHome: false, winTitle: name });
     const images = capabilities?.attachments ?? (renderImages && availability?.capabilities?.promptCapabilities?.image === true);
-    this.acpWindowView = { count: 80, history, draft: '', images };
+    this.acpWindowView = { count: 80, history, images };
     rememberSelection(this.deviceId, selection(this));
     this.emit({ t: 'attached', ...selection(this), sel: this.selectionKey(), initial: request.initial === true,
       title: name, appName: name, ready: true, project: path.basename(workspace),
@@ -174,12 +180,12 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     return attach.call(view, { project: { root: rootOf(view) }, ...request });
   }
 
-  function finishSend(view, current, fields, message, files, draft, result) {
+  function finishSend(view, current, fields, message, files, draft, storedDraft, result) {
     if (result.outcome !== 'submitted') {
       view.emit({ t: 'sendFailed', ...fields, unknown: result.outcome === 'unknown' && result.nativeResult.state !== 'failed',
         message: labels[result.reason] || name + ' 原生发送回执待确认' });
     } else {
-      if (!drafts && current.isCurrent(view) && view.acpWindowView.draft === String(message.text || '')) view.acpWindowView.draft = '';
+      clearSubmittedDraft(view, storedDraft, String(message.text || ''));
       const consumedUploadIds = consumePendingUploads(files, draft);
       view.emit({ t: 'sent', ...fields, draft: message.draft, queued: false, messageId: result.ids.nativeMessageId, consumedUploadIds });
       if ((deferred || files.length) && current.isCurrent(view)) routes.attachments.call(view, {});
@@ -206,24 +212,21 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
     projects(message) { this.emit({ t: 'projects', ...projectList(message.path || '') }); },
     draft(message) {
       assertSelection(this, message);
-      const sel = this.selectionKey();
-      let text;
-      if (drafts) {
-        if (!drafts.has(this)) drafts.set(this, new Map());
-        const bySelection = drafts.get(this);
-        if (message.text !== undefined) bySelection.set(sel, String(message.text || ''));
-        text = bySelection.get(sel) || '';
-      } else {
-        if (message.text !== undefined) this.acpWindowView.draft = String(message.text);
-        text = this.acpWindowView.draft;
+      const current = ConversationRef.capture(this), key = draftKey(current);
+      let entries = drafts.get(this);
+      if (message.text !== undefined) {
+        if (!entries) drafts.set(this, entries = new Map());
+        entries.set(key, { text: String(message.text) });
       }
-      this.emit({ t: 'draftAck', sel, ok: true, text,
-        read: message.text === undefined, draftEpoch: this.draftEpoch || '', revision: message.revision });
+      const entry = entries?.get(key);
+      this.emit({ t: 'draftAck', sel: current.key, ok: true, text: entry?.text ?? '',
+        read: message.text === undefined && Boolean(entry), draftEpoch: this.draftEpoch || '', revision: message.revision });
     },
     send: explained(async function (message) {
       if (message.submit === false) return routes.draft.call(this, message);
       assertSelection(this, message);
       const origin = ConversationRef.capture(this), draft = origin.key, text = String(message.text || ''), id = message.requestId || randomUUID();
+      const key = draftKey(origin), storedDraft = { key, entry: drafts.get(this)?.get(key) };
       const files = pendingUploads(draft, this.deviceId), mentions = message.mentions || [];
       if (message.when === 'now' || !preparePrompt && ((!text.trim() && !files.length) || files.length > 4
           || files.length && !this.acpWindowView.images)) unsupported();
@@ -240,7 +243,7 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
         if (main) throw Error('Fusion 主会话请在空闲时发送');
         await markSendSubmitted({ threadId: binding.threadId, project: binding.projectPath, requestId: id });
         const row = queue.enqueue(binding, { requestId: id, text });
-        if (!drafts && current.isCurrent(this) && this.acpWindowView.draft === text) this.acpWindowView.draft = '';
+        clearSubmittedDraft(this, storedDraft, text);
         this.emit({ t: 'sent', ...fields, draft: message.draft, queued: row.state === 'QUEUED',
           ...(deferred && { pending: ['SUBMITTING', 'UNKNOWN'].includes(row.state) }), queueId: row.id });
         return publish(this);
@@ -259,7 +262,8 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
             if (files.some(([id, file]) => uploads.get(id) !== file || !file.pending || file.sel !== draft))
               throw Error('附件已更改，请重新发送');
             if (main && mainContext(this, true) !== main) throw Error('Fusion 主会话已改变');
-            assertNativeSessionUnclaimedByTask(binding);
+            await assertFreshNativeSessionUnclaimedByTask(binding);
+            current.assertCurrent(this);
           }
           await markSendSubmitted({ threadId: binding.threadId, project: binding.projectPath, requestId: id, messageId: id, method: 'session/prompt' });
         },
@@ -272,14 +276,14 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
             const receipt = await driver.submission.readReceipt(result.nativeResult);
             diagnosticEvent('receipt', { reason: receipt.outcome === 'submitted' ? 'readback_matched' : receipt.reason,
               thread_id: binding.threadId, native_request_id: result.nativeResult.requestId }, diagnostic || null);
-            finishSend(this, current, fields, message, files, draft, receipt);
+            finishSend(this, current, fields, message, files, draft, storedDraft, receipt);
           } finally {
             operation?.releaseReceipt();
             if (current.isCurrent(this)) publish(this);
           }
         }).catch(() => {});
       } else {
-        finishSend(this, current, fields, message, files, draft, result);
+        finishSend(this, current, fields, message, files, draft, storedDraft, result);
       }
       if (current.isCurrent(this)) publish(this);
     }),
@@ -299,18 +303,15 @@ export function createAcpWindowUi({ app, name, windowId, makeBinding, project, r
       publish(this);
     },
     async click(message) {
-      let clicked = false;
-      try {
-        assertSelection(this, message);
-        const binding = ref(this), turn = activeTurn(binding);
-        if (!turn || turn.binding.deviceId !== binding.deviceId || !message.item?.startsWith('permission:')) return false;
-        await driver.control.approve(binding, { turn, requestId: message.item.slice(11), decision: message.actionId });
-        clicked = true;
-        if (deferred) publish(this);
-        return true;
-      } finally {
-        this.emit({ t: 'clickDone', sel: message.sel, item: message.item, actionId: message.actionId, requestId: message.requestId, clicked });
-      }
+      assertSelection(this, message);
+      const binding = ref(this), turn = activeTurn(binding);
+      const request = acpPwaInteraction(binding, turn).approvals.find(row => acpPermissionCardId(turn, row) === message.item);
+      if (!request) throw Error('这条审批已结束或不属于当前会话');
+      const receipt = await driver.control.approve(binding, { turn, requestId: request.id, decision: message.actionId });
+      this.emit({ t: 'clickDone', sel: message.sel, item: message.item, actionId: message.actionId,
+        requestId: message.requestId, clicked: true, ...(receipt.nativeProgressId && { nativeProgressId: receipt.nativeProgressId }) });
+      if (deferred) publish(this);
+      return true;
     },
     async refresh() {
       if (currentHistory) return publish(this);

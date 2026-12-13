@@ -1,7 +1,7 @@
 import { retiredAction, pendingCallback, callbackDelivery } from '../integrations/ra-mcp/action-guidance.mjs';
 import { expandSessionId } from '../integrations/ra-mcp/session-id.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
-import { recentFeedbackContext, rememberFeedbackContext } from '../core/feedback-context.mjs';
+import { recentFeedbackContext, rememberFeedbackContext } from '../core/mcp.mjs';
 import { FUSION_STATUS_WAIT_MS } from '../fusion/contract.mjs';
 import { hubToolDefinitions as relayForwardingDefinitions, describeActions, delegatedWrite, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, isReceiptAction, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { declaredSessionAddress, needsSessionWindow } from '../integrations/ra-mcp/schemas.mjs';
@@ -12,7 +12,8 @@ import { hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, match
 import { randomUUID } from 'node:crypto';
 import { accessView, evaluateAccess } from './access.mjs';
 import { createHubEventBus } from './events.mjs';
-import { dispatchAgentMailbox, mailboxContracts, mailboxEvent } from './agent-mailbox.mjs';
+import { createAgentMailboxDispatch, mailboxContracts, mailboxEvent } from './agent-mailbox.mjs';
+import { observeMcpServerBuild } from '../integrations/ra-mcp/protocol.mjs';
 import { channelNoticeContracts, channelNoticeEvent, dispatchChannelNotice } from './channel-notices.mjs';
 import { createHubAuthorityPolicy, capScope } from './authority.mjs';
 import { filterNodeViews, hubNativeAction, hubNativeReads as nativeReads, hubNativeWrites as nativeWrites, hubNativeParameterFailure, readOnlyNodeView } from './action-registry.mjs';
@@ -61,6 +62,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
   const authority = createHubAuthorityPolicy(store,connection,authorityOptions);
   const control=store.controlState;
   const events = createHubEventBus({journal:control});
+  const dispatchAgentMailbox = createAgentMailboxDispatch(store, authorityOptions.mailboxChanged);
   const liveNode = (node, peer = connection(node?.id)) => node && ({ ...node, online: Boolean(peer) });
   const indexTasks = (tasks, computer) => {
     const ids = [...new Set(tasks.filter(id => typeof id === 'string' && id && id.length <= 256))];
@@ -79,29 +81,39 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (principal) return { ...principal, scope: hasControl(access.scope) ? principal.scope : 'read' };
   };
   const receiptOwner = actor => actor?.role === 'node_agent' ? 'peer:' + actor.id : actor?.id;
-  const nodeViews = (actor, detail = false, candidates = store.computers()) => candidates.filter(node =>
-    !nodeAccess(actor, node, 'read') || ['target_offline', 'node_inbound_disabled'].includes(nodeAccess(actor, node, 'read')) &&
-    !evaluateAccess(actor, { ...node, online: true, inbound: 'read' }, 'read', store.computer(actor.source))
-  ).map(node => {
-    const peer = connection(node.id);
-    const access = accessView(actor, liveNode(node, peer), store.computer(actor.source));
-    const sample = access.effective_access === 'none' ? undefined : peer?.snapshot;
-    const snapshot = sample && (!sample.observed_at || Date.now() - sample.observed_at <= 120000) ? sample : {};
-    const view = { alias: node.alias, computer_id: node.id, online: Boolean(peer),
-      ...access,
-      platform: node.platform, ...(access.effective_access !== 'none' && { root: node.root }),
-      tags: node.tags, ready_apps: snapshot.agents?.filter(agent => agent.ready !== false).map(agent => agent.app) ?? [],
-      ...(sample?.observed_at && { observed_at: sample.observed_at }),
-      capability_state: snapshot.observed_at ? 'observed' : 'unknown',
-      ...(snapshot.agents && { applications: snapshot.agents }),
-      active_tasks: snapshot.active_tasks ?? 0, waiting_approvals: snapshot.waiting_approvals ?? 0,
-      ...(access.effective_access === 'control' && peer?.capabilities.feedback_maintainer && { feedback_maintainer: true }),
-      ...(detail && { hardware: snapshot.hardware, agents: snapshot.agents, inbound: node.inbound,
-        can_control_peers: node.can_control_peers, peer_targets: node.peer_targets,
-        supported_actions: access.effective_access === 'none' ? undefined : peer?.capabilities, relay_version: node.relay_version, last_seen_at: peer?.lastSeenAt ?? node.last_seen_at, latency_ms: peer?.latency }),
-    };
-    return access.effective_access === 'read' ? readOnlyNodeView(view) : view;
-  });
+  const nodeVisible = (actor, node) => {
+    const denied = nodeAccess(actor, node, 'read');
+    return !denied || ['target_offline', 'node_inbound_disabled'].includes(denied) &&
+      !evaluateAccess(actor, { ...node, online: true, inbound: 'read' }, 'read', store.computer(actor.source));
+  };
+  const nodeViews = (actor, detail = false, candidates = store.computers(), visible = node => nodeVisible(actor, node)) => {
+    const visibleNodes = detail && actor.role !== 'owner' ? store.computers().filter(visible) : undefined;
+    return candidates.filter(visible).map(node => {
+      const peer = connection(node.id);
+      const access = accessView(actor, liveNode(node, peer), store.computer(actor.source));
+      const sample = access.effective_access === 'none' ? undefined : peer?.snapshot;
+      const snapshot = sample && (!sample.observed_at || Date.now() - sample.observed_at <= 120000) ? sample : {};
+      const view = { alias: node.alias, computer_id: node.id, online: Boolean(peer),
+        ...access,
+        platform: node.platform, ...(access.effective_access !== 'none' && {
+          root: node.root, ...(peer?.build && { build: peer.build }),
+        }),
+        tags: node.tags, ready_apps: snapshot.agents?.filter(agent => agent.ready !== false).map(agent => agent.app) ?? [],
+        ...(sample?.observed_at && { observed_at: sample.observed_at }),
+        capability_state: snapshot.observed_at ? 'observed' : 'unknown',
+        ...(snapshot.agents && { applications: snapshot.agents }),
+        active_tasks: snapshot.active_tasks ?? 0, waiting_approvals: snapshot.waiting_approvals ?? 0,
+        ...(access.effective_access === 'control' && peer?.capabilities.feedback_maintainer && { feedback_maintainer: true }),
+        ...(detail && { hardware: snapshot.hardware, agents: snapshot.agents, inbound: node.inbound,
+          can_control_peers: node.can_control_peers,
+          peer_targets: visibleNodes ? visibleNodes.filter(candidate => !evaluateAccess(nodePrincipal,
+            { ...candidate, online: true, inbound: 'read' }, 'read', { ...node, can_control_peers: true }))
+            .map(candidate => candidate.id) : node.peer_targets,
+          supported_actions: access.effective_access === 'none' ? undefined : peer?.capabilities, relay_version: node.relay_version, last_seen_at: peer?.lastSeenAt ?? node.last_seen_at, latency_ms: peer?.latency }),
+      };
+      return access.effective_access === 'read' ? readOnlyNodeView(view) : view;
+    });
+  };
   const targetFailure = (actor, error, computer) => {
     const codes = {
       unknown_target: 'Choose a known node alias or ID.',
@@ -452,8 +464,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       const from = { source: source.id, sourceKey: hubDigest(source.key), online: false, live: true };
       const origin = { ...nodePrincipal, id: client, source: source.id,
         scope: hasControl(capScope(scope, subject.scope)) ? 'control' : 'read' };
-      const visible = nodes.filter(node => node && node.id !== source.id && !authority.check(subject, node.id, 'read', from));
-      const views = nodeViews(origin, query.detail === true, visible).map(row => {
+      const visible = node => Boolean(node && node.id !== source.id && !authority.check(subject, node.id, 'read', from));
+      const views = nodeViews(origin, query.detail === true, nodes, visible).map(row => {
         const reason = authority.check(subject, row.computer_id, 'control', from);
         if (!reason || row.effective_access !== 'control') return row;
         return readOnlyNodeView(row, reason);
@@ -504,6 +516,13 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         { hub_wide_actions: [...nativeReads, ...(actor.scope === 'control' ? nativeWrites : [])] });
     const nativeFailure = hubNativeParameterFailure(action, params);
     if (nativeFailure) {
+      if (['list_agent_sessions', 'pull_channel_notices'].includes(action) && params.agent_id === undefined
+          && params.session_key === undefined && nativeFailure.fields?.every(field => ['agent_id', 'session_key'].includes(field)))
+        return packet({ ...nativeFailure,
+          hint: 'Register a mailbox with register_agent using control scope, then pass its agent_id and the same private session_key. Notices also require an owner-configured route.',
+          ...(actor.scope === 'control' && { next_call: { name: 'ra_read', arguments: {
+            action: 'describe', params: { action: 'register_agent' },
+          } } }) });
       if (action === 'update_event_subscription' && params.op === 'subscribe' && nativeFailure.fields?.length === 1
           && nativeFailure.fields[0] === 'target') {
         const { target: misplaced, ...corrected } = params;
@@ -524,7 +543,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (target !== undefined) return packet({ error: 'invalid_args', fields: ['target'], field_scope: 'arguments' });
       if (name === 'ra_control' && (!hasControl(access.scope) || actor.scope === 'read'))
         return packet({ error: 'scope_required', required_scope: 'ra:control' });
-      return dispatchAgentMailbox(store, authorityOptions.mailboxChanged, actor, action, params, options.authorized);
+      return dispatchAgentMailbox(actor, action, params, options);
     }
     const session = expandSessionId(action, params);
     if (session.error) return packet({ error: session.error, fields: ['session_id'] });
@@ -560,7 +579,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
           return { ...row, probe: toolPayload(result) };
         }));
       }
-      return packet({ nodes });
+      const hubBuild = await observeMcpServerBuild();
+      return packet({ nodes, hub_build: hubBuild });
     }
     if (nativeWrites.includes(action) && (!hasControl(access.scope) || actor.scope === 'read'))
       return packet({ error: 'scope_required', required_scope: 'ra:control',
@@ -628,13 +648,17 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         },
       }));
     }
-    if (!selected && ['list_tasks', 'list_sessions'].includes(action)) {
-      if (!(typeof params.app === 'string' && params.app || action === 'list_tasks' && typeof params.state === 'string' && params.state))
+    if (!selected && ['list_tasks', 'list_sessions', 'list_app_capabilities'].includes(action)) {
+      const capabilities = action === 'list_app_capabilities';
+      if (!capabilities && !(typeof params.app === 'string' && params.app || action === 'list_tasks' && typeof params.state === 'string' && params.state))
         return packet({ error: 'target_required', hint: 'Supply target, or filter the cluster by app or state.' });
-      if (params.cursor || params.if_version || params.project_path || params.workspace || params.detail === true || params.limit > 10)
-        return packet({ error: 'target_required', hint: 'Supply target for cursor, version, path, details or a larger page.' });
-      const limit = params.limit ?? 5;
-      const filter = { ...params, limit };
+      const invalid = forwardedParameterFailure(action, params);
+      if (invalid) return invalid;
+      if (params.cursor || params.if_version || params.project_path || params.workspace || params.detail === true || params.limit > 10
+          || capabilities && (params.include_sessions || params.include_models || params.settings_check))
+        return packet({ error: 'target_required', hint: 'Supply target for cursor, version, path, details, models, sessions or settings.' });
+      const limit = capabilities ? undefined : params.limit ?? 5;
+      const filter = capabilities ? params : { ...params, limit };
       const nodes = await Promise.all(nodeViews(actor).map(async row => {
         const { computer_id, alias, online } = row;
         if (row.effective_access === 'none') return { computer_id, alias, online, state: row.blocked_reason };
@@ -642,10 +666,18 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
         const result = toolPayload(await dispatch(access, name, { computer_id, action, params: filter }, { ...options, signal }));
         const { next_cursor, ...data } = result ?? {};
+        if (action === 'list_tasks' && !data.error) {
+          data.scope = 'caller_only';
+          if (Array.isArray(data.capacity)) data.capacity = data.capacity.map(capacity => {
+            const ready = row.capability_state === 'observed' ? row.ready_apps.includes(capacity.app) : null;
+            return { app: capacity.app, ready, limit: capacity.limit,
+              remaining_slots: ready === true && capacity.caller_complete !== false ? capacity.remaining_slots : null };
+          });
+        }
         return { computer_id, alias, online, ...data, ...(timeout.aborted && { error: 'timeout' }),
           ...(next_cursor && { next_call: { name, arguments: { action, target: alias, params: { ...filter, cursor: next_cursor } } } }) };
       }));
-      return options.authorized() ? packet({ nodes, limit_per_target: limit,
+      return options.authorized() ? packet({ nodes, ...(limit !== undefined && { limit_per_target: limit }),
         partial: nodes.some(row => !row.online || row.error || row.state || row.next_call || row.partial) })
         : packet({ error: 'authentication_required' });
     }
@@ -713,7 +745,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       operation_id: body?.operation_id, task_id: body?.task_id ?? params.task_id, state: body?.state,
       error: body?.error, computer_id, build: connection(computer_id)?.build?.sha256,
     });
-    return result;
+    return action === 'list_tasks' && body?.tasks ? packet({ ...body, scope: 'caller_only' }) : result;
   };
   return { deviceList, nodeViews, peerScope, dispatch: invoke, dispatchPeer, events, indexTasks, nodeAccess, authority };
 }

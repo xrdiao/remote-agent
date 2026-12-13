@@ -9,7 +9,7 @@ import { workspaces } from '../../lib/files.mjs';
 import { commitFusion, fusionProject, fusionEffect, newFusionAttempt, fusionAttemptWorkIds, fusionNativeReceipt, NATIVE_UNSETTLED } from './state.mjs';
 import { FUSION_TIERS, validateExecution, validateCost, fusionModelView } from './cost.mjs';
 import { hubWorkerTarget, verifyHubWorkerProject } from './hub-worker.mjs';
-import { peerFileScopePath, peerGrantAccess } from './peer-tools.mjs';
+import { peerFileScopePath, peerGrantAccess } from './hub-worker-tools.mjs';
 import { fusionProviders } from '../agents/registry-access.mjs';
 import { indexFusionRun } from './run-index.mjs';
 import { LEGACY_FUSION_ACTIONS, ACTION_FIELDS, FusionControlError, WORKSPACE_VIEWS, EVIDENCE_FIELDS, scopeList, normalizeFusionRead, validateFusionAction, validateFusionSnapshot } from './contract.mjs';
