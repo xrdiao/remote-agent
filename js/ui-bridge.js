@@ -41,6 +41,10 @@ globalThis.RaBridge = (() => {
     },
     closeGraphDetails: () => closeSheet(),
     readHubGraph: () => hubGraphSnapshot(),
+    readAgentMessageHistory: (id, before) => mobileHubRequest(mobileHub,
+      'agent-history?' + new URLSearchParams({ agent_id: id, ...(before != null && { before_cursor: before }) })),
+    readAgentRelations: before => mobileHubRequest(mobileHub,
+      'agent-graph?' + new URLSearchParams({ before_cursor: before })),
     openHubManagement: () => showHubSettings(),
     registerOverviewViews(views) {
       overviewViews = Object.freeze(views);

@@ -97,17 +97,27 @@ function fusionObservationHtml(run) {
     byWork.get(task.work_id).push(task);
     return byWork;
   }, new Map());
+  const collaboration = mode => I18N.tr(({ live: '运行中协作', next_turn_inbox: '续接收件箱' })[mode] || '');
+  const nativeAgents = workflow.native_agents || [];
+  const nativeMode = workflow.native_collaboration?.mode;
   const title = (name, level = 4) => `<h${level}>${I18N.tr(name)}</h${level}>`;
   return `<div class="fusion-observer-view"><h3>${esc(run.title)}</h3>
-    <p class="hint ovRaw">${esc(run.project.root)} · ${esc(OV_AGENT[run.main.app] || run.main.app)}</p>
+    <p class="hint ovRaw">${esc(run.project.root)} · ${I18N.tr('主 Agent')} ${esc(OV_AGENT[run.main.app] || run.main.app)}
+      ${nativeMode ? ` · ${I18N.tr('原生协作')} ${esc(nativeMode)}` : ''}</p>
     ${run.blockedReason ? `<p class="hint ovRaw">${esc(run.blockedReason)}</p>` : ''}
     ${workflow.works.map(work => `<section class="fusion-observer-work" data-fusion-work="${esc(work.id)}">
       <div class="fusion-observer-heading"><h4>${esc(work.title)}</h4><span class="tag">${esc(fusionStatus(work.phase))}</span></div>
       ${work.goal && work.goal !== work.title ? `<p>${esc(work.goal)}</p>` : ''}
       ${(tasks.get(work.id) || []).map(task => `<div class="fusion-observer-task">
-        <div><strong>${esc(task.goal)}</strong><small>${esc([OV_AGENT[task.app] || task.app, fusionStatus(task.status)].filter(Boolean).join(' · '))}</small></div>
+        <div><strong>${esc(task.goal)}</strong><small>${esc([I18N.tr('Worker'), OV_AGENT[task.app] || task.app, collaboration(task.worker_collaboration), fusionStatus(task.status)].filter(Boolean).join(' · '))}</small></div>
         ${task.error ? `<p>${esc(task.error)}</p>` : task.result ? `<p>${esc(task.result)}${task.result_truncated ? '…' : ''}</p>` : ''}
       </div>`).join('')}
+      ${nativeAgents.filter(group => group.work_ids.includes(work.id)).map(group => `
+        <div class="fusion-observer-task"><div><strong>${I18N.tr('原生子 Agent')}</strong>
+          <small>${esc(OV_AGENT[group.app] || group.app)}</small></div>
+          ${group.status === 'unknown' ? `<p>${esc(fusionStatus('unknown'))}</p>` : group.agents.map(agent =>
+            `<p><code>${esc(agent.path || agent.agent_type || agent.thread_id || agent.task_id)}</code> · ${esc(fusionStatus(agent.status))}</p>`).join('')}
+        </div>`).join('')}
       ${(workflow.messages || []).filter(message => message.workId === work.id).map(message => {
         const actor = id => id === 'main' ? I18N.tr('主 Agent')
           : (tasks.get(work.id) || []).find(task => task.worker_id === id)?.goal || id;
