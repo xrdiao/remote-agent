@@ -1,6 +1,8 @@
-# Remote Agent 开发与验收规范
+# RallyDeck 开发与验收规范
 
-RA 为 Agent 提供跨软件、跨设备执行能力。全局执行原则以 `lib/agent-execution-principles.mjs` 为准；本文件仅记录 RA 特有约束及架构契约。
+RallyDeck 简称 RD，原名 Remote Agent（RA）。历史资料中的 RA 与 RD 指同一项目，已有接口、目录和服务标识保留原名。
+
+RD 为 Agent 提供跨软件、跨设备执行能力。全局执行原则以 `lib/agent-execution-principles.mjs` 为准；本文件仅记录 RD 特有约束及架构契约。
 
 ## 工作区与授权
 
