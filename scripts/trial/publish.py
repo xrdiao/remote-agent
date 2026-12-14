@@ -1,5 +1,5 @@
 """User timer on the official release host. No credentials in CI or in artifacts."""
-import hashlib, json, os, re, subprocess, tempfile
+import hashlib, json, os, re, subprocess, tempfile, time
 from pathlib import Path
 
 core, release = 'xrdiao/ra-core', 'xrdiao/ra-release'
@@ -35,23 +35,31 @@ def active():
 
 def snapshot(source):
     url='https://github.com/'+core+'.git'
-    cmd(*git,'fetch','--no-tags',url,'refs/heads/dev')
-    prev=cmd('git','rev-parse','FETCH_HEAD')
+    cmd(*git,'fetch','--no-tags','--no-write-fetch-head',url,'refs/heads/dev:refs/remotes/ra-core/dev')
+    prev=cmd('git','rev-parse','refs/remotes/ra-core/dev')
     # Explicit product scope, no private history, local QA, deployment state or untracked files.
-    scopes='.gitignore LICENSE package.json package-lock.json README.md README.en.md android ios app cli crates deploy lib schemas scripts server skill test ubuntu_start window_start'
+    scopes='.gitignore LICENSE package.json package-lock.json README.md README.en.md android ios app cli crates deploy lib schemas scripts server skill test ubuntu_start window_start docs/refactor/arch-baseline.json docs/refactor/arch-whitelist.json'
     with tempfile.TemporaryDirectory() as tmp:
         env=dict(os.environ,GIT_INDEX_FILE=tmp+'/index')
         cmd('git','read-tree','--empty',env=env)
         rows=cmd('git','ls-tree','-r',source,'--',*scopes.split()).splitlines()
         rows=[r for r in rows if '\tscripts/trial/' not in r]
-        rows+=cmd('git','ls-tree','-r','dev','--','scripts/trial','.github/workflows/trial.yml').splitlines()
+        rows+=cmd('git','ls-tree','-r','dev','--','scripts/trial','.github/workflows/trial.yml','docs/repair/trial-distribution.md').splitlines()
         require(all(r.startswith(('100644 ','100755 ')) for r in rows),'non-file in source')
         cmd('git','update-index','--index-info',data='\n'.join(rows)+'\n',env=env)
         tree=cmd('git','write-tree',env=env)
     if tree==cmd('git','rev-parse',prev+'^{tree}'):
         return prev
+    # Keep independent changes on the remote dev branch intact.
+    known=state/'published.json'
+    if known.exists():
+        base=json.loads(known.read_text())['core']
+        changed=cmd('git','diff','--name-only',base,prev,'--',*scopes.split(),':(exclude)scripts/trial').splitlines()
+        for file in changed:
+            require(not cmd('git','diff','--name-only',prev,tree,'--',file),'reconcile remote dev first: '+file)
     sha=cmd('git','commit-tree',tree,'-p',prev,'-m','Accepted RA '+source)
     cmd(*git,'push',url,sha+':refs/heads/dev')
+    cmd('git','update-ref','refs/remotes/ra-core/dev',sha,prev)
     return sha
 
 
@@ -77,6 +85,11 @@ def synchronize(work,meta,sha):
         if not find():
             gh('create',build,'--target','main','--draft','--title','RA '+build,'--notes',body)
         row=find()
+        for delay in (1,2,4,8):
+            if row: break
+            time.sleep(delay)
+            row=find()
+        require(row is not None,'draft not visible yet')
         def hashes(r):
             return {a['name']:a.get('digest') for a in r['assets']}
         expected={p['archive']:'sha256:'+p['sha256'] for p in meta['packages']}
@@ -84,10 +97,21 @@ def synchronize(work,meta,sha):
             if hashes(row).get(name)!=value:
                 require(row['draft'],'immutable release')
                 gh('upload',build,str(work/name),'--clobber')
-        require(hashes(find())==expected,'GitHub digest mismatch')
+        for delay in (1,2,4,8):
+            if hashes(api(release+'/releases/'+str(row['id'])))==expected: break
+            time.sleep(delay)
+        else:
+            raise RuntimeError('GitHub digest mismatch')
         if row['draft']:
             gh('edit',build,'--draft=false','--latest')
-        require(api(release+'/releases/latest')['tag_name']==build,'latest not verified')
+        for delay in (1,2,4,8):
+            time.sleep(delay)
+            try:
+                if api(release+'/releases/latest')['tag_name']==build: break
+            except subprocess.CalledProcessError:
+                continue
+        else:
+            raise RuntimeError('latest not verified')
         (dest/'latest.json').write_text(json.dumps(meta,indent=2)+'\n')
         (dest/'versions').mkdir(exist_ok=True)
         history='versions/'+build+'.md'
@@ -122,8 +146,11 @@ def main():
     for system,osname,suffix in [('Linux','linux','tar.gz'),('Windows','windows','zip')]:
         name=f'RA-{build}-{osname}-x64.{suffix}'
         file=work/name
-        if not file.exists():
-            cmd('gh','run','download',str(job['id']),'-R',core,'-n','trial-'+system,'-D',str(work))
+        if not file.exists() or not (work/(osname+'.json')).exists():
+            with tempfile.TemporaryDirectory(dir=work) as tmp:
+                cmd('gh','run','download',str(job['id']),'-R',core,'-n','trial-'+system,'-D',tmp)
+                for entry in [name,osname+'.json']:
+                    (Path(tmp)/entry).replace(work/entry)
         record=json.loads((work/(osname+'.json')).read_text())
         digest=hashlib.sha256(file.read_bytes()).hexdigest()
         require(record==dict(build=build,os=osname,arch='x64',archive=name,commit=sha,sha256=digest,bytes=file.stat().st_size),'artifact mismatch')
