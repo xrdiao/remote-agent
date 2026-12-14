@@ -1,6 +1,6 @@
 # RallyDeck（RD）内部试用版
 
-在有仓库读取权限的浏览器里打开 [下载页](https://github.com/xrdiao/ra-release/releases/latest)。Windows x64 下载 zip，Ubuntu 22.04 及更新的兼容 x64 Linux 下载 tar.gz。请选 RD 开头的安装包，忽略 GitHub 自动生成的 Source code。无需安装 Node、Rust 或创建 RD 账号。
+在有仓库读取权限的浏览器里打开 [下载页](https://github.com/xrdiao/rd-release/releases/latest)。Windows x64 下载 zip，Ubuntu 22.04 及更新的兼容 x64 Linux 下载 tar.gz。请选 RD 开头的安装包，忽略 GitHub 自动生成的 Source code。无需安装 Node、Rust 或创建 RD 账号。
 
 从 Remote Agent v625.3.1 升级到本次更名版，可在旧启动命令后加 update，或直接安装 RD 包。安装目录和配对身份沿用原设置。
 
@@ -29,7 +29,7 @@ Windows 在用户目录的 .ra-trial 下双击 RD.cmd。Linux 用 `~/.ra-trial/R
 
 ## 升级与卸载
 
-查看 [最新清单](https://github.com/xrdiao/ra-release/blob/main/latest.json) 和下载页版本记录。等任务结束，用 Ctrl+C 停止。下载新包、核对哈希、解压到新目录，再像首次安装一样运行。新版本校验完成才会切换入口，保留用户目录 .ra-trial 下的设置、身份及工作数据。不要覆盖解压旧目录或把数据目录发给他人。旧版程序保留在 versions 内。升级失败时从原有入口重启，若已发生数据库迁移，请先恢复升级前备份。
+查看 [最新清单](https://github.com/xrdiao/rd-release/blob/main/latest.json) 和下载页版本记录。等任务结束，用 Ctrl+C 停止。下载新包、核对哈希、解压到新目录，再像首次安装一样运行。新版本校验完成才会切换入口，保留用户目录 .ra-trial 下的设置、身份及工作数据。不要覆盖解压旧目录或把数据目录发给他人。旧版程序保留在 versions 内。升级失败时从原有入口重启，若已发生数据库迁移，请先恢复升级前备份。
 
 卸载时先停止，备份所需文件，删除用户目录内的 .ra-trial 和下载的安装包。原生 Agent 和其他 RD 实例不受影响。
 

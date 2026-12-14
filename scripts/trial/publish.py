@@ -2,7 +2,7 @@
 import hashlib, json, os, re, subprocess, tempfile, time
 from pathlib import Path
 
-core, release = 'xrdiao/ra-core', 'xrdiao/ra-release'
+core, release = 'xrdiao/rd-core', 'xrdiao/rd-release'
 state = Path.home()/'.local/state/ra-trial-publisher'
 git = ['git','-c','credential.helper=','-c','credential.helper=!gh auth git-credential']
 os.environ.update(GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1')
@@ -39,8 +39,8 @@ def active():
 
 def snapshot(source):
     url='https://github.com/'+core+'.git'
-    cmd(*git,'fetch','--no-tags','--no-write-fetch-head',url,'refs/heads/dev:refs/remotes/ra-core/dev')
-    prev=cmd('git','rev-parse','refs/remotes/ra-core/dev')
+    cmd(*git,'fetch','--no-tags','--no-write-fetch-head',url,'refs/heads/dev:refs/remotes/rd-core/dev')
+    prev=cmd('git','rev-parse','refs/remotes/rd-core/dev')
     # Explicit product scope, no private history, local QA, deployment state or untracked files.
     scopes='.gitignore LICENSE package.json package-lock.json README.md README.en.md android ios app cli crates deploy lib schemas scripts server skill test ubuntu_start window_start docs/refactor/arch-baseline.json docs/refactor/arch-whitelist.json'
     with tempfile.TemporaryDirectory() as tmp:
@@ -63,7 +63,7 @@ def snapshot(source):
             require(not cmd('git','diff','--name-only',prev,tree,'--',file),'reconcile remote dev first: '+file)
     sha=cmd('git','commit-tree',tree,'-p',prev,'-m','Accepted RD '+source)
     cmd(*git,'push',url,sha+':refs/heads/dev')
-    cmd('git','update-ref','refs/remotes/ra-core/dev',sha,prev)
+    cmd('git','update-ref','refs/remotes/rd-core/dev',sha,prev)
     return sha
 
 

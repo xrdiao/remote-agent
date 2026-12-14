@@ -146,10 +146,10 @@ async function pair(){
   await runPairingTerminal(enrollment,port);
 }
 async function update(){
-  const repo='xrdiao/ra-release';
+  const repo='xrdiao/rd-release';
   const gh=(...a)=>{
     const r=spawnSync('gh',a,{encoding:'utf8',windowsHide:true,timeout:600000});
-    if(r.error||r.status!==0)throw Error('需要已登录且能读取 ra-release 的 GitHub CLI。也可手动从 Releases 下载新包。');
+    if(r.error||r.status!==0)throw Error('需要已登录且能读取 rd-release 的 GitHub CLI。也可手动从 Releases 下载新包。');
     return r.stdout;
   };
   const json=gh('api','repos/'+repo+'/contents/latest.json','-H','Accept: application/vnd.github.raw+json');
