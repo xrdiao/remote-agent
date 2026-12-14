@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const name = 'ra-fusion';
-const serverInfo = { name: 'Remote Agent Fusion', version: '1' };
+const serverInfo = { name: 'RallyDeck Fusion', version: '1' };
 const stdioEntry = fileURLToPath(new URL('./mcp-stdio.mjs', import.meta.url));
 
 // MCP is a native tool transport. The existing Runner owns all decisions/state.

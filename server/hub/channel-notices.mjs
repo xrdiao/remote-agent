@@ -68,7 +68,7 @@ export async function dispatchChannelNotice({ store, events, nodeAccess, actor, 
       const { data } = event;
       const kind = kindOf(event);
       const share = matching.get(event.event_seq);
-      const label = kind === 'external' ? '外部结果' : kind === 'fusion' ? 'Fusion' : data.app || 'RA 任务';
+      const label = kind === 'external' ? '外部结果' : kind === 'fusion' ? 'Fusion' : data.app || 'RD 任务';
       const text = [label, data.project_path, data.state || (kind === 'external' ? '完成' : data.name),
         data.task_id, share && data.channel_result].filter(Boolean).join('\n').slice(0, 3200);
       return { id: event.event_id, cursor: event.event_seq, computer_id: event.computer_id,

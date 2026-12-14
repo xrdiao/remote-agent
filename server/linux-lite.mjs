@@ -13,7 +13,7 @@ import { createPairedHubAdapter } from './hub/adapter.mjs';
 import { createMcpHttpServer } from './integrations/ra-mcp/http-server.mjs';
 import { createLinuxLiteDispatch, linuxLiteHubCapabilities, linuxLiteToolSurface } from './integrations/ra-mcp/linux-lite.mjs';
 
-if (process.platform !== 'linux') throw Error('RA Linux Lite requires Linux');
+if (process.platform !== 'linux') throw Error('RD Linux Lite requires Linux');
 const publicUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 if (!publicUrl) throw Error('Configure RA_MCP_PUBLIC_URL or mcp.publicUrl for the Linux Lite OAuth issuer');
 const core = await openRustExecutionCore(DATA_DIR, {

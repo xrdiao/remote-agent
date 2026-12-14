@@ -1,4 +1,4 @@
-# RA Linux Lite
+# RD Linux Lite
 
 面向只需要 MCP 文件、短命令和二进制传输的 Linux 主机。轻量进程使用原有 OAuth 授权、配对记录、工作区和操作回执格式。在 MCP 中用 `describe` 发现该节点支持的动作。原生 Agent、PWA、Task 调度和语音服务使用常规部署配置。
 

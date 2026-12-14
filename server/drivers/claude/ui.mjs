@@ -297,7 +297,7 @@ const routes = {
     if (m.goal === true) await awaitScopedRead(claudeDriver.goal.verifyCommand(fromView(this), prompt, files.length,
       () => origin.assertCurrent(this)));
     if (m.when === 'queue') {
-      if (!origin.threadId || files.length) throw Error('RA 排队只接受已有 Claude 会话的文本消息');
+      if (!origin.threadId || files.length) throw Error('RD 排队只接受已有 Claude 会话的文本消息');
       const ref = fromView(this);
       await claudeDriver.session.readSession(ref);
       signal?.throwIfAborted();
@@ -308,7 +308,7 @@ const routes = {
       });
       this.emit({ t: 'sent', requestId: m.requestId, sel: origin.key, draft: m.draft, queueId: row.id,
         queued: row.state === 'QUEUED', pending: row.state === 'UNKNOWN' || row.state === 'SUBMITTING',
-        ...(row.native_message_id && { messageId: row.native_message_id }), message: '已加入 RA 队列，下一轮发送' });
+        ...(row.native_message_id && { messageId: row.native_message_id }), message: '已加入 RD 队列，下一轮发送' });
       return;
     }
     if (m.when === 'now') {

@@ -22,7 +22,7 @@
     </queries>
 
     <application
-        android:label="Remote Agent"
+        android:label="RallyDeck"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">

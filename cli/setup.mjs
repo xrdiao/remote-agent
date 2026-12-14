@@ -28,7 +28,7 @@ const interactive = (cmd, args) => {
 };
 
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-console.log('\n== Remote Agent 安装向导 ==\n');
+console.log('\n== RallyDeck 安装向导 ==\n');
 
 console.log('1/4 检查依赖');
 const missing = [];

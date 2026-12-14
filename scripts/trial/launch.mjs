@@ -52,12 +52,18 @@ function install(){
       fs.renameSync(tmp,folder);
     }finally{fs.rmSync(tmp,{recursive:true,force:true});}
   }else verify(folder);
-  const entry=win?'RA.cmd':'RA.sh';
-  atomic(path.join(root,entry),win?'@echo off\r\ncall "%~dp0versions\\'+build+'\\RA.cmd" %*\r\n':
-    '#!/bin/sh\nexec sh "$(dirname "$0")/versions/'+build+'/RA.sh" "$@"\n');
+  const entry=win?'RD.cmd':'RD.sh';
+  atomic(path.join(root,entry),win?'@echo off\r\ncall "%~dp0versions\\'+build+'\\RD.cmd" %*\r\n':
+    '#!/bin/sh\nexec sh "$(dirname "$0")/versions/'+build+'/RD.sh" "$@"\n');
   fs.chmodSync(path.join(root,entry),0o700);
+  // Existing shortcuts should follow the selected version after the rename.
+  const old=path.join(root,win?'RA.cmd':'RA.sh');
+  if(fs.existsSync(old)){
+    atomic(old,fs.readFileSync(path.join(root,entry)));
+    fs.chmodSync(old,0o700);
+  }
   atomic(current,build);
-  console.log('已安装',build,path.join(root,entry));
+  console.log('已安装 RallyDeck (RD)',build,path.join(root,entry));
 }
 function settings(input){
   const {port,url,workspace}=input;
@@ -93,7 +99,7 @@ async function tunnel(origin){
     await sleep(300);
   }
   child.kill();
-  throw Error('临时隧道不可用。检查网络，运行 RA config 改用 local 或固定 HTTPS。');
+  throw Error('临时隧道不可用。检查网络，运行 RD.cmd config 或 ./RD.sh config 改用 local 或固定 HTTPS。');
 }
 async function start(){
   if(!fs.existsSync(state))await setup();
@@ -151,7 +157,7 @@ async function update(){
   if(!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(latest.build))throw Error('无效版本');
   const installed=fs.existsSync(current)?fs.readFileSync(current,'utf8'):build;
   if(latest.build.localeCompare(installed,'en',{numeric:true})<=0){console.log('已是最新版本',installed);return;}
-  const name='RA-'+latest.build+(win?'-windows-x64.zip':'-linux-x64.tar.gz');
+  const name='RD-'+latest.build+(win?'-windows-x64.zip':'-linux-x64.tar.gz');
   const pkg=latest.packages.find(p=>p.archive===name);
   if(!pkg)throw Error('未找到适用的平台包');
   const tmp=fs.mkdtempSync(path.join(root,'.update-'));

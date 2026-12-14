@@ -1,3 +1,4 @@
+// RallyDeck (RD) app shell. Retain the existing cache scope on upgrade.
 // Caches the app shell so the installed app opens instantly; live data (url.json, relay) always goes to the network.
 importScripts('push-sw.js?v=625');
 importScripts('js/agent-catalog.js?v=625');

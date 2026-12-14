@@ -330,7 +330,7 @@ export async function handleApi(req, res, route, raCore, getPairedHub, overviewC
     return json(req, res, 200, { ok: true });
   }
   if (route === '/api/push/test' && req.method === 'POST') {
-    await deliver({ kind: 'test', win: '', title: 'Remote Agent', body: '测试通知：能看到这条，说明通知已经通了 ✅',
+    await deliver({ kind: 'test', win: '', title: 'RallyDeck', body: '测试通知：能看到这条，说明通知已经通了 ✅',
       en: { body: 'Test notification: if you can see this, notifications work ✅' } }, device.id);
     return json(req, res, 200, { ok: true });
   }

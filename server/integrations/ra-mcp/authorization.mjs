@@ -188,10 +188,10 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
     const nonce=crypto.randomBytes(16).toString('base64');
     const openEnrollment = pairing
       ? '请机主在 Hub 管理中选择 Agent，设置本次授权的电脑和权限并开启配对窗口。窗口开启后再点击申请授权。'
-      : '请在运行 Relay 的电脑上进入 RA 安装目录，运行 npm run pair -- --headless。保持窗口打开，再点击申请授权并核对验证码。';
-    const markup='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RA MCP 配对</title></head>'+
+      : '请在运行 Relay 的电脑上进入 RD 安装目录，运行 npm run pair -- --headless。保持窗口打开，再点击申请授权并核对验证码。';
+    const markup='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RD MCP 配对</title></head>'+
     '<body style="font:16px system-ui;margin:5vh auto;max-width:520px;padding:24px;line-height:1.6">'+
-    '<h2>配对 '+esc(c.name)+' 至 Remote Agent</h2>'+
+    '<h2>配对 '+esc(c.name)+' 至 RallyDeck</h2>'+
     '<p>请机主开启授权窗口并核对本次申请。' +(pairing ? '批准入口在 Hub 管理。' : '批准入口在电脑终端或本机授权窗口。')+ '</p>'+
     '<p>申请权限：'+(scope.split(' ').includes('ra:control')?'控制 Agent、文件和终端':'只读访问')+'</p>'+
     '<form id="f"><button type="submit">申请授权</button></form><p id="s"></p>'+
@@ -226,7 +226,7 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
     }
     const batch=pairingSession();
     if(!batch||batch.publicKey)return error(res,'enrollment_not_open',403);
-    tx.request=requestPairing(batch,'MCP: '+tx.clientName,undefined,'RA MCP: '+new URL(tx.redirect).host,tx.challenge,tx.client);
+    tx.request=requestPairing(batch,'MCP: '+tx.clientName,undefined,'RD MCP: '+new URL(tx.redirect).host,tx.challenge,tx.client);
     return json(res,202,{state:'pending',confirmation:tx.request.code});
   }
   async function status(req,res,url){

@@ -21,7 +21,7 @@ const probe=net.createServer().listen(0,'127.0.0.1');
 await once(probe,'listening');
 const port=probe.address().port, origin='http://127.0.0.1:'+port;
 await new Promise(ok=>probe.close(ok));
-const cmd=win?'cmd.exe':'bash', args=(...values)=>win?['/d','/c','RA.cmd',...values]:['RA.sh',...values];
+const cmd=win?'cmd.exe':'bash', args=(...values)=>win?['/d','/c','RD.cmd',...values]:['RD.sh',...values];
 const call=(cwd,...values)=>execFileSync(cmd,args(...values),{cwd,env,timeout:120000,encoding:'utf8',stdio:['ignore','pipe','inherit']});
 let child,exit,output='';
 async function stop(){
@@ -54,6 +54,7 @@ async function authorize(){
   const {client_id}=await (await request('/oauth/register',{client_name:'Trial QA',redirect_uris:[redirect_uri]}, {},201)).json();
   const code_verifier=randomBytes(32).toString('base64url'),code_challenge=createHash('sha256').update(code_verifier).digest('base64url');
   const r=await request('/oauth/authorize?'+new URLSearchParams({client_id,redirect_uri,response_type:'code',scope:'ra:read ra:control',code_challenge,code_challenge_method:'S256',state:'trial-isolated'}));
+  assert((await r.text()).includes('RallyDeck'));
   const cookie=r.headers.get('set-cookie').split(';')[0],tx=cookie.split('=')[1];
   await request('/oauth/consent',{tx},{cookie},202);
   for(let i=0;i<80&&!output.includes('[y/N]');i++)await wait(100);
@@ -80,6 +81,10 @@ async function read(token,action,params={}){
 try{
   if(win)execFileSync('python',['-m','zipfile','-e',archive,unpack]);
   else execFileSync('tar',['-xzf',archive,'-C',unpack]);
+  const webapp=JSON.parse(fs.readFileSync(path.join(unpack,'app/manifest.webmanifest')));
+  assert.equal(webapp.name,'RallyDeck');
+  assert.equal(webapp.short_name,'RD');
+  assert(fs.readFileSync(path.join(unpack,'app/index.html'),'utf8').includes('<title>RallyDeck</title>'));
   console.log(call(unpack,'install').trim());
   call(root,'config','local',work,String(port));
   await start(true);
@@ -100,7 +105,10 @@ try{
   const checks=JSON.parse(fs.readFileSync(checksum));
   checks.find(([name])=>name==='version.json')[1]=createHash('sha256').update(fs.readFileSync(version)).digest('hex');
   fs.writeFileSync(checksum,JSON.stringify(checks));
+  const legacy=path.join(root,win?'RA.cmd':'RA.sh');
+  fs.writeFileSync(legacy,'legacy launcher');
   call(unpack,'install');
+  assert.deepEqual(fs.readFileSync(legacy),fs.readFileSync(path.join(root,win?'RD.cmd':'RD.sh')));
   assert.equal(fs.readFileSync(path.join(root,'current'),'utf8'),old.build);
   await start(false);
   assert(JSON.stringify(await read(token,'read_file',{path:'trial.txt'})).includes('trial-ok'));

@@ -21,7 +21,7 @@ async function register(){
  const old=readJson(pendingFile);if(old?.client_id)return old.client_id;
  const m=await json('/.well-known/oauth-authorization-server');
  if(m.issuer!==HUB||m.registration_endpoint!==HUB+'/oauth/register'||m.authorization_endpoint!==HUB+'/oauth/authorize'||m.token_endpoint!==HUB+'/oauth/token')throw Error('OAuth metadata mismatch');
- const x=await json('/oauth/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({client_name:process.env.RA_CHANNEL_NAME||'RA Channel',redirect_uris:[callback],token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']})});
+ const x=await json('/oauth/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({client_name:process.env.RA_CHANNEL_NAME||'RD Channel',redirect_uris:[callback],token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']})});
  writeJson(pendingFile,{client_id:x.client_id});return x.client_id;
 }
 async function begin(){
@@ -55,7 +55,7 @@ async function finish(){
 }
 let refreshPromise;
 export async function accessToken(force=false){
- const a=readJson(authFile);if(!a)throw Error('RA OAuth 尚未授权');
+ const a=readJson(authFile);if(!a)throw Error('RD OAuth 尚未授权');
  if(a.issuer!==HUB)throw Error('OAuth issuer mismatch: use the approved issuer for this state directory');
  if(!force&&a.expires_at>Date.now()+60000)return a.access_token;
  refreshPromise??=token({grant_type:'refresh_token',client_id:a.client_id,refresh_token:a.refresh_token}).finally(()=>{refreshPromise=undefined});
@@ -69,7 +69,7 @@ export async function callRa(action, params = {}, target) {
    await response.body?.cancel();
    response = await request('/api/command', init(await accessToken(true)));
  }
- if (!response.ok) throw Error('RA HTTP ' + response.status);
+ if (!response.ok) throw Error('RD HTTP ' + response.status);
  return response.json();
 }
 export function authStatus(){const a=readJson(authFile),p=readJson(pendingFile);return {authorized:!!a,scope:a?.scope,expires_at:a?.expires_at,pending:!!p?.tx,request_id:p?.request_id};}

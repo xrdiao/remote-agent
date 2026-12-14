@@ -143,7 +143,7 @@ public final class PhoneProjectionService extends Service {
 
     private void connect(String payload, boolean ownConversation, String session) {
         if (connected()) return;
-        if (PhoneAccessibilityService.current() == null) { change("请先在系统设置中启用 Remote Agent 无障碍操作。"); return; }
+        if (PhoneAccessibilityService.current() == null) { change("请先在系统设置中启用 RallyDeck 无障碍操作。"); return; }
         openOwnConversation = ownConversation;
         try {
             config = new JSONObject(payload);
@@ -422,7 +422,7 @@ public final class PhoneProjectionService extends Service {
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override public void onStop() { if (projection == current) pauseProjection("system", "系统已停止共享屏幕。请重新授权。"); }
             }, main);
-            captureThread = new HandlerThread("Remote Agent phone frames");
+            captureThread = new HandlerThread("RallyDeck phone frames");
             captureThread.start();
             capture = new Handler(captureThread.getLooper());
             displays = getSystemService(DisplayManager.class);
@@ -478,7 +478,7 @@ public final class PhoneProjectionService extends Service {
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, PhoneProjectionService.class).setAction(STOP),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
-        return builder.setSmallIcon(R.drawable.ic_notify).setContentTitle("Remote Agent 正在共享屏幕")
+        return builder.setSmallIcon(R.drawable.ic_notify).setContentTitle("RallyDeck 正在共享屏幕")
                 .setContentText(armed ? "限时手机控制" : controllerName + " 正在连接此手机").setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "停止远控", stop).build()).build();
     }
@@ -526,7 +526,7 @@ public final class PhoneProjectionService extends Service {
         imageReader.setOnImageAvailableListener(source -> { if (armed) discardFrame(source); else frame(source, next); }, capture);
         geometry = next;
         if (virtualDisplay == null) {
-            virtualDisplay = projection.createVirtualDisplay("Remote Agent", next.imageWidth, next.imageHeight, metrics.densityDpi,
+            virtualDisplay = projection.createVirtualDisplay("RallyDeck", next.imageWidth, next.imageHeight, metrics.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader.getSurface(), null, capture);
         } else {
             virtualDisplay.resize(next.imageWidth, next.imageHeight, metrics.densityDpi);

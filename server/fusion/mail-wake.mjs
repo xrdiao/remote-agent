@@ -25,7 +25,7 @@ export async function projectFusionMailWake({ wake_id, fusion, authority }, devi
   const tool = to === 'main' ? 'ra_fusion communicate, message.op=mail_read' : 'ra_fusion_collaborate op=mail_read';
   runner.commit(next => fusionEvent(next, COLLABORATION_MESSAGE, {
     workId: work.id, to, from: 'ra', mailWake: true, kind: 'help',
-    text: 'New RA mail. Use ' + tool + ' with dispatch_id=' + attempt.id
+    text: 'New RD mail. Use ' + tool + ' with dispatch_id=' + attempt.id
       + ' and a stable client_request_id. Reply via mail_send with reply_to_message_id.',
   }, 'mail:' + wake_id));
   await flushFusion(run);

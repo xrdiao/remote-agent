@@ -1,13 +1,13 @@
-# 自建 Remote Agent Hub
+# 自建 RallyDeck Hub
 
-单机 RA-MCP 默认继续使用各电脑原有地址。自建 Hub 适合希望用一个远程 MCP 地址管理多台电脑的机主。不需要 RA 平台账号。Hub 与已授权客户端属于同一个机主管理域，获批客户端可以看到该组的电脑。Hub 在传输过程中能够接触请求正文，请把它部署在你信任的主机上。
+单机 RD-MCP 默认继续使用各电脑原有地址。自建 Hub 适合希望用一个远程 MCP 地址管理多台电脑的机主。不需要 RD 平台账号。Hub 与已授权客户端属于同一个机主管理域，获批客户端可以看到该组的电脑。Hub 在传输过程中能够接触请求正文，请把它部署在你信任的主机上。
 
 ## 版本与状态目录
 
 - Hub 需要 Node.js 22.13+ 和项目锁文件中的依赖。Adapter 与 Hub 都须支持协议 v2。Phase 3A 的回环夹具采用 v1，无法与 v2 Hub 配对。
 - Hub 独立使用私有绝对路径 `RA_HUB_DATA_DIR`。Linux 上目录为机主所有，权限为 `0700`。一份目录同时由一个 Hub 服务进程使用。管理命令可以与该进程并行操作其 SQLite 状态。
 - Hub 状态包括机主签名密钥、恢复凭据的哈希、设备公钥和授权、OAuth 客户端与令牌哈希、回执索引。回执索引只存 ID、指纹和元数据，实际执行回执留在各电脑上。
-- 每台电脑的 Adapter 在自己的 RA 数据目录下使用 `hub-adapter/binding.json`。本机与 Hub 分别生成密钥。首配码包含 Hub 公钥指纹，Hub 签名公钥经校验后固定。终端、Agent、任务和文件执行继续使用本机 RA。
+- 每台电脑的 Adapter 在自己的 RD 数据目录下使用 `hub-adapter/binding.json`。本机与 Hub 分别生成密钥。首配码包含 Hub 公钥指纹，Hub 签名公钥经校验后固定。终端、Agent、任务和文件执行继续使用本机 RD。
 
 ## Node 启动
 
@@ -40,10 +40,10 @@ docker compose --env-file /path/to/hub.env -f deploy/hub/compose.yaml ps
 ## 配对、授权与轮换
 
 1. Hub 机主在服务器执行 `node server/hub/main.mjs code device`。该码三分钟内有效，只能提交一次。
-2. 在需要连接的电脑上打开已配对 RA 的「菜单 → Agent 与连接 → 自建 Hub」，输入 HTTPS 地址和配对码。按需要勾选允许写操作。未勾选时该电脑保持只读。若使用 `RA_HUB_ADAPTER_URL` 预填地址，仍需明确配对。
+2. 在需要连接的电脑上打开已配对 RD 的「菜单 → Agent 与连接 → 自建 Hub」，输入 HTTPS 地址和配对码。按需要勾选允许写操作。未勾选时该电脑保持只读。若使用 `RA_HUB_ADAPTER_URL` 预填地址，仍需明确配对。
 3. 机主执行 `node server/hub/main.mjs pending`，对比设置页和终端的设备指纹后执行 `node server/hub/main.mjs approve <request-id>`。不认可的请求可以 `deny <request-id>`。批准后 Adapter 会自动重连，设置页列出组内电脑的在线状态。
 4. 将 `https://hub.example.com/mcp` 添加到 MCP 客户端，按 OAuth 页面提示申请授权。机主使用 `code oauth` 生成该次配对码，以相同方式校验确认号后批准。OAuth 使用 PKCE、短期访问令牌与轮换刷新令牌。
-5. 使用 `devices`、`clients` 查看授权。用 `revoke device <computer-id>` 或 `revoke oauth <grant-id>` 撤销。轮换某台电脑时先撤销，再在 RA 设置中断开本机并重新配对。断开仅清除本机绑定，Hub 的撤销是单独的机主操作。
+5. 使用 `devices`、`clients` 查看授权。用 `revoke device <computer-id>` 或 `revoke oauth <grant-id>` 撤销。轮换某台电脑时先撤销，再在 RD 设置中断开本机并重新配对。断开仅清除本机绑定，Hub 的撤销是单独的机主操作。
 
 ## MCP 路由与断线
 
@@ -70,8 +70,8 @@ location / {
 }
 ```
 
-部署时也可以用已有的 Cloudflare Named Tunnel 将同一 HTTPS 域名转发至回环 Hub，保留外部 Host 和 WebSocket。各 RA 电脑只建立出站 WSS。
+部署时也可以用已有的 Cloudflare Named Tunnel 将同一 HTTPS 域名转发至回环 Hub，保留外部 Host 和 WebSocket。各 RD 电脑只建立出站 WSS。
 
-备份时停止自己的 Hub 及管理操作，完整复制专用状态目录，保留权限和所有权。另行保存反代配置、TLS 证书及恢复码。恢复时把目录内容复制到空的私有目录，使用同一外部域名，再启动 Hub。恢复旧快照时应核对已撤销的设备与客户端，并重新撤销。Hub 快照不包含各电脑的实际执行回执，电脑自己的 RA 数据也需要按既有方式备份。
+备份时停止自己的 Hub 及管理操作，完整复制专用状态目录，保留权限和所有权。另行保存反代配置、TLS 证书及恢复码。恢复时把目录内容复制到空的私有目录，使用同一外部域名，再启动 Hub。恢复旧快照时应核对已撤销的设备与客户端，并重新撤销。Hub 快照不包含各电脑的实际执行回执，电脑自己的 RD 数据也需要按既有方式备份。
 
 凭据泄露时，可在 Hub 私有终端将恢复码通过标准输入交给 `node server/hub/main.mjs recover`。避免把码写在参数或命令历史里。恢复会生成新的 Hub 密钥与恢复码，撤销所有设备及 OAuth 授权，现有回执索引保留。随后重新配对，客户端也重新申请 OAuth。

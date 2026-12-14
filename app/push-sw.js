@@ -19,7 +19,7 @@ async function deliverPush(text) {
   const key = new URL('__push_seq__?tag=' + encodeURIComponent(tag), self.registration.scope).href;
   const previous = await cache.match(key);
   if (seq && seq <= Number(previous ? await previous.text() : 0)) return;
-  await self.registration.showNotification(d.title || 'Remote Agent', {
+  await self.registration.showNotification(d.title || 'RallyDeck', {
     body: d.body || '',
     tag,
     renotify: true,

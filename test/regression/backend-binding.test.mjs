@@ -95,7 +95,7 @@ test('Fusion uses only App Server for Codex, and rejects old window bindings wit
   for (const role of ['main', 'worker']) {
     assert.equal(fusionProviders.forProject('codex', project, role), backend);
     assert.throws(() => fusionProviders.forProject('codex', project, role, 'prior-window'), /已停用窗口传输/);
-    assert.throws(() => fusionProviders.forProject('codex', remote, role), /目标机器的 Remote Agent/);
+    assert.throws(() => fusionProviders.forProject('codex', remote, role), /目标机器的 RallyDeck/);
   }
   const old = { id: 'old-main', role: 'main', app: 'codex', windowId: 'prior-window', reuseWindow: true,
     threadId: 'original-thread', project };
@@ -125,7 +125,7 @@ test('Fusion uses only App Server for Codex, and rejects old window bindings wit
   const canonical = { ...old, windowId: 'backend' };
   await assert.rejects(agent.openBinding(run, old), /已停用窗口传输/);
   assert.equal((await agent.openBinding(run, canonical)).native.threadId, old.threadId);
-  await assert.rejects(agent.openBinding(run, oldRemote), /目标机器的 Remote Agent/);
+  await assert.rejects(agent.openBinding(run, oldRemote), /目标机器的 RallyDeck/);
   assert.deepEqual(reads, [old.threadId]);
   nativeCwd = path.join(scope, 'different-project');
   await assert.rejects(agent.openBinding(run, canonical), /原生会话身份或项目.*不一致/);

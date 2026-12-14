@@ -80,7 +80,7 @@ The main Agent executes or delegates tasks using independent native sessions, re
 
 Follow-up messages are queued as run events. Leaving a page or losing the phone connection does not stop the relay Runner. Stopping remains pending until the native targets are confirmed stopped. Restart recovery reconciles native sessions and turns; unknown results are blocked instead of resubmitted. Native drafts and manual ownership changes are preserved and explained.
 
-RA Fusion orchestration is separate from Devin's native Fusion model mode. Cutover clears only the legacy RA Fusion metadata; native history, favorites and other relay state remain. Validation status is tracked in the [implementation record](fusion-multi-agent-plan-20261101.md).
+RD Fusion orchestration is separate from Devin's native Fusion model mode. Cutover clears only the legacy RD Fusion metadata; native history, favorites and other relay state remain. Validation status is tracked in the [implementation record](fusion-multi-agent-plan-20261101.md).
 
 ## Notifications, appearance and mobile apps
 

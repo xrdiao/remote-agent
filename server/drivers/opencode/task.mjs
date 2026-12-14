@@ -435,7 +435,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       let created;
       try {
         const { nativeResult: native } = await driver.session.createSession(binding, {
-          body: { title: 'RA MCP Task ' + input.task_id.slice(0,8) }, signal: opts(binding).signal, onCreated(value) {
+          body: { title: 'RD MCP Task ' + input.task_id.slice(0,8) }, signal: opts(binding).signal, onCreated(value) {
             if (!value?.id || !sameProject(value.directory, binding.projectPath)) return;
             created = { window_id: binding.windowId, thread_id: value.id, transport: transportId };
             context.auth?.onCreated?.(created);

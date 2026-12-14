@@ -10,7 +10,7 @@ const file = path.join(directory, 'recent.sqlite');
 const retention = 30 * 86_400_000;
 const capacity = 512;
 const load = createRequire(import.meta.url);
-const labels = { mcp: 'Remote Agent MCP', local: 'Local MCP bridge', pwa: 'Paired WebSocket', hub: 'RA Hub Adapter' };
+const labels = { mcp: 'RallyDeck MCP', local: 'Local MCP bridge', pwa: 'Paired WebSocket', hub: 'RD Hub Adapter' };
 const actions = new Set([
   'set_session_setting', 'queue_action', 'manage_session', 'create_task', 'submit_task',
   'start_task', 'cancel_task', 'approve_task', 'retry_task', 'send_message',

@@ -99,7 +99,7 @@ export async function createNativeTaskSession(device, task, auth, deps) {
     ? { window_id: CODEX_BACKEND, thread_id: thread.id, transport: CODEX_CREATION_TRANSPORT } : null;
   let created;
   try {
-    const thread = await env.createCodexSession(task.project, 'RA MCP Task ' + task.task_id.slice(0, 8),
+    const thread = await env.createCodexSession(task.project, 'RD MCP Task ' + task.task_id.slice(0, 8),
       started => {
         created = receipt(started);
         if (created) auth.onCreated?.(created);

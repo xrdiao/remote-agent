@@ -502,7 +502,7 @@ test('Devin Fusion injects scoped stdio MCP and answers only the matching native
     const timer = setTimeout(() => reject(Error('fixture stdio MCP timed out: ' + stderr)), 2000);
     timer.unref();
   })]);
-  assert.equal((await bounded(rpc(1, 'initialize', { protocolVersion: '2025-03-26' }))).result.serverInfo.name, 'Remote Agent Fusion');
+  assert.equal((await bounded(rpc(1, 'initialize', { protocolVersion: '2025-03-26' }))).result.serverInfo.name, 'RallyDeck Fusion');
   assert.equal((await bounded(rpc(2, 'tools/list', {}))).result.tools[0].name, name);
   const sent = Promise.withResolvers();
   context.fusionChanged = () => sent.resolve();

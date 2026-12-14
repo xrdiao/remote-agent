@@ -135,7 +135,7 @@ const signatures = {
   save_file: 'save_file(path, content, expected_sha256) replaces a checked version.',
   patch_file: 'patch_file(path, old_text, new_text, expected_sha256) edits a checked version.',
   transfer_file: 'transfer_file(source_computer_id, source_path, destination_path) copies to the selected receiver.',
-  feedback: 'feedback(description) optionally reports real RA friction as encountered. RA links recent operations and the current build.',
+  feedback: 'feedback(description) optionally reports real RD friction as encountered. RD links recent operations and the current build.',
 };
 const quickActions = ['list_nodes', 'list_app_capabilities', 'list_files', 'read_file', 'list_tasks', 'list_sessions',
   'get_task', 'operation_status', 'read_session', 'fusion_status', 'send_message', 'submit_task', 'run_command', 'create_file', 'save_file', 'patch_file', 'transfer_file', 'feedback'];
@@ -206,7 +206,7 @@ export const mcpGuidance = tools => addressingForTools(tools).guidance + '\n' +
   (tools.some(tool => tool.inputSchema.properties.action.enum.includes('submit_task')) ? RA_MCP_GUIDANCE
     : 'Use list_devices for the paired root and describe for supported actions. Recover uncertain writes by the original request ID.')
   + (tools.some(tool => tool.inputSchema.properties.action.enum.includes('feedback'))
-    ? '\nIf real RA friction comes up during your task, feedback is available in ra_control. Reporting is optional; continue your task.' : '');
+    ? '\nIf real RD friction comes up during your task, feedback is available in ra_control. Reporting is optional; continue your task.' : '');
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');
@@ -237,7 +237,7 @@ const quickCalls = [
     { project_path: '<target project>', path: 'src/example.js', ttl_ms: 120000, client_request_id: '<stable lease request>' }],
   ['Release your original lease', 'release_file',
     { project_path: '<target project>', path: 'src/example.js', lease_id: '<lease_id>', client_request_id: '<stable release request>' }],
-  ['Submit an authorized task. RA reuses a matching idle session by default', 'submit_task',
+  ['Submit an authorized task. RD reuses a matching idle session by default', 'submit_task',
     { app: 'codex', project_path: '<project path>', prompt: '<goal and acceptance>', client_request_id: '<new stable request ID>' }],
   ['Read current ledger states and the same app’s scheduler slots', 'list_tasks',
     { app: 'codex', project_path: '<project path>' }],

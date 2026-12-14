@@ -200,7 +200,7 @@ public class NotifyService extends Service {
             default: text = tr("正在连接电脑…", "Connecting to your computer…");
         }
         return builder(CH_LISTEN)
-                .setContentTitle(tr("Remote Agent 后台连接", "Remote Agent background connection"))
+                .setContentTitle(tr("RallyDeck 后台连接", "RallyDeck background connection"))
                 .setContentText(text)
                 .setContentIntent(openApp(null, 0))
                 .setOngoing(true)
@@ -389,7 +389,7 @@ public class NotifyService extends Service {
         if ("working".equals(kind)) { Log.i(TAG, "notify working id=" + id + " when=" + e.optLong("startedAt")); showWorking(e, id, win, windowId, threadId); return; }
         if ("tasks".equals(kind)) { showTasks(e, win, windowId, threadId); return; }
         Notification.Builder b = builder(CH_EVENTS)
-                .setContentTitle(e.optString("title", "Remote Agent"))
+                .setContentTitle(e.optString("title", "RallyDeck"))
                 .setContentText(e.optString("body", ""))
                 .setStyle(new Notification.BigTextStyle().bigText(e.optString("body", "")))
                 .setContentIntent(openApp(e.optString("computer"), win, windowId, threadId, id))
@@ -418,7 +418,7 @@ public class NotifyService extends Service {
     // Android 16 shows the ongoing notification as a live status chip when it is promoted; older versions get a spinner.
     private void showWorking(JSONObject e, int id, String win, String windowId, String threadId) {
         Notification.Builder b = builder(CH_WORK)
-                .setContentTitle(e.optString("title", "Remote Agent"))
+                .setContentTitle(e.optString("title", "RallyDeck"))
                 .setContentText(e.optString("body", ""))
                 .setContentIntent(openApp(e.optString("computer"), win, windowId, threadId, id))
                 .setOngoing(true)
@@ -451,7 +451,7 @@ public class NotifyService extends Service {
         boolean complete = total > 0 && done >= total;
         boolean finished = complete || e.optBoolean("stopped");
         Notification.Builder b = builder(CH_WORK)
-                .setContentTitle(e.optString("title", "Remote Agent"))
+                .setContentTitle(e.optString("title", "RallyDeck"))
                 .setContentText(e.optString("body", ""))
                 .setContentIntent(openApp(e.optString("computer"), win, windowId, threadId, tid))
                 .setCategory(Notification.CATEGORY_PROGRESS)

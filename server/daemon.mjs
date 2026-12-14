@@ -178,7 +178,7 @@ server.listen(PORT, HOST, async () => {
     publish(event) {
       if (event.source === 'gate' && event.name === 'gate.requires_human' && event.operator) {
         const msg = event.channel_result;
-        void deliver({ kind:'waiting', title:'RA · 需要答复', body:msg, win:event.app }, event.operator)
+        void deliver({ kind:'waiting', title:'RD · 需要答复', body:msg, win:event.app }, event.operator)
           .catch(() => console.warn('[ra-gate] notification unavailable'));
         for (const socket of sockets.clients) if (socket.pairedDeviceId === event.operator && socket.readyState === 1)
           socket.send(JSON.stringify({ t:'status', ok:true, gate_id:event.occurrence, msg }));
@@ -209,7 +209,7 @@ server.listen(PORT, HOST, async () => {
       });
     }).catch(() => console.error('[hub-adapter] startup rejected'));
   }
-  console.log(`Remote Agent 已启动，端口 ${PORT}`);
+  console.log(`RallyDeck 已启动，端口 ${PORT}`);
   console.log(`数据目录：${DATA_DIR}`);
   console.log(`已配对 ${listDevices().length} 台设备。添加新设备：npm run pair`);
   detectAppUrl();

@@ -42,7 +42,7 @@ private enum Problem: Equatable {
 
     var message: String {
         switch self {
-        case .denied: tr("请到设置里允许 Remote Agent 使用相机", "Allow Remote Agent to use the camera in Settings.")
+        case .denied: tr("请到设置里允许 RallyDeck 使用相机", "Allow RallyDeck to use the camera in Settings.")
         case .noCamera: tr("这台设备没有可用的相机", "This device has no camera available.")
         }
     }

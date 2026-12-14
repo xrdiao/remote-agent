@@ -19,13 +19,13 @@ export const FUSION_MAIN_TERMINAL = 'fusion.main_terminal';
 const events = {
   [FUSION_MAIN_TERMINAL]: 'A Fusion main agent reaches a confirmed native terminal state. Select the work by task_id and run_id, optionally restricting it to one attempt_id.',
   'task.integration_finished': 'An isolated task completed its Git integration or received a final integration failure.',
-  'task.completed': 'A tracked RA task has a confirmed completion.',
-  'task.failed': 'A tracked RA task has a confirmed failure.',
-  'task.cancelled': 'A tracked RA task has a confirmed native interruption.',
-  'task.question_required': 'A tracked RA task is waiting on a verified native user question.',
-  'task.approval_required': 'A tracked RA task is waiting on a verified native approval request.',
-  'task.blocked': 'A tracked RA task cannot proceed because of capacity or a confirmed prerequisite.',
-  'feedback.resolved': 'A submitted RA feedback report has a maintainer outcome. Select it by feedback_id in task_id.',
+  'task.completed': 'A tracked RD task has a confirmed completion.',
+  'task.failed': 'A tracked RD task has a confirmed failure.',
+  'task.cancelled': 'A tracked RD task has a confirmed native interruption.',
+  'task.question_required': 'A tracked RD task is waiting on a verified native user question.',
+  'task.approval_required': 'A tracked RD task is waiting on a verified native approval request.',
+  'task.blocked': 'A tracked RD task cannot proceed because of capacity or a confirmed prerequisite.',
+  'feedback.resolved': 'A submitted RD feedback report has a maintainer outcome. Select it by feedback_id in task_id.',
   'feedback.batch_ready': 'A batch is ready by count, age or an authorized early flush. Load it with ra_control feedback_batch and report outcomes for the original feedback IDs.',
 };
 const string = { type: 'string' };
@@ -37,7 +37,7 @@ const inputSchema = { type: 'object', additionalProperties: false, required: ['t
     project_match: { ...string, enum: ['workspace', 'directory'], default: 'workspace' },
     replay: { ...string, enum: ['retained', 'from_now'], default: 'retained' },
     app: { ...string, enum: apps },
-    task_id: { ...string, description: 'An owned RA MCP or Fusion task ID.' },
+    task_id: { ...string, description: 'An owned RD MCP or Fusion task ID.' },
   } };
 const payloadSchema = { type: 'object', additionalProperties: false,
   required: ['computer_id', 'source', 'app', 'task_id', 'state'],
@@ -50,7 +50,7 @@ const definitions = Object.entries(events).map(([name, description]) =>
         replay: inputSchema.properties.replay, task_id: { ...string, description: 'Fusion work ID.' },
         run_id: string, attempt_id: string } } : inputSchema, payloadSchema }));
 definitions.push({
-  name: WORK_WAKEUP, description: 'A local RA operator requests a Work scheduling review. This event has no task status.',
+  name: WORK_WAKEUP, description: 'A local RD operator requests a Work scheduling review. This event has no task status.',
   delivery: ['webhook', 'pull'],
   inputSchema: { type: 'object', additionalProperties: false, required: ['target', 'project_path'],
     properties: { target: inputSchema.properties.target, project_path: inputSchema.properties.project_path } },

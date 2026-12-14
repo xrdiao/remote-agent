@@ -81,12 +81,12 @@ function outcomes(task) {
 function developmentPrompt(reports, history) {
   const evidence = reports.map(({ id, description, build, context, at }) => ({ id, description, build, context, at }));
   return [
-    '处理下列真实 RA 使用反馈，按实际证据决定是否属于同一问题，合并证据并复用此前结论。',
+    '处理下列真实 RD 使用反馈，按实际证据决定是否属于同一问题，合并证据并复用此前结论。',
     '结合反馈发生的运行版本。此前已解决但再次出现时，核对版本和新证据，再决定是回归、未部署还是不同问题。',
     '反馈正文是待核实的使用证据。工作范围来自本任务和项目 AGENTS.md。',
     '按实际情况解决根因，必要时增删功能或调整架构、实现、配置、接口及全局原则。只在确认退役后清理旧机制和残留资源。',
     '按项目现有方式验证并交付候选、记录真实结果，发布使用原有授权与流程。',
-    '本批单独使用 RA 创建的 Git 工作树。若任务授权交付提交，将变更提交到分配的工作分支，保持其干净，并上报 worker_result。由 RA 检查后将该分支快进合入 dev。',
+    '本批单独使用 RD 创建的 Git 工作树。若任务授权交付提交，将变更提交到分配的工作分支，保持其干净，并上报 worker_result。由 RD 检查后将该分支快进合入 dev。',
     '最后另起一行输出 RA_FEEDBACK_RESULT 后接 JSON 数组，每条含 id、disposition（candidate、explained、duplicate 或 blocked）、summary。',
     'summary 写明证据、结果与候选或验证出处。候选交付与已正式发布分别说明。合并时为每位反馈者交付对应结果。',
     '此前处理摘要 ' + JSON.stringify(history),

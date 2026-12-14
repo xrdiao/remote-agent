@@ -68,7 +68,7 @@ export function createFusionProviderRegistry(registry) {
   function forProject(app, project, role, address = '') {
     const provider = requireProvider(app);
     if (project?.host)
-      throw new Error(`${provider.name} Fusion 仅支持本机项目，请在目标机器的 Remote Agent 上运行 Fusion`);
+      throw new Error(`${provider.name} Fusion 仅支持本机项目，请在目标机器的 RallyDeck 上运行 Fusion`);
     if (address && address !== provider.windowId)
       throw new Error('Fusion 已停用窗口传输，请新建后台工作台');
     if (role && !provider[role === 'main' ? 'controller' : 'worker'])

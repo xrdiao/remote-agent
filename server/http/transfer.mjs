@@ -146,7 +146,7 @@ export async function prepareTransferDownload(deviceId, paths, peer) {
   const stats = await Promise.all(files.map(file => fsp.stat(file)));
   if (stats.some(s => !s.isFile() && !s.isDirectory())) throw Error('只能下载普通文件或文件夹');
   const archive = files.length > 1 || stats[0].isDirectory();
-  const name = archive ? `RemoteAgent-${new Date().toISOString().replace(/[:.]/g, '-')}.zip` : path.basename(files[0]);
+  const name = archive ? `RallyDeck-${new Date().toISOString().replace(/[:.]/g, '-')}.zip` : path.basename(files[0]);
   const ticket = crypto.randomUUID(), identity = archive ? undefined : await fileIdentity(files[0]);
   const grant = { files, archive, identity, name, deviceId, peer, expires: Date.now() + downloadRetention };
   saveDownload(ticket, grant);

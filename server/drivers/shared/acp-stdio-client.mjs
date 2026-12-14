@@ -46,7 +46,7 @@ export async function connectAcpStdio({ executable, env, cwd, executableOptions 
     else if (!afterInitialize) client.protected = target.protected;
     client.identifyLaunch(target);
     const info = await client.call('initialize', {
-      protocolVersion: 1, clientInfo: { name: 'Remote Agent', version: '1' }, clientCapabilities: {},
+      protocolVersion: 1, clientInfo: { name: 'RallyDeck', version: '1' }, clientCapabilities: {},
     });
     client.observeInitialize(info);
     if (info?.protocolVersion !== 1 || validate && !validate(info)) throw acpError('unsupported', protocolCode);

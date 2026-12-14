@@ -153,7 +153,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     }
     await saveAgyQuota(JSON.parse(Buffer.concat(chunks).toString('utf8')));
   } catch {
-    console.error('RA: 无法保存 Antigravity CLI 额度快照');
+    console.error('RD: 无法保存 Antigravity CLI 额度快照');
     process.exitCode = 1;
   }
 }

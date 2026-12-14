@@ -930,7 +930,7 @@ function updateTitle() {
   const first = lastChat?.items?.find(it => it.k === 'user');
   const conversation = mode === 'terminal' ? currentTerminal : (lastChat?.title || first?.t || '');
   if (mode === 'terminal') {
-    $('titleText').textContent = I18N.tr('RA 终端');
+    $('titleText').textContent = I18N.tr('RD 终端');
     $('titlePlan').hidden = true;
     $('titleProject').textContent = [currentComputer()?.name, terminalCwd || currentTerminal].filter(Boolean).join(' · ');
     $('title').title = [currentComputer()?.name, terminalCwd, currentTerminal].filter(Boolean).join(' · ');

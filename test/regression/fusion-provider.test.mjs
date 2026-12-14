@@ -132,7 +132,7 @@ test('production registrations preserve controller, worker, transport, Task Adap
   assert.equal(fusionProviderFor({ app: 'codex', backend: 'backend' }, UI_AGENT_REGISTRY), backend);
   assert.throws(() => fusionProviderFor({ app: 'codex' }), /未登记/);
   assert.equal(fusionProviders.forProject('codex', project, 'worker'), backend);
-  assert.throws(() => fusionProviders.forProject('codex', { host: 'remote' }, 'worker'), /目标机器的 Remote Agent/);
+  assert.throws(() => fusionProviders.forProject('codex', { host: 'remote' }, 'worker'), /目标机器的 RallyDeck/);
   assert.throws(() => fusionProviders.forProject('codex', project, 'main', 'existing-window'), /已停用窗口传输/);
   assert.equal(getFusionProvider('opencode'), fusionOpenCode);
   assert.throws(() => fusionProviders.forBinding({ app: 'opencode', windowId: 'opencode', role: 'main' }), /不支持该执行角色/);
@@ -384,7 +384,7 @@ test('Codex Fusion rejects an editor-remote Worker before creating an attempt', 
   const task = { id: 'remote-codex', goal: 'Return a marker', scope: ['.'], access: 'read', dependsOn: [], acceptance: ['Marker'],
     execution: { app: 'codex', model: model.id, effort: '', input: '' },
     worker: { workerId: null, label: 'Fixture', reason: 'Use Codex' } };
-  assert.throws(() => invoke({ action: 'dispatch', workId, tasks: [task] }), /目标机器的 Remote Agent/);
+  assert.throws(() => invoke({ action: 'dispatch', workId, tasks: [task] }), /目标机器的 RallyDeck/);
   assert.equal(run.attempts.length, 0);
 });
 

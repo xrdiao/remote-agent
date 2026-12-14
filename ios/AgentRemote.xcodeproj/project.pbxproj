@@ -422,7 +422,7 @@
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = WidgetInfo.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Remote Agent";
+				INFOPLIST_KEY_CFBundleDisplayName = "RallyDeck";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -449,7 +449,7 @@
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = WidgetInfo.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Remote Agent";
+				INFOPLIST_KEY_CFBundleDisplayName = "RallyDeck";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				LD_RUNPATH_SEARCH_PATHS = (

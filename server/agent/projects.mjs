@@ -14,7 +14,7 @@ export const methods = {
     this.emit({ t: 'projects', ...projectList(dir || '') });
   },
   workspaceByRoot(root, host) {
-    if (host) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
+    if (host) throw new Error('请选择目标机器的 RallyDeck 打开该项目');
     return workspaces().find(row => samePath(row.root, root)) || null;
   },
 

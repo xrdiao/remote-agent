@@ -82,7 +82,7 @@ async function serve(){
  const gateway=new ConversationGateway({call,channelId,binding:{owner:a.owner,target:node.computer_id,
   computer_id:state.mailboxComputer,app:c.app,project_path:c.project_path,projects:c.projects,session_id:c.session_id,
   new_task_approval_mode:c.new_task_approval_mode,
-  platform:'weixin',name:c.name||'RA Weixin'},
+  platform:'weixin',name:c.name||'RD Weixin'},
   state,save:()=>writeJson(runtimeFile,state),
   send:async row=>{
    const clientId='ra-'+createHash('sha256').update(channelId+'\\0'+row.messageId).digest('hex').slice(0,32);

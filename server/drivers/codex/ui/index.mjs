@@ -121,7 +121,7 @@ function backendCommands() {
 
 async function bindBackend(s, req) {
   const origin = ConversationRef.capture(s);
-  if (req.project?.host) throw new Error('请选择目标机器的 Remote Agent 打开该项目');
+  if (req.project?.host) throw new Error('请选择目标机器的 RallyDeck 打开该项目');
   let directory = req.project?.root ? safeHomePath(req.project.root).real
     : req.threadId ? null : safeHomePath(s.nativeProject || os.homedir()).real;
   if (!req.threadId && !req.newSession) await codexBackend.refreshDirectory().catch(() => {});

@@ -35,7 +35,7 @@ try {
       await store.close();
       throw error;
     }
-    console.log('RA Hub listening');
+    console.log('RD Hub listening');
     let stopping = false;
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => {
       if (stopping) return;

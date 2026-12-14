@@ -112,7 +112,7 @@ async function confirmWorkerPermissions(client, thread, server, aliases, permiss
     throw Error('native_fusion_worker_permissions_unconfirmed');
   return { state: expected ? 'confirmed' : 'native_default', sandbox: settings?.sandboxPolicy?.type ?? null,
     approvalPolicy: settings?.approvalPolicy ?? null, approvalsReviewer: settings?.approvalsReviewer ?? null,
-    disabledRaAliases: aliases, codexAppsDisabled: true, scopeEnforcement: 'RA tool scope; native sandbox is project-level, not per-path',
+    disabledRaAliases: aliases, codexAppsDisabled: true, scopeEnforcement: 'RD tool scope; native sandbox is project-level, not per-path',
     externalPlugins: 'not an OS isolation boundary' };
 }
 

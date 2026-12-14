@@ -174,8 +174,8 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch, w
       thread_id: task.thread_id, operation_id: wake_id, capture_native_submission: true,
       when: 'idle',
       message: task.worker_fallback
-        ? 'RA mailbox has a new message. Use the private worker mailbox connection from the dispatch instructions to read and reply.'
-        : 'RA mailbox has a new message. Use ra_mail_read to read it. Reply with ra_mail_send and the returned message_id as reply_to_message_id.',
+        ? 'RD mailbox has a new message. Use the private worker mailbox connection from the dispatch instructions to read and reply.'
+        : 'RD mailbox has a new message. Use ra_mail_read to read it. Reply with ra_mail_send and the returned message_id as reply_to_message_id.',
     }, { scope: 'ra:control', allowSession: workspaceAllowsSession, assertDevice: assertWake,
       beforeSubmit: assertWake, authorizeDispatch: assertWake, deferredQueue: true })
       .catch(error => {
@@ -272,7 +272,7 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch, w
         client_request_id: 'worker-result-' + attemptId, summary: '<brief summary>' });
       fallbackPrompt = storedTask.prompt + '\n\nFinish with one literal final line RA_WORKER_RESULT ' + report
         + '. Use status failed if the work is unfinished. Keep the exact task and dispatch IDs.';
-      if (credential) fallbackPrompt += '\nFor RA mail, POST JSON to ' + workerMail.url + '/' + taskId
+      if (credential) fallbackPrompt += '\nFor RD mail, POST JSON to ' + workerMail.url + '/' + taskId
         + (workerMail.socketPath ? ' with curl --unix-socket ' + JSON.stringify(workerMail.socketPath) : '')
         + '. Read the dispatch credential from the private local file ' + JSON.stringify(credential.file)
         + ' and use it as the Authorization Bearer header. In a shell use command substitution and never print the credential. '

@@ -1,6 +1,6 @@
 # Fusion Agent 使用与验收
 
-Fusion 使用 RA MCP 的 `ra_read` 和 `ra_control`。提交目标、工作区和稳定请求键即可开始。主 Agent 决定自己执行或召集原生 Worker，核对结果后登记交付。
+Fusion 使用 RD MCP 的 `ra_read` 和 `ra_control`。提交目标、工作区和稳定请求键即可开始。主 Agent 决定自己执行或召集原生 Worker，核对结果后登记交付。
 
 | 操作 | 参数 |
 | --- | --- |
@@ -43,7 +43,7 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 本地 Codex Worker 的原生会话临时挂载 `ra-peer`。为尚未实现该挂载的 Worker 指定 `peerComputers` 会在派工时返回 `fusion_worker_peer_unsupported`。它可用 `ra_read(action=list_nodes)` 看名称和有效权限，调用节点动作时把电脑 ID 放在顶层 `target`。Relay 使用当前 Hub 授权并核对原生线程和 Attempt。工作结束后撤下工具通道。
 
 - `access: "read"` 只允许发现和读取。`access: "write"` 要求调用方对同一电脑授予 `write`，同时通过发起端和目标端的 Hub 策略。每次调用都会复核源端工作项授权与当前配对。
-- 读取、创建、哈希补丁、命令、终端、文件传输及普通远端任务控制使用同一 RA MCP 契约。文件传输的源端也须列入任务授权，并满足双端传输校验。`run_command` 与终端的起始目录受目标授权校验，命令仍以目标机宿主账号权限运行。只给确需控制的任务授予写权限。
+- 读取、创建、哈希补丁、命令、终端、文件传输及普通远端任务控制使用同一 RD MCP 契约。文件传输的源端也须列入任务授权，并满足双端传输校验。`run_command` 与终端的起始目录受目标授权校验，命令仍以目标机宿主账号权限运行。只给确需控制的任务授予写权限。
 - 默认模式可在本轮 Worker 会话中直接使用已授权工具。显式 `ask` 保留原生审批，目标机上的原生任务审批继续生效。拒绝、丢失回执及目标机原始终态应分别处理。
 - 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，用原 `target` 调用 `ra_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `ra_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
 

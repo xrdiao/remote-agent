@@ -11,7 +11,7 @@ import { agyError } from './client.mjs';
 import { agy, idValue, turnId } from './state.mjs';
 
 const serverName = 'ra-fusion';
-const info = { name: 'Remote Agent Fusion', version: '1' };
+const info = { name: 'RallyDeck Fusion', version: '1' };
 const protocol = '2026-07-28';
 const serverMeta = { 'io.modelcontextprotocol/serverInfo': info };
 const entry = fileURLToPath(new URL('./mcp-stdio.mjs', import.meta.url));

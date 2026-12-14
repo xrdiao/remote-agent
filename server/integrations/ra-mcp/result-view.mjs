@@ -87,8 +87,8 @@ export function presentReceipt(row, detail) {
     if (Number.isInteger(exit_code) || exit_signal || timed_out)
       snapshot.process_state = timed_out ? 'timed_out' : exit_code === 0 ? 'succeeded' : 'failed';
     if (timed_out) snapshot.hint = (result.shell_exited_before_timeout === true
-      ? 'The shell exited before the deadline, but its output pipes stayed open and RA attempted to stop the process tree. '
-      : 'The command timed out and RA attempted to stop its process tree. ')
+      ? 'The shell exited before the deadline, but its output pipes stayed open and RD attempted to stop the process tree. '
+      : 'The command timed out and RD attempted to stop its process tree. ')
       + 'Check application-owned status for the original run. Use open_terminal for future long commands.';
   }
   if (!detail && snapshot?.native_error) {

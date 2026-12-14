@@ -114,7 +114,7 @@ export function normalizeFusionQuestionOptions(value) {
 }
 
 export function validateFusionAction(action) {
-  if (!action || !LEGACY_FUSION_ACTIONS.includes(action.action)) throw new FusionControlError('未知或缺少 RA 管理动作', 'action', LEGACY_FUSION_ACTIONS, workspaceIndex());
+  if (!action || !LEGACY_FUSION_ACTIONS.includes(action.action)) throw new FusionControlError('未知或缺少 RD 管理动作', 'action', LEGACY_FUSION_ACTIONS, workspaceIndex());
   const missing = (ACTION_FIELDS[action.action] || []).filter(field => action[field] === undefined || action[field] === null);
   if (missing.length) throw new FusionControlError(`${action.action} 缺少参数：${missing.join(', ')}；请按 read_workspace.protocol.required 一次补齐`,
     missing[0], ACTION_FIELDS[action.action], { action: 'read_workspace', query: { view: 'protocol' } });
@@ -171,7 +171,7 @@ const task = { type: 'object', additionalProperties: false, required: ['goal', '
   base: {...string,maxLength:256},
   target_branch: {...string,maxLength:256},
   dependsOn: { ...strings, description: 'Main-selected predecessor task IDs. All must be accepted before execution; independent tasks may run concurrently regardless of app, project or write access.' },
-  acceptance: { ...strings, minItems: 1, description: 'An array of plain criterion text, not objects. RA returns the resulting criterion IDs.' },
+  acceptance: { ...strings, minItems: 1, description: 'An array of plain criterion text, not objects. RD returns the resulting criterion IDs.' },
   required: { type: 'boolean', description: 'Defaults to true. Optional terminal results do not gate project-scoped delivery.' },
 } };
 const worker = { type: 'object', required: ['workerId', 'label'],

@@ -10,7 +10,7 @@ const run=(bin,args,opts={})=>exec(bin,args,{stdio:'inherit',...opts});
 const dir=path.resolve('_shots/payload'), out=path.resolve('_shots/out');
 const commit=git('rev-parse','HEAD'), v=fs.readFileSync('app/js/core.js','utf8').match(/const APP_VERSION = '(v\d+)'/)[1];
 const build=v+'.'+Number(process.env.GITHUB_RUN_NUMBER||0)+'.'+Number(process.env.GITHUB_RUN_ATTEMPT||1);
-const base='RA-'+build+'-'+os+'-x64', archive=base+(win?'.zip':'.tar.gz');
+const base='RD-'+build+'-'+os+'-x64', archive=base+(win?'.zip':'.tar.gz');
 if(process.arch!=='x64'||!['win32','linux'].includes(process.platform)||process.version!=='v22.23.3')throw Error('requires x64 Node 22.23.3');
 if(git('status','--porcelain','--untracked-files=all','--','app','server','lib','cli','schemas','crates','scripts/trial','package*.json'))throw Error('clean build required');
 for(const d of [dir,out]){fs.rmSync(d,{recursive:true,force:true});fs.mkdirSync(d,{recursive:true});}
@@ -24,7 +24,7 @@ run(process.execPath,['scripts/build-hub-native.mjs'],{env});
 run(process.execPath,['--experimental-vm-modules','--no-lazy','--no-flush-bytecode','scripts/trial/compile.mjs',dir]);
 copy('bin/ra-hub.node','bin/ra-hub.node',0o755);
 if(win)run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop'; Add-Type -Path (Resolve-Path server/integrations/ra-mcp/platform/windows-secure-files.cs).Path -ReferencedAssemblies System.Web.Extensions.dll -OutputAssembly (Join-Path $pwd '_shots/payload/bin/files.exe') -OutputType ConsoleApplication"]);
-put('package.json',JSON.stringify({type:'module',name:'ra-trial',version:build.slice(1)}));
+put('package.json',JSON.stringify({type:'module',name:'rallydeck-trial',version:build.slice(1)}));
 put('package-lock.json',JSON.stringify({lockfileVersion:3,build:sha('package-lock.json')}));
 const list=()=>fs.readdirSync(dir,{recursive:true,withFileTypes:true}).filter(e=>e.isFile()).map(e=>path.relative(dir,path.join(e.parentPath,e.name)).split(path.sep).join('/')).sort();
 const files=list().filter(f=>!f.startsWith('bin/')).map(f=>[f,sha(dest(f))]);
@@ -50,7 +50,7 @@ fs.cpSync(modules,dest('node_modules'),{recursive:true,filter:file=>{
 copy('LICENSE','LICENSE');
 copy('scripts/trial/README.md','README.md');
 put('version.json',JSON.stringify({build,os,arch:'x64',commit}));
-const cmd=win?'RA.cmd':'RA.sh';
+const cmd=win?'RD.cmd':'RD.sh';
 put(cmd,win?'@echo off\r\nsetlocal\r\ncd /d "%~dp0"\r\n"bin\\node.exe" --experimental-vm-modules --no-lazy --no-flush-bytecode --no-warnings cli\\launch.mjs %*\r\nif errorlevel 1 (\r\n  if "%~1"=="" pause\r\n  exit /b 1\r\n)\r\n':
   '#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./bin/node --experimental-vm-modules --no-lazy --no-flush-bytecode --no-warnings cli/launch.mjs "$@"\n',0o755);
 const entries=list();

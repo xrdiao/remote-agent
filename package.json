@@ -1,7 +1,7 @@
 {
   "name": "remote-agent",
   "version": "1.0.0",
-  "description": "Remote Agent: Self-hosted access to native agents through phones and MCP clients.",
+  "description": "RallyDeck: Self-hosted access to native agents through phones and MCP clients.",
   "type": "module",
   "main": "server/daemon.mjs",
   "scripts": {

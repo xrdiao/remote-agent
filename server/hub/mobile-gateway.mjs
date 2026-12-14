@@ -66,7 +66,7 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
       store.pending(), store.enrollment.windows(), store.agentGraph(),
     ]);
     return {
-      name: 'RA Hub',
+      name: 'RD Hub',
       devices: deviceList().map(device => ({ ...device, pwa: connection(device.computer_id)?.mobile ?? 'unavailable',
         file_transfer: connection(device.computer_id)?.capabilities.file_transfer === true })),
       pending, enrollment_windows, agent_graph,

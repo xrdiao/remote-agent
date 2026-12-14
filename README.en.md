@@ -1,8 +1,8 @@
-# Remote Agent
+# RallyDeck
 
 **Manage your computer’s agents, projects and terminals from your phone.**
 
-Remote Agent (RA) runs a relay on your computer and connects to native agents through App Server, SDK, ACP or a local API. Some desktop conversations have a separate window transport. From your phone, you can read streaming responses, continue conversations, handle questions and approvals, edit files, use an independent terminal and transfer files. Fusion provides a persistent workspace for a main agent and its subagents.
+RallyDeck (RD) runs a relay on your computer and connects to native agents through App Server, SDK, ACP or a local API. Some desktop conversations have a separate window transport. From your phone, you can read streaming responses, continue conversations, handle questions and approvals, edit files, use an independent terminal and transfer files. Fusion provides a persistent workspace for a main agent and its subagents.
 
 Connect from a browser, a Progressive Web App (PWA), or the Android and iOS native shells. Keep the computer on and sign in to the agents you use. You remain responsible for agent accounts, subscriptions and usage charges.
 
@@ -10,10 +10,10 @@ Connect from a browser, a Progressive Web App (PWA), or the Android and iOS nati
 
 <p align="center">
   <img src="docs/screenshots/redacted/projects.png" alt="Session overview: computer tools, session cards, and idle and infrequent groups, with private names redacted" width="280">
-  <img src="docs/screenshots/redacted/terminal.png" alt="Independent RA terminal: real initial prompt, terminal list, password entry and command input, with identity and directory redacted" width="280">
+  <img src="docs/screenshots/redacted/terminal.png" alt="Independent RD terminal: real initial prompt, terminal list, password entry and command input, with identity and directory redacted" width="280">
 </p>
 
-Above: the session overview and the initial RA terminal screen. All four images in this README were captured on **2026-11-05** from the real `v411` UI, using an Ubuntu relay and an already paired Chrome browser at 402×874 CSS pixels with 3× output. Private information is redacted. The source has since adopted a new Fusion navigation icon; the screenshot retains the icon used at capture time. These images illustrate the UI and do not constitute physical-phone acceptance testing; the terminal image does not demonstrate command execution. Historical chat and model-menu images are not used to represent the current UI. See the [screenshot notes](docs/screenshots/README.md) for capture limitations.
+Above: the session overview and the initial RD terminal screen. All four images in this README were captured on **2026-11-05** from the real `v411` UI, using an Ubuntu relay and an already paired Chrome browser at 402×874 CSS pixels with 3× output. Private information is redacted. The source has since adopted a new Fusion navigation icon; the screenshot retains the icon used at capture time. These images illustrate the UI and do not constitute physical-phone acceptance testing; the terminal image does not demonstrate command execution. Historical chat and model-menu images are not used to represent the current UI. See the [screenshot notes](docs/screenshots/README.md) for capture limitations.
 
 ## Installation and pairing
 
@@ -73,7 +73,7 @@ If you have configured a personal fixed entry, use `npm run pair`. The `npm run 
 
 1. Keep the computer’s registration window open. Scan the QR code, open the registration link, or paste the complete link into the web app. Submit the request within the **3-minute** window.
 2. Compare the verification codes on the phone and in the computer's pairing window, then click “Allow connection” on the computer. If two-step verification is enabled, also enter the Authenticator code. Scanning alone does not grant control.
-3. Once connected, view session cards in Overview, or use Projects to open a project and create or switch sessions. The computer row provides access to projects, files, the RA terminal and file transfer.
+3. Once connected, view session cards in Overview, or use Projects to open a project and create or switch sessions. The computer row provides access to projects, files, the RD terminal and file transfer.
 4. Reuse the same authorized entry later. On iPhone, add the page to the home screen in Safari; on Android, install the PWA. Browser, PWA and native-shell entries have their own authorizations. You can invite additional entries from an already paired entry, verify the code and approve them.
 
 Ending pairing, closing the pairing window or pressing Ctrl+C only ends that pairing attempt; approved entries can still connect. Preserve `~/.agent-remote/` on the computer and the phone entry's authorization data. When a temporary tunnel address changes, obtain updated connection information; a fixed entry keeps its address.
@@ -91,7 +91,7 @@ Ending pairing, closing the pairing window or pressing Ctrl+C only ends that pai
 | Codex capacity retry | App Server reports native capacity errors. Automatic retries are off by default, with a configurable limit of 1–5 consecutive retries |
 | File editing and previews | Browse project files, inspect syntax highlighting, Git markers and diffs, and search within a file; edit and save local text files in projects that have been opened; preview images, local PDFs and MP4s |
 | Images and attachments | Upload phone images and documents, attach multiple images, crop and annotate them; view original chat images and reference files through `@` or “Add computer file” |
-| Independent RA terminal | Create, switch and close interactive shells on the paired computer; send commands, use Tab completion, recall history and send control keys; enter passwords, copy/select all and adjust logical terminal dimensions; restore the terminal display after refresh or reconnection while the relay remains running |
+| Independent RD terminal | Create, switch and close interactive shells on the paired computer; send commands, use Tab completion, recall history and send control keys; enter passwords, copy/select all and adjust logical terminal dimensions; restore the terminal display after refresh or reconnection while the relay remains running |
 | File management and two-way transfer | Select downloads across directories and package folders as ZIP; upload batches of files or folders with progress, cancellation and retries for failed items; save under a new name, skip or overwrite collisions; create files/folders, copy, cut and paste, and compress or extract ZIP archives |
 | Voice input | Hold to speak and release to finish; insert mixed Chinese/English transcription into the draft without sending automatically; choose Sherpa / Qwen on the computer or phone system recognition |
 | Plot and simulation viewing | On Windows / Linux, view Matplotlib, Isaac Sim, MuJoCo and similar plot or simulation windows in read-only mode, with window selection, zoom and refresh; on Wayland, select a shared window through desktop authorization |
@@ -116,7 +116,7 @@ The file image shows the selection UI; no transfer was performed. The voice imag
 
 | Capability | Installation or runtime requirements |
 |---|---|
-| RA terminal | Uses the computer account's shell, initialized with Bash's `--rcfile` and Readline integration. Ubuntu and Windows are supported and covered by automated tests: Windows requires Git for Windows and supports Git Bash only (no PowerShell/cmd); macOS remains unverified. Screenshots still come from Ubuntu only. The initial directory must be local to the computer |
+| RD terminal | Uses the computer account's shell, initialized with Bash's `--rcfile` and Readline integration. Ubuntu and Windows are supported and covered by automated tests: Windows requires Git for Windows and supports Git Bash only (no PowerShell/cmd); macOS remains unverified. Screenshots still come from Ubuntu only. The initial directory must be local to the computer |
 | Sherpa CPU voice | `npm run voice:setup`; Python 3.10+ (on Windows via `py -3`), approximately 615 MB of model files plus runtime dependencies; on Windows only the Sherpa engine is available |
 | Qwen3-ASR-1.7B voice | `npm run voice:setup -- --engine qwen`; the current installer requires Linux / NVIDIA GPU and uses the official vLLM streaming interface; approximately 4 GB of model files plus runtime dependencies |
 | Browser recording | HTTPS, microphone permission and the selected engine installed on the computer; selecting an engine and opening the microphone are separate operations |
@@ -131,11 +131,11 @@ The voice installer asks for confirmation, creates an isolated Python virtual en
 
 ## Fusion
 
-Codex, Claude, Devin, Grok Build (RA ID `cursor`) and Antigravity CLI can serve as main agents or subagents. OpenCode can serve as a subagent. Fusion uses backend transports on the selected execution computer. Select a project that this computer can access directly. Cross-computer delegation goes through the Hub to computers the work item is authorized to use. See the [development handoff](HANDOFF.md) for current status and the [handoff archive](docs/history/HANDOFF-before-slim-20261213.md) for past acceptance evidence.
+Codex, Claude, Devin, Grok Build (RD ID `cursor`) and Antigravity CLI can serve as main agents or subagents. OpenCode can serve as a subagent. Fusion uses backend transports on the selected execution computer. Select a project that this computer can access directly. Cross-computer delegation goes through the Hub to computers the work item is authorized to use. See the [development handoff](HANDOFF.md) for current status and the [handoff archive](docs/history/HANDOFF-before-slim-20261213.md) for past acceptance evidence.
 
 ### Getting started
 
-1. Open Fusion, select the execution computer, and open or create a project it can access directly. For a project on another machine, switch to that machine’s Remote Agent.
+1. Open Fusion, select the execution computer, and open or create a project it can access directly. For a project on another machine, switch to that machine’s RallyDeck.
 2. Load the native model candidates, select the main model, an available reasoning effort and a cost preference, then enable the main Agent. This creates a separate native main session.
 3. Enter your requirements in the main conversation. The main Agent can manage multiple work items over time, each with a goal, scope, plan and acceptance criteria. Confirm plans according to project rules and existing authorization; assignments within an approved scope do not require repeated confirmation.
 4. Open Agent relationships and responsibilities, or Tasks and evidence, to inspect dependencies, execution applications and models, native conversations, execution records, cost rationale and acceptance results for each criterion. You can add requirements, answer questions, handle native approvals, stop tasks or verify their state and continue.
@@ -163,7 +163,7 @@ Phone browser / PWA / native shell
               Optional VS Code Codex sidebar sync
 ```
 
-A personal fixed entry hosts the phone web UI and encrypted computer-address records. The phone connects to the local relay for conversations and operations. The relay creates local pseudoterminals (PTYs) for RA terminals; file transfer uses separate HTTP endpoints. Fusion's main and subagents execute in real native sessions.
+A personal fixed entry hosts the phone web UI and encrypted computer-address records. The phone connects to the local relay for conversations and operations. The relay creates local pseudoterminals (PTYs) for RD terminals; file transfer uses separate HTTP endpoints. Fusion's main and subagents execute in real native sessions.
 
 Each authorized entry holds its own device key. Connections and operations require both a token and a key signature; copying a connection token alone does not transfer the device key. Optional two-step verification uses time-based one-time passwords (TOTP):
 
@@ -173,7 +173,7 @@ npm run devices
 npm run devices -- remove <device-id>
 ```
 
-RA can operate real files and terminals accessible to the computer's current user. Pair only trusted entries and protect `~/.agent-remote/`, local approval credentials and tokens. Device groups organize entries; each entry still requires authentication. See the [security guide](docs/security.en.md).
+RD can operate real files and terminals accessible to the computer's current user. Pair only trusted entries and protect `~/.agent-remote/`, local approval credentials and tokens. Device groups organize entries; each entry still requires authentication. See the [security guide](docs/security.en.md).
 
 ## Documentation and development
 

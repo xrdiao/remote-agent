@@ -35,7 +35,7 @@ export function scopedClaudeOptions(options, scope) {
         }
       } catch {}
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision,
-        permissionDecisionReason: 'RA Core scoped task' } };
+        permissionDecisionReason: 'RD Core scoped task' } };
     }] }] },
   };
 }

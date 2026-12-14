@@ -315,7 +315,7 @@ export class ConversationGateway {
     if (!this.#mailbox) {
       this.#mailbox = await registerChannelMailbox({ call: this.call, channelId: this.channelId,
         computerId: this.binding.computer_id, platform: this.binding.platform || 'channel',
-        name: this.binding.name || 'RA channel', sessionKey: this.state.mailboxKey,
+        name: this.binding.name || 'RD channel', sessionKey: this.state.mailboxKey,
         existingId: this.state.mailboxId, bootId: this.#boot });
       this.state.mailboxId = this.#mailbox.agent_id;
       await this.save();
@@ -350,7 +350,7 @@ export class ConversationGateway {
     if (page?.error || !Number.isSafeInteger(page?.cursor)) throw Error(page?.error || 'channel_notice_page_missing');
     if (page.truncated) {
       const id = 'notice-gap:' + this.state.noticeCursor;
-      await this.#deliver({ messageId: id, kind: 'notice', text: '通知记录超过 Hub 保留范围。原任务结果仍可在 RA 中查阅。' });
+      await this.#deliver({ messageId: id, kind: 'notice', text: '通知记录超过 Hub 保留范围。原任务结果仍可在 RD 中查阅。' });
       await this.#forget(id);
     }
     for (const notice of page.notices ?? []) {

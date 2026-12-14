@@ -76,7 +76,7 @@ const taskInput={app:sess.app,project_path:text(2048),prompt:{...text(16000),
   approval_mode:{type:'string',enum:NEW_TASK_APPROVAL_MODES,description:
     'Controls approval on a new session. Codex supports ask and approve_for_me (default). Claude supports ask and accept_edits_in_project; the latter requires session_policy=new, and covers ordinary Write or Edit inside the project. Other apps retain native behavior when omitted. Explicit unsupported modes are rejected.'},when,...operation};
 const newTaskApprovalHelp = 'For approval_mode by app, see list_app_capabilities.';
-const taskRouteHelp = 'Use window_id with thread_id for a window-addressed transport. If describe requires project_path for the named window, supply it as well. For a windowless transport, use project_path with thread_id and omit window_id. continue_task_id selects an owned task’s session. session_policy=new forces creation. Codex, Devin and Grok (app=cursor) use their backend by default. Use transport for a named backend. The legacy window_id=backend without a thread still forces creation. Automatic native queue requires a matching existing session and native queue-to-turn receipts. Cursor and Devin when=queue uses an existing session and waits in RA until that session can accept an idle submission. Use get_task or operation_status on the original IDs.';
+const taskRouteHelp = 'Use window_id with thread_id for a window-addressed transport. If describe requires project_path for the named window, supply it as well. For a windowless transport, use project_path with thread_id and omit window_id. continue_task_id selects an owned task’s session. session_policy=new forces creation. Codex, Devin and Grok (app=cursor) use their backend by default. Use transport for a named backend. The legacy window_id=backend without a thread still forces creation. Automatic native queue requires a matching existing session and native queue-to-turn receipts. Cursor and Devin when=queue uses an existing session and waits in RD until that session can accept an idle submission. Use get_task or operation_status on the original IDs.';
 const taskTool=(name,description,properties,required=[],annotations=reading)=>{
   const entry=tool(name,description,properties,annotations);
   entry.inputSchema.required=required;
@@ -134,7 +134,7 @@ export const eventActions = new Set(pullActions.map(def => def.name));
 export const definitions=[
   ...pullActions,
   ...phoneDefinitions,
-  withPolicy(tool('list_devices','List the paired RA computer represented by this server.'), { host: true }),
+  withPolicy(tool('list_devices','List the paired RD computer represented by this server.'), { host: true }),
   withPolicy(taskTool('list_nodes', 'Discover this computer and currently authorized Hub nodes. Filter by app, capability, targets, online or access.',
     workerNativeActions[0].inputSchema.properties, []), { linuxLite: true }),
   withPolicy(tool('list_agents','Discover native agents available on this paired computer.'), { internal: true }),
@@ -181,7 +181,7 @@ export const definitions=[
   withPolicy(tool('set_session_setting','Set an exact advertised candidate and read it back. Some transports require an idle session.',{...windowSession,...setting,value:text(180),...operation},mutation), { session: true, inferWindow: true, capability: 'updateSettings', receipt: 'settings' }),
   withPolicy(tool('list_session_actions','Discover supported operations for an exact session, including action availability.',sess), { internal: true, session: true }),
   withPolicy(taskTool('manage_session','Manage a session using its advertised native actions. Close releases runtime resources and preserves history.',{...sess,action:{type:'string',enum:['rename','archive','delete','fork','close']},name:taskOptional(80),up_to_message_id:{type:'string',pattern:mcpOperationUuid.source},...operation},[...Object.keys(sess),'action','operation_id'],mutation), { session: true }),
-  withPolicy(tool('read_session_queue','Read the exact session queue. Claude reports the RA next-turn queue.',windowSession), { internal: true, session: true, capability: 'nativeQueue' }),
+  withPolicy(tool('read_session_queue','Read the exact session queue. Claude reports the RD next-turn queue.',windowSession), { internal: true, session: true, capability: 'nativeQueue' }),
   withPolicy(taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation), { session: true, capability: 'nativeQueue' }),
   diagnosticsRead,
   taskTool('gate_create','Pause orchestration on exactly one task_id or work_id pending a decision. The coordinator answers unless requires_human is true. A gate never grants native permissions.',
@@ -228,9 +228,9 @@ export const definitions=[
   withPolicy(taskTool('manage_transfer','Resume or cancel the original receive operation using its returned operation_id as transfer_id. Resuming reuses verified progress.',
     { transfer_id: operation.operation_id, action: { type: 'string', enum: ['resume', 'cancel'] }, ...operation },
     ['transfer_id', 'action', 'operation_id'], mutation), { host: true, transfer: true, routedWriteOrder: 4 }),
-  tool('list_terminals','List RA terminals belonging to this paired client.'),
-  tool('open_terminal','Open an RA terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
-  taskTool('feedback', 'Describe a real RA defect, friction, redundancy or missing capability encountered during your work. RA attaches recent operation references and the running build. Optional, continue your original work after reporting.',
+  tool('list_terminals','List RD terminals belonging to this paired client.'),
+  tool('open_terminal','Open an RD terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
+  taskTool('feedback', 'Describe a real RD defect, friction, redundancy or missing capability encountered during your work. RD attaches recent operation references and the running build. Optional, continue your original work after reporting.',
     { ...operation, description: text(2000) }, ['description', 'operation_id'], mutation),
   taskTool('feedback_batch', 'Work maintainers use op=status with a fresh client_request_id to observe the active batch and queue. Use op=read or complete with the original batch_id. Use op=flush without batch_id to emit feedback.batch_ready early. Feedback reporters use operation_status with their original feedback receipt to read their own progress.',
     { ...operation, op: { type: 'string', enum: ['status', 'read', 'complete', 'flush'] }, batch_id: operation.operation_id,
@@ -238,14 +238,14 @@ export const definitions=[
         required: ['id', 'disposition', 'summary'], properties: { id: operation.operation_id,
           disposition: { type: 'string', enum: ['candidate', 'explained', 'duplicate', 'blocked'] }, summary: text(1200) } } } },
     ['op', 'operation_id'], mutation),
-  withPolicy(taskTool('run_command','Run a short non-interactive shell command with cwd inside the authorized terminal scope. Commands run with the host account’s OS permissions. Capture stdout and stderr separately (up to 64 KiB each). The result tracks the shell exit code or signal. Detached child processes and application artifacts have their own lifecycle. Set timeout_ms to 1–60000 ms (default 15000); on timeout RA attempts to stop the shell process tree. Use open_terminal for longer commands and read_terminal for progress.',
+  withPolicy(taskTool('run_command','Run a short non-interactive shell command with cwd inside the authorized terminal scope. Commands run with the host account’s OS permissions. Capture stdout and stderr separately (up to 64 KiB each). The result tracks the shell exit code or signal. Detached child processes and application artifacts have their own lifecycle. Set timeout_ms to 1–60000 ms (default 15000); on timeout RD attempts to stop the shell process tree. Use open_terminal for longer commands and read_terminal for progress.',
     { cwd: { ...text(1024), description: 'Existing directory on the target host, absolute within the authorized terminal scope or relative to its paired root. Use . for that root.' },
       command: text(8192), timeout_ms: commandTimeout, ...operation },
     ['cwd', 'command', 'operation_id'], mutation), { host: true, receipt: 'process' }),
-  tool('send_terminal','Submit text to a previously opened RA terminal.',{...terminal,command:text(8192),...operation},mutation),
-  taskTool('read_terminal','Read an owned RA terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',
+  tool('send_terminal','Submit text to a previously opened RD terminal.',{...terminal,command:text(8192),...operation},mutation),
+  taskTool('read_terminal','Read an owned RD terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',
     { ...terminal, since_seq: integer(0, Number.MAX_SAFE_INTEGER), tail_lines: integer(1, 1000) }, ['terminal_id']),
-  tool('close_terminal','Close a previously opened RA terminal.',{...terminal,...operation},mutation),
+  tool('close_terminal','Close a previously opened RD terminal.',{...terminal,...operation},mutation),
   withPolicy(taskTool('list_app_capabilities', 'Read native readiness and task modes. Select app to inspect one driver. Supply project_path to resolve an authorized workspace on this target. Set detail=true for native action evidence.',
     { detail, app: sess.app, if_version: versionCondition,
       project_path: taskInput.project_path, include_models: { type: 'boolean', description: 'Read the selected app’s native model catalog. Requires app.' },
@@ -256,7 +256,7 @@ export const definitions=[
   withPolicy(taskTool('list_task_unknown_sources','Count current UNKNOWN task records owned by this paired device, grouped by app, phase, timing window and reason. Historical records without an origin report legacy. Does not read or mutate native sessions.',{app:sess.app},[]), { internal: true }),
   withPolicy(taskTool('list_dispatch_capacity','Read scheduler seats by app. Available seats do not imply native readiness. Use list_app_capabilities for executability. Set detail=true for holders and evidence.',{app:sess.app,detail},[]), { internal: true }),
   withPolicy(taskTool('create_task','Create only. Use start_task on the returned task_id when execution is authorized and ready. ' + taskRouteHelp + ' ' + newTaskApprovalHelp,taskInput,['app','project_path','prompt','operation_id'],mutation), { internal: true, newTask: true, receipt: 'task' }),
-  withPolicy(taskTool('submit_task','Submit a prompt with app and project_path, or continue_task_id. Use a stable client_request_id. RA reuses a matching idle session and queues authorized work. When continuing an owned task or selecting an explicit thread, omit approval_mode; existing native approval settings are retained. Do not combine continue_task_id with session_policy=new.',
+  withPolicy(taskTool('submit_task','Submit a prompt with app and project_path, or continue_task_id. Use a stable client_request_id. RD reuses a matching idle session and queues authorized work. When continuing an owned task or selecting an explicit thread, omit approval_mode; existing native approval settings are retained. Do not combine continue_task_id with session_policy=new.',
     {...taskInput, isolation:{type:'string',enum:['current','worktree','clone'],default:'current',
       description:'Create a fresh Git checkout on the execution target. A reported success and exact successful native exit enable serial rebase, project checks and merge.'},
     base:text(256),target_branch:text(256), exact_project: { type: 'boolean', description: 'For a paired target, require the canonical project returned by list_app_capabilities to remain the same at submission.' },
@@ -264,7 +264,7 @@ export const definitions=[
       description: 'Requires scoped_execution=true from list_app_capabilities for this app and target. Workspace routing does not enforce native path isolation.',
       properties: { access: { type: 'string', enum: ['read','write'] },
         paths: { type: 'array', minItems: 1, maxItems: 64, items: text(320) } } },
-    exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RA approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation), { newTask: true, continuation: true, receipt: 'task', routedWriteOrder: 1, recoveryTicket: true }),
+    exclusive_approval:{type:'boolean',description:'For a new idle Codex backend task using ask, reserve RD approval responses and retain its native approval settings while the task is active. The submitting MCP client can answer via approve_task.'}},['app','project_path','prompt','operation_id'],mutation), { newTask: true, continuation: true, receipt: 'task', routedWriteOrder: 1, recoveryTicket: true }),
   withPolicy(taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation), { internal: true, receipt: 'task' }),
   withPolicy(taskTool('get_task','Read the original task and its pending approval or terminal output preview. Follow next_call to wait for a change on the same task without polling. Set detail=true for native IDs and evidence. For UNKNOWN recover on the original ID.',{...taskId,detail,if_version:versionCondition},['task_id']), { projection: 'task', longPoll: true, versioned: true, observe: true }),
   withPolicy(taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Hub calls count only tasks visible to the caller. Direct Relay calls list the paired device ledger. Filter by app, project_path, project_match or state. Reuse filters, order and limit with next_cursor. Counts and complete apply to the returned scope. Pass app for its dispatch slots, or include_capacity=true for every app. Use detail=true for full records.',taskListInput,[]), { projection: 'taskPage', versioned: true }),

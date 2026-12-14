@@ -42,7 +42,7 @@ final class Push: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             DispatchQueue.main.async {
                 guard granted else {
-                    return completion(.failure(PushError(message: tr("没有通知权限，请在系统设置里允许 Remote Agent 发通知", "No notification permission; allow Remote Agent in Settings"))))
+                    return completion(.failure(PushError(message: tr("没有通知权限，请在系统设置里允许 RallyDeck 发通知", "No notification permission; allow RallyDeck in Settings"))))
                 }
                 self.pending.append(completion)
                 UIApplication.shared.registerForRemoteNotifications()

@@ -434,7 +434,7 @@ export const ROUTES = {
     },
   },
   appTheme: { fusionFree: true, run: (s, m) => { s.dark = m.dark !== false; s._theme = null; } },
-  key: { run: () => { throw new Error('终端输入已更新，请更新手机页面后使用 RA 终端'); } },
+  key: { run: () => { throw new Error('终端输入已更新，请更新手机页面后使用 RD 终端'); } },
   send: {
     fusionFree: true,
     run: (s, m) => s.sendMessage(String(m.text ?? ''), m.submit !== false, m.when, cleanMentions(m.mentions),

@@ -57,7 +57,7 @@ def snapshot(source):
         changed=cmd('git','diff','--name-only',base,prev,'--',*scopes.split(),':(exclude)scripts/trial').splitlines()
         for file in changed:
             require(not cmd('git','diff','--name-only',prev,tree,'--',file),'reconcile remote dev first: '+file)
-    sha=cmd('git','commit-tree',tree,'-p',prev,'-m','Accepted RA '+source)
+    sha=cmd('git','commit-tree',tree,'-p',prev,'-m','Accepted RD '+source)
     cmd(*git,'push',url,sha+':refs/heads/dev')
     cmd('git','update-ref','refs/remotes/ra-core/dev',sha,prev)
     return sha
@@ -76,14 +76,16 @@ def synchronize(work,meta,sha):
         def push(*files):
             cmd('git','add','--',*files,cwd=tmp)
             if cmd('git','status','--porcelain',cwd=tmp):
-                cmd('git','commit','-qm','RA '+build,cwd=tmp)
+                cmd('git','commit','-qm','RallyDeck '+build,cwd=tmp)
                 cmd(*git,'push','origin','HEAD:main',cwd=tmp)
         (dest/'README.md').write_text(cmd('git','show',sha+':scripts/trial/README.md')+'\n')
         push('README.md')
-        body='# RA '+build+'\n\nWindows 和 Linux x64 内部试用。安装和升级见仓库首页。\n\nSHA-256\n\n'
+        body='# RallyDeck '+build+'\n\nWindows 和 Linux x64 内部试用。安装和升级见仓库首页。\n\nSHA-256\n\n'
+        if any(p.get('legacy') for p in meta['packages']):
+            body+='首次安装请选择 RD 开头的包。RA 前缀仅用于旧版自动升级，内容与对应的 RD 包完全相同。\n\n'
         body+=''.join('- '+p['archive']+'  '+p['sha256']+'\n' for p in meta['packages'])
         if not find():
-            gh('create',build,'--target','main','--draft','--title','RA '+build,'--notes',body)
+            gh('create',build,'--target','main','--draft','--title','RallyDeck '+build,'--notes',body)
         row=find()
         for delay in (1,2,4,8):
             if row: break
@@ -142,9 +144,9 @@ def main():
     build=f"{tag}.{job['run_number']}.{job['run_attempt']}"
     work=state/build
     work.mkdir(exist_ok=True)
-    meta=dict(build=build,version=tag,packages=[])
+    meta=dict(product='RallyDeck',short_name='RD',build=build,version=tag,packages=[])
     for system,osname,suffix in [('Linux','linux','tar.gz'),('Windows','windows','zip')]:
-        name=f'RA-{build}-{osname}-x64.{suffix}'
+        name=f'RD-{build}-{osname}-x64.{suffix}'
         file=work/name
         if not file.exists() or not (work/(osname+'.json')).exists():
             with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -157,6 +159,14 @@ def main():
         del record['commit']
         record['url']=f'https://github.com/{release}/releases/download/{build}/{name}'
         meta['packages'].append(record)
+    # The v625.3.1 updater resolves an exact RA- asset name. Keep identical
+    # aliases in the transition release without changing the new RD launcher.
+    if tag=='v625':
+        for pkg in list(meta['packages']):
+            alias='RA-'+pkg['archive'][3:]
+            (work/alias).unlink(missing_ok=True)
+            os.link(work/pkg['archive'],work/alias)
+            meta['packages'].append(dict(pkg,archive=alias,legacy=True))
     require(active()==(tag,source) and api(release)['private'],'deployment or access changed')
     synchronize(work,meta,sha)
     marker.write_text(json.dumps(dict(version=tag,source=source,core=sha,build=build)))

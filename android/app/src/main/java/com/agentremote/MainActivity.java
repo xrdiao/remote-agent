@@ -241,7 +241,7 @@ public class MainActivity extends Activity {
         File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (dir != null) new File(dir, UPDATE_FILE).delete();
         DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url))
-                .setTitle(NotifyService.tr("Remote Agent 更新", "Remote Agent update"))
+                .setTitle(NotifyService.tr("RallyDeck 更新", "RallyDeck update"))
                 .setMimeType(APK_MIME)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, UPDATE_FILE);
@@ -365,7 +365,7 @@ public class MainActivity extends Activity {
             if (s == null) return;
             if (s.startsWith("agentremote://")) openPairLink(Uri.parse(s));
             else if (s.startsWith("https://")) new Bridge().setUrl(s);
-            else Toast.makeText(this, NotifyService.tr("这不是 Remote Agent 的配对二维码", "Not a Remote Agent pairing QR code"), Toast.LENGTH_LONG).show();
+            else Toast.makeText(this, NotifyService.tr("这不是 RallyDeck 的配对二维码", "Not a RallyDeck pairing QR code"), Toast.LENGTH_LONG).show();
             return;
         }
         if (request == PICK) {

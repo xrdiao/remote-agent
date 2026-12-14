@@ -188,7 +188,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         } else if code.hasPrefix("https://") {
             setUrl(code)
         } else {
-            notice = tr("这不是 Remote Agent 的配对二维码", "Not a Remote Agent pairing QR code")
+            notice = tr("这不是 RallyDeck 的配对二维码", "Not a RallyDeck pairing QR code")
         }
     }
 

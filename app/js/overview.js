@@ -16,7 +16,7 @@ const OV_EN = {
   '需重试': 'Needs retry', '刚刚': 'Just now', '进入会话': 'Open conversation', '快速回复': 'Quick reply', '收起': 'Collapse',
   '最近完成': 'Recently completed', '上次工具': 'Last tool', '长按可批量管理': 'Hold to manage', '电脑操作': 'Computer actions',
   '返回概览': 'Back to overview', '上一级': 'Up one level', '菜单': 'Menu', '全部': 'All', '在线': 'Online', '项目': 'Projects', '会话': 'Sessions',
-  '工作台': 'Workbench', '文件': 'Files', 'RA 终端': 'Terminal', '待确认': 'Needs approval', '传输': 'Transfer', '新建': 'New',
+  '工作台': 'Workbench', '文件': 'Files', 'RD 终端': 'Terminal', '待确认': 'Needs approval', '传输': 'Transfer', '新建': 'New',
   '未读取到有改动的会话': 'No sessions with reported changes', '查看改动的会话': 'Sessions with changes',
   '概览': 'Overview', '全部电脑': 'All computers', '电脑范围': 'Computer scope', '不常用': 'Infrequent', '打开对话': 'Open conversation', '进行中': 'In progress',
   '查找地址…': 'Finding address…', '连接电脑…': 'Connecting…', '正在读取项目与会话…': 'Loading projects and sessions…',
@@ -510,7 +510,7 @@ function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = f
   const id = e.id, online = status === 'online' && !e.foreign;
   const tools = link?.authed && !e.foreign && !e.c?.hubReadOnly ? [
     ['computer-editor', '文件', OV_ICON.folder, online], ['computer-diff', 'Diff', OV_ICON.diff, online],
-    ['computer-terminal', 'RA 终端', OV_ICON.terminal, true], ['computer-transfer', '传输', OV_ICON.sync, true],
+    ['computer-terminal', 'RD 终端', OV_ICON.terminal, true], ['computer-transfer', '传输', OV_ICON.sync, true],
   ].filter(([, , , available]) => available) : [];
   const catalog = online ? link?.metadata.get('agentCatalog')?.agents || [] : [];
   const apps = [...new Set([...(st?.data?.windows || []).map(row => row.app), ...catalog.filter(a => a.installed || a.running).map(a => a.app)])].filter(app => OV_AGENT[app]);

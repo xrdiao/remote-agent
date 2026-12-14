@@ -1,4 +1,4 @@
-/* RA Core coordinates explicit, origin-bound requests from the overview. */
+/* RD Core coordinates explicit, origin-bound requests from the overview. */
 const RaCoreUI = (() => {
   const tr = I18N.tr;
   const path = '/api/ra-core/';
@@ -19,10 +19,10 @@ const RaCoreUI = (() => {
   const errors = {
     unauthorized: '设备授权不可用，请检查配对或二次验证。',
     pairing_unavailable: '设备配对已失效。',
-    unsupported: '当前中继未提供 RA Core。',
+    unsupported: '当前中继未提供 RD Core。',
     request_failed: '读取失败，请检查中继连接后刷新。',
     journal_unavailable: '操作日志不可用，请检查中继状态。',
-    ra_core_unavailable: 'RA Core 暂时不可用。',
+    ra_core_unavailable: 'RD Core 暂时不可用。',
     origin_unavailable: '原会话未就绪，或该会话的记录已不可用。',
     origin_stale: '原会话已切换，请在对应卡片重新打开。',
     binding_stale: '远端工作区绑定已变更，请检查电脑互控中的登记。',

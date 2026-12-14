@@ -147,7 +147,7 @@ public final class PhoneControlActivity extends Activity {
             long seconds = service.remainingSeconds();
             status.setText(String.format(Locale.ROOT, "%s\n剩余 %02d:%02d:%02d", service.armedStatus(), seconds / 3600, seconds % 3600 / 60, seconds % 60));
         } else if (PhoneAccessibilityService.current() == null && (service == null || !service.connected()))
-            status.setText("启用 Remote Agent 无障碍操作后，电脑才可以点击、滚动和输入文字。");
+            status.setText("启用 RallyDeck 无障碍操作后，电脑才可以点击、滚动和输入文字。");
         else status.setText(service == null ? "正在准备手机远控…" : service.status());
     }
 

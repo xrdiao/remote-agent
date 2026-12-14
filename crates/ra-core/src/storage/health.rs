@@ -25,7 +25,7 @@ impl Default for Policy {
             stuck_timeout: 180,
             stuck_patterns: ["approval required", "waiting for input", "press enter", "等待审批", "请输入"]
                 .into_iter().map(str::to_owned).collect(),
-            nudge: "RA health check: report progress or ask the dispatcher for help. Do not bypass pending approval.".into(),
+            nudge: "RD health check: report progress or ask the dispatcher for help. Do not bypass pending approval.".into(),
             max_nudges: 1,
         }
     }

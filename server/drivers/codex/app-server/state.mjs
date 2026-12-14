@@ -1035,7 +1035,7 @@ export class CodexState extends EventEmitter {
         return this.client.reject(packet.id, '手机控制会话使用固定的本机权限');
     }
     if (!['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/tool/requestUserInput', 'item/permissions/requestApproval', 'mcpServer/elicitation/request'].includes(packet.method))
-      return this.client.reject(packet.id, `Remote Agent 没有注册 ${packet.method}`);
+      return this.client.reject(packet.id, `RallyDeck 没有注册 ${packet.method}`);
     this.requests.set(packet.id, packet);
     this.changed(packet.params.threadId);
   }

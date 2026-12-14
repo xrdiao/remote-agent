@@ -72,9 +72,9 @@ export async function ensureFixedEntry({ ask, interactive }) {
   if (meta) {
     const entry = await entryFor(repo, { inspectApp: true });
     if (entry) { saveEntry(entry); console.log(`沿用个人固定入口：${entry.appUrl}`); return entry; }
-    throw new Error(`${repo} 已存在且不是可复用的 Remote Agent 入口，请重试并选择另一个仓库名`);
+    throw new Error(`${repo} 已存在且不是可复用的 RallyDeck 入口，请重试并选择另一个仓库名`);
   }
-  await run('gh', ['repo', 'create', repo, '--public', '--description', 'My Remote Agent phone app']);
+  await run('gh', ['repo', 'create', repo, '--public', '--description', 'My RallyDeck phone app']);
   meta = await api(`repos/${repo}`);
   // Git tree APIs need a first commit in a newly created empty repository.
   await putFile('index.html', fs.readFileSync(path.join(APP_DIR, 'index.html')), undefined, repo, '');

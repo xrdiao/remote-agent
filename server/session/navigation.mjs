@@ -10,7 +10,7 @@ export const bindingMethods = {
   async attach(target, windows) {
     const origin = ConversationRef.capture(this);
     let request = target && typeof target === 'object' ? target : { id: target || '' };
-    if (request.project?.host) throw Error('请选择目标机器的 Remote Agent 打开该项目');
+    if (request.project?.host) throw Error('请选择目标机器的 RallyDeck 打开该项目');
     let app = String(request.id || '').split(':')[0];
     if (!app) {
       const [first] = windows || await listWindows();

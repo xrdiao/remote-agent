@@ -153,7 +153,7 @@ export const methods = {
   },
   async saveFile(filePath, text, host, requestId, root, expected) {
     try {
-      if (host) throw new Error('请选择目标机器的 Remote Agent 修改该文件');
+      if (host) throw new Error('请选择目标机器的 RallyDeck 修改该文件');
       const loc = locateWritable(filePath, root);
       if (!loc) throw new Error('只能修改已打开过的项目里的文件');
       const receipt = await writeTextFile(loc.path, text, { expected: expected, requireVersion: true });

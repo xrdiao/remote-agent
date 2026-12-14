@@ -242,7 +242,7 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
     const discovery = { ...catalog, server_build: serverBuild, tool_list_changed_notifications: false,
       transport: 'stateless_streamable_http', server_event_methods: Boolean(events) };
     // This transport has no durable channel for tool-list change notifications.
-    const sdk=new Server({name:'remote-agent',version},
+    const sdk=new Server({name:'remote-agent',title:'RallyDeck',version},
       {capabilities:{tools:{},...(events ? {events:{}} : {})},instructions});
     const canWrite=hasControl(access?.scope);
     sdk.setRequestHandler(ListToolsRequestSchema,async()=>({
@@ -251,11 +251,11 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
     }));
     const oauthRequired=(scope,error='invalid_token')=>{
       const needsControl = error === 'insufficient_scope';
-      const description = needsControl ? 'Remote Agent control scope required' : 'Remote Agent device pairing required';
+      const description = needsControl ? 'RallyDeck control scope required' : 'RallyDeck device pairing required';
       return {
         content:[{type:'text',text:needsControl
           ? 'This connection has read access. Ask the owner to grant ra:control to use this tool.'
-          : 'Connect and approve this Remote Agent device to use this tool.'}],
+          : 'Connect and approve this RallyDeck device to use this tool.'}],
         isError:true,
         _meta:{'mcp/www_authenticate':[
           'Bearer resource_metadata="'+auth.issuer+'/.well-known/oauth-protected-resource", error="'+error+

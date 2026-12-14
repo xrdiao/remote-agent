@@ -34,7 +34,7 @@ export class TerminalService {
 
   get(id) {
     const terminal = this.terminals.get(id);
-    if (!terminal) throw new Error('这个 RA 终端已经不在了');
+    if (!terminal) throw new Error('这个 RD 终端已经不在了');
     return terminal;
   }
 
@@ -168,7 +168,7 @@ export class TerminalService {
   }
 
   async create({ cwd, host = '', cols = TERMINAL_SIZE.cols, rows = TERMINAL_SIZE.rows } = {}) {
-    if (host) throw new Error('请在目标机器的 Remote Agent 上打开 RA 终端');
+    if (host) throw new Error('请在目标机器的 RallyDeck 上打开 RD 终端');
     const { shell, args, options, env } = runtime.command(this.shell, this.env);
     cwd = localFilePath(cwd);
     if (!path.isAbsolute(cwd || '')) throw new Error('新建终端需要明确的本机绝对目录');
@@ -230,7 +230,7 @@ export class TerminalService {
     const terminal = this.get(id);
     let subscribed = true;
     await this.schedule(terminal, () => {
-      if (terminal.closed) throw new Error('这个 RA 终端已经关闭');
+      if (terminal.closed) throw new Error('这个 RD 终端已经关闭');
       terminal.listeners.add(receive);
       receive({ t: 'termSnapshot', ...this.metadata(terminal), prompt: terminal.prompt, seq: terminal.seq,
         data: terminal.serializer.serialize() });
@@ -247,7 +247,7 @@ export class TerminalService {
   snapshot(id, { sinceSeq, tailLines } = {}) {
     const terminal = this.get(id);
     return this.schedule(terminal, () => {
-      if (terminal.closed) throw new Error('这个 RA 终端已经关闭');
+      if (terminal.closed) throw new Error('这个 RD 终端已经关闭');
       const metadata = { ...this.metadata(terminal), prompt: terminal.prompt, seq: terminal.seq };
       if (sinceSeq !== undefined) {
         if (sinceSeq > terminal.seq) throw Error('invalid_since_seq');
