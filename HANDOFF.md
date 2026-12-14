@@ -2,8 +2,7 @@
 
 ## 正式运行（2026-12-14，北京时间）
 
-- 正式源码标签为 v625（2c41f46e）。lihe Relay、sysu Relay、sysu 固定 Hub 和 lihe 微信持久通道已切换。Hub 服务端指纹为 b1856280d7f3。五台已授权节点在线。发布与分支证据见 [v625 验收](docs/repair/v625-live-release.md)。
-- lihe 有 Codex、Cursor/Grok、Devin 底座；sysu 有 OpenCode。NUC、Windows 仍是当前主体只读。rong、NUC、Windows 沿用各自原运行版。lihe 为 Feedback 维护节点，阈值 5 条或 24 小时。
+- 正式标签 v626（525ce467）。lihe、sysu、NUC、rong、Windows 和 sysu 固定 Hub、lihe 微信通道已切换。五台在线，详见 [v626 发布验收](docs/repair/v626-live-release.md)。Hub 对 NUC 和 Windows 的只读设置保留。lihe 为 Feedback 维护节点，阈值 5 条或 24 小时。
 - GitHub Pages 仍为 v624。v625 候选保留远端最新 url.json，见 _shots/rel625/pages/revision。lihe 的 GitHub 凭据读取和推送预检超时。
 
 ## 已并入 v625
@@ -15,9 +14,9 @@
 
 - 产品更名 RallyDeck（RD），私库已更名为 rd-core/dev 与 rd-release，发布和更新使用新地址。v625.4.1 双平台安装、配对和升级切换验收通过。新入口 RD.cmd / RD.sh，原数据与 MCP 接口保留。lihe 计时器每五分钟核对正式标签、运行清单与 main 验收记录，见 [发行维护](docs/repair/trial-distribution.md)。
 
-## v626 切版候选
+## v626 验收
 
-- **v626 已完成最终提交后验收，待 fast-forward main 并创建 tag；尚未部署正式服务或发布试用包。** 前端 APP_VERSION、SW cache 和所有资源版本串已同步到 v626。完整回归 783/0（4 项既有 SKIP），契约 169/0、Rust 27/0、静态六项通过。最终 Core SHA-256 为 `13e4b1a363fc`。见 [v626 切版复验](docs/repair/rd-v626-cutover-20261214.md) 和 [原失败修复报告](docs/repair/rd-v626-regression-20261214.md)。
+- v626 已完成正式部署。 前端 APP_VERSION、SW cache 和所有资源版本串已同步到 v626。完整回归 783/0（4 项既有 SKIP），契约 169/0、Rust 27/0、静态六项通过。最终 Core SHA-256 为 `13e4b1a363fc`。见 [v626 切版复验](docs/repair/rd-v626-cutover-20261214.md) 和 [原失败修复报告](docs/repair/rd-v626-regression-20261214.md)。
 
 ## 其他 dev 工作
 
