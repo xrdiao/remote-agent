@@ -15,14 +15,14 @@
 
 - 产品更名 RallyDeck（RD），私库已更名为 rd-core/dev 与 rd-release，发布和更新使用新地址。v625.4.1 双平台安装、配对和升级切换验收通过。新入口 RD.cmd / RD.sh，原数据与 MCP 接口保留。lihe 计时器每五分钟核对正式标签、运行清单与 main 验收记录，见 [发行维护](docs/repair/trial-distribution.md)。
 
-## dev 候选
+## v626 切版候选
 
-- **v626 回归准备通过，未切版**：原失败九组 89/0、完整回归 783/0（4 项既有 SKIP）、契约 169/0、Rust 22+5/0，静态六项通过；已隔离旧服务二进制并保留逐轮日志。候选 HEAD `d0596c67`、源码 `dd80ab298207`、Core SHA `a6ff412ea154`，测试前后一致；保留已有改动，未提交/推送/发布。见 [v626 回归验收](docs/repair/rd-v626-regression-20261214.md)。
+- **v626 已完成最终提交后验收，待 fast-forward main 并创建 tag；尚未部署正式服务或发布试用包。** 前端 APP_VERSION、SW cache 和所有资源版本串已同步到 v626。完整回归 783/0（4 项既有 SKIP），契约 169/0、Rust 27/0、静态六项通过。最终 Core SHA-256 为 `13e4b1a363fc`。见 [v626 切版复验](docs/repair/rd-v626-cutover-20261214.md) 和 [原失败修复报告](docs/repair/rd-v626-regression-20261214.md)。
+
+## 其他 dev 工作
 
 - Feedback 增加维护者历史筛选、分页和结案统计。26 项定向回归通过；PWA 剩余终态差异待原生复验。见 [本批反馈](docs/repair/feedback-dca07b1f.md)。
-
-- [RD Agent 使用体验](docs/repair/rd-agent-experience.md) 已在 dev 工作树验证。lihe 的 Codex、Devin、Grok 和 NUC 的 Claude、AGY 均通过真实两轮接续与随机标记盲测，含隔离 Hub 重启找回、事件回放和 CLI。Codex 另验断线补投。305 项定向回归通过，另有 OpenCode 离线驱动 8 项通过，未登录实测。普通任务的 Hub 回调已用隔离接收端验证，外部 Work 实际唤醒及双平台升级待验，尚未发布。
-
+- [RD Agent 使用体验](docs/repair/rd-agent-experience.md) 已在 dev 工作树验证。lihe 的 Codex、Devin、Grok 和 NUC 的 Claude、AGY 均通过真实两轮接续与随机标记盲测，含隔离 Hub 重启找回、事件回放和 CLI。Codex 另验断线补投。305 项定向回归通过，另有 OpenCode 离线驱动 8 项通过，未登录实测。普通任务的 Hub 回调已用隔离接收端验证，外部 Work 实际唤醒及双平台升级待验。
 - 传输授权续验无响应时可沿原 ID 续取，Hub 预检区分连接更换和无响应，原生已完成但缺 Worker 报告的任务引导核验输出。67 项定向回归通过，候选 `ecf8fe867d26` 待发布。见 [本批反馈记录](docs/repair/feedback-dd5d7124.md)。
 
 ## 待复验
