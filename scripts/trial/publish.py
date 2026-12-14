@@ -6,6 +6,10 @@ core, release = 'xrdiao/ra-core', 'xrdiao/ra-release'
 state = Path.home()/'.local/state/ra-trial-publisher'
 git = ['git','-c','credential.helper=','-c','credential.helper=!gh auth git-credential']
 os.environ.update(GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1')
+# Both the source snapshot and the temporary release clone use the owner identity.
+for role in ('AUTHOR', 'COMMITTER'):
+    os.environ['GIT_'+role+'_NAME']='xrdiao'
+    os.environ['GIT_'+role+'_EMAIL']='149466286+xrdiao@users.noreply.github.com'
 os.umask(0o077)
 
 
