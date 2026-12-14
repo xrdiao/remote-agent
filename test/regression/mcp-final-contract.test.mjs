@@ -306,6 +306,8 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
   assert.equal(initial.next_call.name, 'ra_read');
   assert.equal(initial.next_call.arguments.action, 'operation_status');
   assert.equal(initial.next_call.arguments.params.operation_id, initial.operation_id);
+  assert.equal(initial.callback_available, 'unknown');
+  assert.equal(initial.callback_reason, 'host_subscription_unconfirmed');
   assert.equal(initial.work_subscription.event, 'feedback.resolved');
   assert.equal(initial.work_subscription.params.task_id, id);
   assert.equal(initial.work_subscription.params.target, computerId());
@@ -363,6 +365,24 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
     [['feedback.batch_ready', maintainer], ['feedback.resolved', reporter]]);
   const historical = await invoke(reporter, 'operation_status', { operation_id: id }, 'ra_read');
   assert.equal(historical.result.processing_state, 'resolved');
+  await invoke(reporter, 'feedback', { description: 'Another repro for history', client_request_id: 'history-pending' });
+  const historyQuery = { op: 'history', limit: 1, client_request_id: 'history-fixture-first' };
+  assert.equal((await invoke(reporter, 'feedback_batch', historyQuery)).error, 'scope_required');
+  const firstPage = (await invoke(maintainer, 'feedback_batch', historyQuery)).result;
+  assert.equal(firstPage.matched, 2);
+  assert.equal(firstPage.counts.pending, 1);
+  assert.equal(firstPage.counts.blocked, 1);
+  assert.equal(firstPage.resolution_latency_ms.samples, 1);
+  assert.ok(firstPage.next_cursor);
+  const nextPage = (await invoke(maintainer, 'feedback_batch', {
+    ...historyQuery, cursor: firstPage.next_cursor, client_request_id: 'history-fixture-next',
+  })).result;
+  assert.notEqual(nextPage.reports[0].id, firstPage.reports[0].id);
+  assert.equal(nextPage.next_cursor, undefined);
+  const search = (await invoke(maintainer, 'feedback_batch', {
+    op: 'history', query: 'feedback friction', disposition: 'blocked', client_request_id: 'history-fixture-search',
+  })).result;
+  assert.deepEqual(search.reports.map(report => report.id), [id]);
   assert.equal(historical.result.batch, undefined);
   assert.equal(historical.work_subscription, undefined);
   assert.equal(historical.next_call, undefined);
@@ -543,6 +563,11 @@ test('only current task reads act on a complete output preview from the same sna
   const brief = await readRust('get_task', { task_id: ids.complete, wait_ms: 1000 });
   assert.equal(brief.next_action, 'verify_included_output');
   assert.equal((await readRust('get_task', { task_id: ids.failed })).next_action, 'review_failure');
+  const nativeCompleted = storedTaskView({ ...baseTask, state: 'FAILED', output: 'exact native output',
+    worker_native_state: 'COMPLETED', worker_result: { source: 'fallback', status: 'failed' }, worker_task_status: 'retryable' });
+  assert.equal(nativeCompleted.result_evidence, 'worker_report_missing');
+  assert.equal(nativeCompleted.next_action, 'verify_task_output');
+  assert.equal(storedTaskView({ ...nativeCompleted, worker_native_state: 'FAILED' }).next_action, 'retry_task');
   assert.equal((await readRust('get_task', { task_id: ids.cancelled })).next_action, 'review_cancellation');
 });
 

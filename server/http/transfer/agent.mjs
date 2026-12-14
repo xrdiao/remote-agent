@@ -15,6 +15,7 @@ const transferCauses = new Set(['source_offline', 'source_transfer_unsupported',
   'source_connection_changed', 'source_reply_missing', 'source_invalid_binary_reply', 'source_read_timeout',
   'hub_reply_timeout', 'receiver_hub_disconnected', 'receiver_connection_changed',
   'receiver_peer_scope_required', 'hub_transfer_request_invalid', 'source_authorization_unconfirmed',
+  'receiver_authority_unconfirmed', 'hub_rejected_or_scope_changed', 'binding_unavailable',
   'authentication_required', 'scope_required', 'unknown_target', 'node_peer_control_disabled',
   'principal_target_not_allowed', 'node_inbound_disabled', 'node_inbound_read_only', 'principal_scope_read_only']);
 

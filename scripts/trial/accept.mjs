@@ -71,7 +71,12 @@ async function authorize(){
   return token.access_token;
 }
 async function read(token,action,params={}){
-  const response=await request('/mcp',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'ra_read',arguments:{action,params}}},
+  if(action==='read_file'){
+    const list=await request('/mcp',{jsonrpc:'2.0',id:2,method:'tools/list',params:{}},
+      {authorization:'Bearer '+token,accept:'application/json, text/event-stream'});
+    assert.deepEqual((await list.json()).result.tools.map(t=>t.name),['rd_read','rd_control']);
+  }
+  const response=await request('/mcp',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'rd_read',arguments:{action,params}}},
     {authorization:'Bearer '+token,accept:'application/json, text/event-stream'});
   const {result}=await response.json();
   const data=result.structuredContent||JSON.parse(result.content[0].text);

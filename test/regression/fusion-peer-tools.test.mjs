@@ -42,34 +42,34 @@ function fixture(access, local, bothWrite = false, select = grants => grants) {
 
 test('Fusion Worker peer permission is the intersection of caller, task and current target grant', async () => {
   const f = fixture('read');
-  const listed = await f.invoke('ra_read', {action:'list_nodes'});
+  const listed = await f.invoke('rd_read', {action:'list_nodes'});
   assert.deepEqual(listed.nodes.map(({ computer_id, effective_access }) => [computer_id, effective_access]), [[direct, 'read'], [hub, 'read']]);
   assert.deepEqual(listed.nodes[0].peer_targets, [hub]);
   const args = { target: direct, action: 'create_file', params: { client_request_id: 'test-original', path: 'proof.txt', content: 'fixture' } };
-  assert.equal((await f.invoke('ra_control', args)).error, 'fusion_peer_read_only');
-  assert.equal((await f.invoke('ra_read', { target: other, action: 'list_files' })).error, 'fusion_peer_not_authorized');
-  assert.equal((await f.invoke('ra_read', { target: hub, action: 'list_files' })).state, 'SUCCEEDED');
+  assert.equal((await f.invoke('rd_control', args)).error, 'fusion_peer_read_only');
+  assert.equal((await f.invoke('rd_read', { target: other, action: 'list_files' })).error, 'fusion_peer_not_authorized');
+  assert.equal((await f.invoke('rd_read', { target: hub, action: 'list_files' })).state, 'SUCCEEDED');
   assert.equal(f.calls[0].scope, 'ra:read');
   assert.match(f.calls[0].input.local_actor,/^[a-f0-9]{64}$/);
   assert.equal(f.calls[0].input.principal_id,undefined);
   assert.equal(f.calls[0].input.task_scope, 'ra:read');
   f.revoke();
-  assert.equal((await f.invoke('ra_read', { target: hub, action: 'list_files' })).error, 'fusion_peer_not_authorized');
+  assert.equal((await f.invoke('rd_read', { target: hub, action: 'list_files' })).error, 'fusion_peer_not_authorized');
   assert.deepEqual(f.calls.map(({ input }) => input.action), ['list_nodes', 'list_files']);
 });
 
 test('Fusion Worker preserves UNKNOWN and the exact Peer request identity without replay', async () => {
   const f = fixture('write');
   const args = { target: direct, action: 'create_file', params: { client_request_id: 'test-original', path: 'proof.txt', content: 'fixture' } };
-  assert.equal((await f.invoke('ra_control', { ...args, params: {} })).error, 'client_request_id_required');
-  assert.equal((await f.invoke('ra_control', { ...args, action: 'transfer_file', params: {
+  assert.equal((await f.invoke('rd_control', { ...args, params: {} })).error, 'client_request_id_required');
+  assert.equal((await f.invoke('rd_control', { ...args, action: 'transfer_file', params: {
     ...args.params, source_computer_id: other,
   } })).error, 'fusion_peer_not_authorized');
-  const unknown = await f.invoke('ra_control', args);
+  const unknown = await f.invoke('rd_control', args);
   assert.equal(unknown.state, 'UNKNOWN');
   assert.equal(unknown.next_call.arguments.target, direct);
   assert.equal(unknown.next_call.arguments.params.client_request_id, 'test-original');
-  await f.invoke('ra_read', { target: direct, action: 'operation_status', params: { client_request_id: args.params.client_request_id, action: args.action } });
+  await f.invoke('rd_read', { target: direct, action: 'operation_status', params: { client_request_id: args.params.client_request_id, action: args.action } });
   const routedId = createHash('sha256').update(JSON.stringify([
     'ra-mcp-paired-peer', device.id, 'a'.repeat(43), 'test-original',
   ])).digest('hex');
@@ -79,7 +79,7 @@ test('Fusion Worker preserves UNKNOWN and the exact Peer request identity withou
   assert(f.calls.every(({ input }) => input.task_scope === 'ra:read ra:control'));
   assert.equal(f.audit.at(-2).state, 'UNKNOWN');
   f.devices[0].peer_access = 'read';
-  assert.equal((await f.invoke('ra_control', args)).error, 'fusion_peer_read_only');
+  assert.equal((await f.invoke('rd_control', args)).error, 'fusion_peer_read_only');
   assert.throws(() => resolveFusionPeerGrants({ [hub]: 'write' }, f.transport, device), error =>
     error.message === 'fusion_peer_not_authorized' && error.peerGrantDenial.cause === 'effective_peer_read_only');
   assert.throws(() => resolveFusionPeerGrants({ [other]: 'write' }, f.transport, device), error =>
@@ -100,16 +100,16 @@ test('receive-only target cannot be used for local writes or unauthorized pulls'
   const local = { id: 'qa-task', root, scope: ['analysis'] };
   const f = fixture('read', local);
   const id = computerId();
-  const localTarget = (await f.invoke('ra_read', {action:'list_nodes'})).nodes.at(-1);
+  const localTarget = (await f.invoke('rd_read', {action:'list_nodes'})).nodes.at(-1);
   assert.equal(localTarget.access, 'receive_only');
   assert.match(localTarget.receive_scope[0], /^\.ra-fusion-analysis-[a-f0-9]{24}$/);
-  assert.equal((await f.invoke('ra_control', { target: id, action: 'create_file', params: { client_request_id: 'a' } })).error, 'fusion_local_receive_only');
+  assert.equal((await f.invoke('rd_control', { target: id, action: 'create_file', params: { client_request_id: 'a' } })).error, 'fusion_local_receive_only');
   const pull = { target: id, action: 'transfer_file', params: { source_computer_id: direct, source_path: 'binary.npz', destination_path: 'elsewhere.npz', client_request_id: 'pull' } };
-  assert.equal((await f.invoke('ra_control', pull)).error, 'fusion_local_transfer_scope_denied');
-  assert.equal((await f.invoke('ra_control', { ...pull, params: { ...pull.params, source_computer_id: other, destination_path: localTarget.receive_scope[0] + '/a.npz' } })).error, 'fusion_peer_not_authorized');
-  assert.equal((await f.invoke('ra_control', { ...pull, target: direct })).error, 'fusion_peer_read_only');
-  assert.equal((await f.invoke('ra_read', { target: id, action: 'operation_status', params: { action: 'create_file', client_request_id: 'a' } })).error, 'fusion_local_receive_only');
-  assert.equal((await f.invoke('ra_control', { ...pull, params: { ...pull.params, destination_path: 'analysis/a.npz' } })).error, 'fusion_local_transfer_scope_denied');
+  assert.equal((await f.invoke('rd_control', pull)).error, 'fusion_local_transfer_scope_denied');
+  assert.equal((await f.invoke('rd_control', { ...pull, params: { ...pull.params, source_computer_id: other, destination_path: localTarget.receive_scope[0] + '/a.npz' } })).error, 'fusion_peer_not_authorized');
+  assert.equal((await f.invoke('rd_control', { ...pull, target: direct })).error, 'fusion_peer_read_only');
+  assert.equal((await f.invoke('rd_read', { target: id, action: 'operation_status', params: { action: 'create_file', client_request_id: 'a' } })).error, 'fusion_local_receive_only');
+  assert.equal((await f.invoke('rd_control', { ...pull, params: { ...pull.params, destination_path: 'analysis/a.npz' } })).error, 'fusion_local_transfer_scope_denied');
   assert.deepEqual(f.calls.map(({ input }) => input.action), ['list_nodes']);
   assert.equal(fusionLocalTransferPath(local, 'analysis/a.npz').resolved, path.join(root, 'analysis/a.npz'));
   assert.throws(() => fusionLocalTransferPath(local, 'analysis/../outside'), /relative_path_required/);
@@ -126,9 +126,9 @@ test('permission update peer grants cannot exceed original work grants', async (
 
 test('Codex native profile disables inherited RA aliases without touching other MCP servers', async () => {
   const { fusionWorkerNativeProfile } = await import('../../server/drivers/codex/fusion/app-server.mjs');
-  const config = { mcp_servers: { ra_peer: { command: 'node' }, alias: { args: ['/tmp/cli/peer-mcp.mjs'] }, other: { command: 'other' } } };
+  const config = { mcp_servers: { ra_peer: { command: 'node' }, rd_mcp: { command: 'node' }, alias: { args: ['/tmp/cli/peer-mcp.mjs'] }, other: { command: 'other' } } };
   const read = fusionWorkerNativeProfile(config, 'ra-peer', { command: 'node' }, {}, { access: 'read' }, 'auto');
-  assert.deepEqual(read.aliases, ['ra_peer', 'alias']);
+  assert.deepEqual(read.aliases, ['ra_peer', 'rd_mcp', 'alias']);
   assert.equal(read.profile.config['mcp_servers.ra_peer.enabled'], false);
   assert.equal(read.profile.config['features.apps'], false);
   assert.equal(read.profile.sandbox, 'read-only');
@@ -140,22 +140,22 @@ test('Codex native profile disables inherited RA aliases without touching other 
 
 test('Worker discovery uses the same two tools and target-independent request namespace', async () => {
   const f=fixture('write',undefined,true);
-  const listed=await f.invoke('ra_read',{action:'list_nodes',params:{effective_access:'control'}});
+  const listed=await f.invoke('rd_read',{action:'list_nodes',params:{effective_access:'control'}});
   assert.deepEqual(listed.nodes.map(row=>row.computer_id),[direct,hub]);
-  const guide=await f.invoke('ra_read',{action:'describe',params:{action:'list_nodes',detail:true}});
+  const guide=await f.invoke('rd_read',{action:'describe',params:{action:'list_nodes',detail:true}});
   assert.deepEqual(Object.keys(guide.inputSchema.properties).sort(),['app','capability','detail','effective_access','online','targets']);
-  assert.equal((await f.invoke('ra_read',{action:'list_nodes',params:{targets:['x'.repeat(81)]}})).error,'invalid_args');
-  assert.equal((await f.invoke('ra_read',{action:'list_nodes',params:{fresh:true}})).error,'invalid_args');
-  const transfer=await f.invoke('ra_read',{action:'describe',params:{action:'transfer_file',detail:true}});
+  assert.equal((await f.invoke('rd_read',{action:'list_nodes',params:{targets:['x'.repeat(81)]}})).error,'invalid_args');
+  assert.equal((await f.invoke('rd_read',{action:'list_nodes',params:{fresh:true}})).error,'invalid_args');
+  const transfer=await f.invoke('rd_read',{action:'describe',params:{action:'transfer_file',detail:true}});
   assert(transfer.inputSchema.properties.source_computer_id);
   assert.equal(transfer.inputSchema.properties.from_target,undefined);
   const params={client_request_id:'stable-cross-target',path:'proof.txt',content:'fixture'};
-  await f.invoke('ra_control',{action:'create_file',target:direct,params});
-  await f.invoke('ra_control',{action:'create_file',target:hub,params});
+  await f.invoke('rd_control',{action:'create_file',target:direct,params});
+  await f.invoke('rd_control',{action:'create_file',target:hub,params});
   const writes = f.calls.filter(({ input }) => input.action === 'create_file');
   assert.equal(writes[0].input.params.client_request_id,writes[1].input.params.client_request_id);
   assert.equal(writes[0].input.local_actor,writes[1].input.local_actor);
-  assert.equal((await f.invoke('ra_control',{action:'create_file',computer_id:direct,params})).error,'invalid_peer_invocation');
+  assert.equal((await f.invoke('rd_control',{action:'create_file',computer_id:direct,params})).error,'invalid_peer_invocation');
 });
 
 
@@ -163,16 +163,16 @@ test('scoped peer files use their own absolute path while the local Worker can d
   const { boundedFusionPeerGrants } = await import('../../server/fusion/control.mjs');
   const f = fixture('write', undefined, false, peerGrants => boundedFusionPeerGrants({ peerGrants },
     { [hub]: { access: 'read', paths: ['/srv/authorized/input'] } }));
-  const discovery = await f.invoke('ra_read', { action: 'list_nodes' });
+  const discovery = await f.invoke('rd_read', { action: 'list_nodes' });
   assert.deepEqual(discovery.nodes[0].paths, ['/srv/authorized/input']);
   assert.equal(discovery.nodes[0].effective_access, 'read');
-  const read = file => f.invoke('ra_read', { target: hub, action: 'read_file', params: { path: file } });
+  const read = file => f.invoke('rd_read', { target: hub, action: 'read_file', params: { path: file } });
   assert.equal((await read('/srv/authorized/input/proof.txt')).state, 'SUCCEEDED');
   assert.equal((await read('/srv/authorized/input-neighbor/proof.txt')).error, 'fusion_peer_path_denied');
   assert.equal((await read('/srv/authorized/input/../proof.txt')).error, 'fusion_peer_path_denied');
   assert.equal((await read('proof.txt')).error, 'fusion_peer_path_denied');
-  assert.equal((await f.invoke('ra_read', { target: hub, action: 'read_task_output' })).error, 'fusion_peer_scoped_files_only');
-  assert.equal((await f.invoke('ra_control', { target: hub, action: 'run_command' })).error, 'fusion_peer_scoped_files_only');
+  assert.equal((await f.invoke('rd_read', { target: hub, action: 'read_task_output' })).error, 'fusion_peer_scoped_files_only');
+  assert.equal((await f.invoke('rd_control', { target: hub, action: 'run_command' })).error, 'fusion_peer_scoped_files_only');
   assert.deepEqual(f.calls.map(({input}) => input.action), ['list_nodes', 'read_file']);
 });
 
@@ -180,7 +180,7 @@ test('an explicit peer grant is independent from native local read access', asyn
   const { boundedFusionPeerGrants } = await import('../../server/fusion/control.mjs');
   const f = fixture('read', undefined, false, peerGrants => boundedFusionPeerGrants({ peerGrants },
     { [direct]: { access: 'write' } }));
-  const granted = await f.invoke('ra_control', { target: direct, action: 'create_file',
+  const granted = await f.invoke('rd_control', { target: direct, action: 'create_file',
     params: { client_request_id: 'independent-write', path: 'peer.txt', content: 'fixture' } });
   assert.equal(granted.state, 'UNKNOWN');
   assert.equal(f.calls[0].scope, 'ra:read ra:control');
@@ -198,10 +198,10 @@ test('peer validation identifies the tool envelope or missing target without dis
     [{ action: 'list_files', target: direct, params: '.' }, 'arguments.params', 'object_required'],
     [{ action: 'help', target: direct }, 'arguments.action', 'unsupported_action'],
   ]) {
-    const result = await f.invoke('ra_read', args);
+    const result = await f.invoke('rd_read', args);
     assert.equal(result.error, 'invalid_peer_invocation');
     assert.deepEqual(result.diagnostic, { field, cause });
   }
   assert.equal(f.calls.length, 0);
-  assert.equal((await f.invoke('ra_read', { action: 'list_files', target: 'direct', params: { path: '.' } })).state, 'SUCCEEDED');
+  assert.equal((await f.invoke('rd_read', { action: 'list_files', target: 'direct', params: { path: '.' } })).state, 'SUCCEEDED');
 });

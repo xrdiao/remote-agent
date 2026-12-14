@@ -1,9 +1,9 @@
 import path from 'node:path';
 import { hubDigest } from './protocol.mjs';
-import { createMcpEvents, FUSION_MAIN_TERMINAL } from '../integrations/ra-mcp/events.mjs';
+import { createMcpEvents, FUSION_MAIN_TERMINAL, TASK_TERMINALS } from '../integrations/ra-mcp/events.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 
-const subscriptionNames = new Set(['feedback.batch_ready', 'feedback.resolved', FUSION_MAIN_TERMINAL]);
+const subscriptionNames = new Set(['feedback.batch_ready', 'feedback.resolved', FUSION_MAIN_TERMINAL, ...TASK_TERMINALS]);
 const sourceNames = new Set([...subscriptionNames, 'feedback.received']);
 
 export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery }) {
@@ -11,14 +11,17 @@ export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery
   const byCursor = new Map();
   let consumer, oldest = 1, trimming;
   const isWebhookEvent = event => event.type === 'task_event' && sourceNames.has(event.data?.name)
+    && (!TASK_TERMINALS.includes(event.data.name) || (!event.data.run_id && !event.data.attempt_id
+      && event.data.name === 'task.' + event.data.state))
     && event.source_key && event.data.hub_event_owner && event.data.project_path
     && event.data.app && Number.isSafeInteger(event.data.at);
   const scopeKey = (node, task) => JSON.stringify([node, task]);
   const remember = event => {
     const data = event.data;
     const fusion = data.name === FUSION_MAIN_TERMINAL;
-    const task = { owner: data.hub_event_owner, reporter: data.hub_event_owner, source: fusion ? 'fusion' : 'feedback',
-      taskId: data.task_id, name: data.name, state: data.state, occurrence: fusion ? data.attempt_id : data.name,
+    const source = fusion ? 'fusion' : TASK_TERMINALS.includes(data.name) ? 'mcp' : 'feedback';
+    const task = { owner: data.hub_event_owner, reporter: data.hub_event_owner, source,
+      taskId: data.task_id, name: data.name, state: data.state, occurrence: fusion ? data.attempt_id : source === 'mcp' ? data.state : data.name,
       summary: data.summary, app: data.app, project: data.project_path, at: data.at, sourceKey: event.source_key,
       computerId: event.computer_id, cursor: event.event_seq, ...(fusion && { runId: data.run_id, attemptId: data.attempt_id }) };
     const key = scopeKey(task.computerId, task.taskId);
@@ -97,6 +100,21 @@ export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery
     },
     eventFeed: {
       names: subscriptionNames,
+      async authorizeTask(access, { target, task_id }, options) {
+        await loaded;
+        await trim();
+        const owner = access.device.id;
+        const node = store.computer(target);
+        if (!node?.public) return false;
+        // Retained signed records work offline. A live read covers the interval before first ingestion.
+        const retained = records.get(scopeKey(target, task_id));
+        if ([...(retained?.values() ?? [])].some(task => task.source === 'mcp'
+          && task.owner === owner && task.sourceKey === hubDigest(node.public))) return true;
+        const result = toolPayload(await router.dispatch(access, 'ra_read', {
+          action: 'get_task', target, params: { task_id },
+        }, options));
+        return result?.task_id === task_id && Boolean(result.app && result.state);
+      },
       async authorizeFusionWork(access, filters, options) {
         await loaded;
         await trim();

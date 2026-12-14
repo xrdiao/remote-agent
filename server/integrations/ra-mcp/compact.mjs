@@ -119,27 +119,30 @@ const forwardableAction = action => isDesktopAction(action) && !actionPolicy(act
   && !eventActions.has(action) && !relayWideReads.has(action);
 
 const signatures = {
-  list_nodes: 'list_nodes(app?, online?, effective_access?) finds eligible computers.',
-  list_app_capabilities: 'list_app_capabilities(app?, include_models?, settings_check?) checks readiness, slots and requested native settings.',
-  list_files: 'list_files(path) lists files.', read_file: 'read_file(path) returns text and sha256.',
-  list_tasks: 'list_tasks(app?, project_path?, project_match?, limit?, cursor?) finds tasks.',
-  list_sessions: 'list_sessions(app?, workspace?, limit?, cursor?) finds reusable sessions.',
-  read_session: 'read_session(session_id, view?, kind?) reads an exact session. kind is required for view=settings.',
-  fusion_status: 'fusion_status(work_id, wait_ms?) reads work_status and work_phase. run_status describes the whole run. Supply target if unindexed.',
-  get_task: 'get_task(task_id, if_version?, wait_ms?) reads a task and its next step.',
-  operation_status: 'operation_status(operation_id or action+client_request_id, if_version?, wait_ms?) reads the original receipt.',
-  send_message: 'send_message(session_id, message, when?) sends to an exact session.',
-  run_command: 'run_command(cwd, command, timeout_ms?) runs a short command.',
-  submit_task: 'submit_task(prompt, session_id or continue_task_id or app+project_path) reuses a matching session by default.',
-  create_file: 'create_file(path, content) creates exclusively.',
-  save_file: 'save_file(path, content, expected_sha256) replaces a checked version.',
-  patch_file: 'patch_file(path, old_text, new_text, expected_sha256) edits a checked version.',
-  transfer_file: 'transfer_file(source_computer_id, source_path, destination_path) copies to the selected receiver.',
-  feedback: 'feedback(description) optionally reports real RD friction as encountered. RD links recent operations and the current build.',
+  list_nodes: 'list_nodes(app?,online?,effective_access?)',
+  list_app_capabilities: 'list_app_capabilities(app?,include_models?,settings_check?) includes slots',
+  list_files: 'list_files(path)', read_file: 'read_file(path,start_line?,end_line?,if_sha256?)',
+  list_tasks: 'list_tasks(app?,project_path?,state?,cursor?)',
+  list_sessions: 'list_sessions(app?,workspace?,cursor?)',
+  read_session: 'read_session(session_id,view?,kind?)',
+  fusion_status: 'fusion_status(work_id,wait_ms?)',
+  get_task: 'get_task(task_id,if_version?,wait_ms?)',
+  read_task_output: 'read_task_output(task_id,if_version?)',
+  operation_status: 'operation_status(operation_id or action+client_request_id,if_version?,wait_ms?)',
+  mail_wait: 'mail_wait(mailbox?,if_version?,wait_ms?)',
+  send_message: 'send_message(session_id,message,when?)',
+  run_command: 'run_command(cwd,command,timeout_ms?)',
+  submit_task: 'submit_task(prompt,session_id or continue_task_id or app+project_path) defaults to reuse',
+  fusion_submit: 'fusion_submit(prompt,project_path or run_id or work_id,batch.tasks=[{goal}]?)',
+  fusion_update: 'fusion_update(run_id,op,work_id?)',
+  mail_send: 'mail_send(to or reply_to_message_id,kind,body) accepts task:<id> and work:<id>',
+  worker_result: 'worker_result(task_id,dispatch_id,status,summary?)',
+  create_file: 'create_file(path,content)',
+  save_file: 'save_file(path,content,expected_sha256)',
+  patch_file: 'patch_file(path,old_text,new_text,expected_sha256)',
+  transfer_file: 'transfer_file(source_computer_id,source_path,destination_path) on receiver',
+  feedback: 'feedback(description) optional',
 };
-const quickActions = ['list_nodes', 'list_app_capabilities', 'list_files', 'read_file', 'list_tasks', 'list_sessions',
-  'get_task', 'operation_status', 'read_session', 'fusion_status', 'send_message', 'submit_task', 'run_command', 'create_file', 'save_file', 'patch_file', 'transfer_file', 'feedback'];
-
 
 function toolDefinitions(topology, includeEvents = false, includePhones = topology === 'relay', hostActions) {
   return [true, false].map(readOnlyHint => {
@@ -149,10 +152,10 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       && (topology === 'hub' || process.platform === 'linux' || !actionPolicy(action).transfer));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = [!readOnlyHint && 'Put a stable client_request_id in params for writes.',
-      ...quickActions.filter(action => actions.includes(action)).map(action => signatures[action]),
+      Object.keys(signatures).filter(action => actions.includes(action)).map(action => signatures[action]).join(', '),
       topology === 'hub' && actions.includes('feedback') && 'Omit target for feedback when one authorized maintainer is available.',
-      readOnlyHint ? 'For in-progress work, follow next_call to wait for changes (up to 25000 ms). Use describe with params.action for other actions.'
-        : 'Use ra_read describe with params.action for other actions. On UNKNOWN keep the original request ID.']
+      readOnlyHint ? 'Follow next_call (wait_ms ≤25000). For help use describe with params.action.'
+        : 'On UNKNOWN recover the original request via operation_status.']
       .filter(Boolean).join(' ');
     return {
       name: readOnlyHint ? 'ra_read' : 'ra_control',
@@ -193,7 +196,8 @@ function addressingForTools(tools) {
 function recipeTarget(entry, params, tools) {
   const surface = addressingForTools(tools);
   if (surface === addressing.relay || entry.execution === 'hub' || entry.action === 'describe') return {};
-  if (surface === addressing.hub && (params.task_id || params.continue_task_id || params.session_id || entry.action === 'operation_status')) return {};
+  if (surface === addressing.hub && (params.task_id || params.continue_task_id || params.session_id
+    || params.work_id || params.run_id || entry.action === 'operation_status')) return {};
   return { target: '<target from list_nodes>' };
 }
 
@@ -206,7 +210,7 @@ export const mcpGuidance = tools => addressingForTools(tools).guidance + '\n' +
   (tools.some(tool => tool.inputSchema.properties.action.enum.includes('submit_task')) ? RA_MCP_GUIDANCE
     : 'Use list_devices for the paired root and describe for supported actions. Recover uncertain writes by the original request ID.')
   + (tools.some(tool => tool.inputSchema.properties.action.enum.includes('feedback'))
-    ? '\nIf real RD friction comes up during your task, feedback is available in ra_control. Reporting is optional; continue your task.' : '');
+    ? '\nOptional ra_control feedback records RD friction.' : '');
 
 const scopes = value => String(value || '').split(/\s+/);
 export const hasControl = scope => scopes(scope).includes('ra:control');

@@ -181,20 +181,26 @@ impl Store {
 
     fn send_agent_message(&self, actor: &Value, from: &Value, input: &Value) -> Result<Value> {
         let sender = field(from, "id")?;
-        let recipient = field(input, "to_agent_id")?;
+        // Resolve replies inside the same transaction as the receipt and insertion.
+        let reply = input["reply_to_message_id"].as_str();
+        let original;
+        let recipient = if let Some(reply_id) = reply {
+            original = self.get("SELECT sender FROM agent_messages WHERE id=? AND recipient=?",
+                params![reply_id, sender])?;
+            let peer = original["sender"].as_str().ok_or(Error::Code("agent_message_not_found"))?;
+            if input["to_agent_id"].as_str().is_some_and(|id| id != peer) {
+                return Err(Error::Code("agent_message_not_found"));
+            }
+            peer
+        } else {
+            field(input, "to_agent_id")?
+        };
         let to = self.get("SELECT * FROM agent_mailboxes WHERE id=?", [recipient])?;
         if to.is_null() || !self.mailbox_contact(actor, from, &to)? {
             return Err(MISSING);
         }
         if to["retired_at"].is_number() {
             return Err(Error::Code("agent_session_retired"));
-        }
-        let reply = input["reply_to_message_id"].as_str();
-        if let Some(reply_id) = reply {
-            if self.get("SELECT id FROM agent_messages WHERE id=? AND sender=? AND recipient=?",
-                params![reply_id, recipient, sender])?.is_null() {
-                return Err(Error::Code("agent_message_not_found"));
-            }
         }
         let id = uuid::Uuid::new_v4().to_string();
         self.run("INSERT INTO agent_messages (id, sender, recipient, reply_to, body, stored_at) VALUES (?, ?, ?, ?, ?, ?)",

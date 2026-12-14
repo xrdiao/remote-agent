@@ -17,6 +17,19 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
          ) STRICT;
          CREATE INDEX IF NOT EXISTS mail_unread ON mail_inbox(recipient,seq) WHERE read_at IS NULL;",
     )?;
+    // Older ledgers can predate either wake column. The caller owns the migration transaction.
+    for (column, sql) in [
+        ("wake_turn", "ALTER TABLE mail_inbox ADD COLUMN wake_turn TEXT"),
+        ("wake_after", "ALTER TABLE mail_inbox ADD COLUMN wake_after INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let present: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_inbox') WHERE name=?1)",
+            [column], |row| row.get(0),
+        )?;
+        if !present {
+            db.execute_batch(sql)?;
+        }
+    }
     Ok(())
 }
 

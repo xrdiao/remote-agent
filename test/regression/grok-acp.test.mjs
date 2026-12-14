@@ -308,7 +308,7 @@ test('Grok Fusion injects loopback MCP at creation and reload and correlates a n
   const cli = runtime(t), provider = createGrokFusion({ runtime: cli, mcp: new FusionMcpServer() });
   const creation = { id: 'creation' }, run = { main: { creations: [creation] }, bindings: [] };
   const agent = { commit(state, edit) { return edit(state); } };
-  const spec = { role: 'main', root, tools: [{ name: 'ra_fusion', inputSchema: { type: 'object' } }], instructions: 'fixture' };
+  const spec = { role: 'main', root, tools: [{ name: 'rd_fusion', inputSchema: { type: 'object' } }], instructions: 'fixture' };
   const native = await provider.create(agent, null, spec, run, creation);
   assert(creation.mcp?.port);
   const row = { id: 'main', project: { root }, role: 'main', threadId: native.threadId, mcp: creation.mcp };

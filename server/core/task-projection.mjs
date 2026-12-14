@@ -142,6 +142,8 @@ export function taskNextAction(row, waitingReason, nativeObservedAt) {
       ? 'native_session_isolated' : 'native_outcome_unconfirmed'), recovery,
       next_action: recovery.status === 'native_check_possible' ? 'get_task' : 'review_unconfirmed_task' };
   }
+  if (row.state === 'FAILED' && row.worker_native_state === 'COMPLETED' && row.worker_result?.source === 'fallback')
+    return { result_evidence: 'worker_report_missing', next_action: 'verify_task_output' };
   if (row.worker_task_status === 'retryable') return { next_action: 'retry_task' };
   if (row.gate_pending) return { waiting_reason: 'gate_pending', next_action: 'gate_status' };
   if (row.state === 'QUEUED') {

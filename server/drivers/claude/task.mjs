@@ -5,7 +5,7 @@ import { claudeCode, claudeDirectory } from './state.mjs';
 import { claudeSettings } from './settings.mjs';
 import { claudeDriver, createClaudeDriver } from './driver.mjs';
 import { beginNativeAppend, readMcpNativeAppend,
-  updateNativeAppend } from './queue.mjs';
+  readQueueCancellation, updateNativeAppend } from './queue.mjs';
 import { CLAUDE_AUTH_FAILURE, contentText, matchesUser, UUID } from './protocol.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../agent/task-adapter.mjs';
 import { CLAUDE_PROJECT_EDITS, appApprovalModes } from '../../agent/new-task-approval.mjs';
@@ -519,6 +519,7 @@ export function createClaudeTaskAdapter(definition, {
       });
       return { ...row, queue_id: row.id, queued: row.state === 'QUEUED', thread_id: exact.threadId };
     },
+    readQueueCancellation,
     async readQueue(binding, _args, context) {
       const exact = await checked(binding, context);
       return { queue: 'ra_next_turn', items: driver.submission.readQueue(exact) };

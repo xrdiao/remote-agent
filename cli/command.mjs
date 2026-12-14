@@ -3,9 +3,9 @@ try {
   const target = new URL(origin);
   if (target.origin !== origin || extra.length || !(target.protocol === 'https:' ||
       target.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)))
-    throw Error('用法为 RA_COMMAND_TOKEN=<OAuth access token> node cli/command.mjs <Relay 或 Hub origin>，从 stdin 读取命令 JSON');
-  const token = process.env.RA_COMMAND_TOKEN;
-  if (!token || !/^[A-Za-z0-9_-]{20,160}$/.test(token)) throw Error('需要设置 RA_COMMAND_TOKEN');
+    throw Error('用法为 RD_COMMAND_TOKEN=<OAuth access token> node cli/command.mjs <Relay 或 Hub origin>，从 stdin 读取命令 JSON');
+  const token = process.env.RD_COMMAND_TOKEN ?? process.env.RA_COMMAND_TOKEN;
+  if (!token || !/^[A-Za-z0-9_-]{20,160}$/.test(token)) throw Error('需要设置 RD_COMMAND_TOKEN');
   let raw = '';
   for await (const chunk of process.stdin) {
     raw += chunk.toString();

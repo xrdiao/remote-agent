@@ -307,7 +307,7 @@ test('a running Codex controller keeps its registered backend provider through r
       return { app: 'codex', page: { id: 'backend' }, backend: 'backend', native: identity('codex', threadId) };
     },
     bindController: async (_agent, _context, _run, spec) => {
-      assert(spec.tools.some(tool => tool.name === 'ra_fusion'));
+      assert(spec.tools.some(tool => tool.name === 'rd_fusion'));
       observed.push(label + ':bind');
       return { profileReady: true };
     },
@@ -667,7 +667,7 @@ test('Codex Fusion matches a delayed write call by the original native thread an
   const active = { id: 'main-turn', status: 'inProgress', items: [] };
   const args = { action: 'create_work', title: 'fixture', goal: 'fixture goal' };
   const item = { id: 'write-call', type: 'mcpToolCall', status: 'inProgress',
-    server: 'ra-fusion', tool: 'ra_fusion', arguments: args };
+    server: 'ra-fusion', tool: 'rd_fusion', arguments: args };
   const thread = { id: threadId, cwd: root, turns: [active] };
   const originals = [fusionMcp.bind, codexBackend.withWriter, codexBackend.client.request, codexBackend.readNativeThread];
   let identify, reads = 0;
@@ -685,7 +685,7 @@ test('Codex Fusion matches a delayed write call by the original native thread an
     if (!params.cursor) return { data: [], nextCursor: 'second-page' };
     assert.equal(params.cursor, 'second-page');
     return { data: [{ name: 'ra-fusion', runtimeStatus: 'connected',
-      tools: { ra_fusion: { name: 'ra_fusion' }, ra_fusion_read: { name: 'ra_fusion_read' } } }], nextCursor: null };
+      tools: { rd_fusion: { name: 'rd_fusion' }, rd_fusion_read: { name: 'rd_fusion_read' } } }], nextCursor: null };
   };
   codexBackend.readNativeThread = async id => {
     assert.equal(id, threadId);
@@ -699,7 +699,7 @@ test('Codex Fusion matches a delayed write call by the original native thread an
     const request = await identify({ tool: item.tool, arguments: args });
     assert.equal(reads, 1);
     assert.deepEqual(request, { id: 'write-call', params: { threadId, turnId: 'main-turn',
-      callId: 'write-call', tool: 'ra_fusion', arguments: args } });
+      callId: 'write-call', tool: 'rd_fusion', arguments: args } });
     codexBackend.readNativeThread = async () => ({ ...thread, turns: [{ ...active, id: 'replacement', items: [item] }] });
     await assert.rejects(identify({ tool: item.tool, arguments: args }), /原生轮次已切换/);
   } finally {

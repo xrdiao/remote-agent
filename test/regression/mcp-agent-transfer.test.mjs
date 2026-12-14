@@ -1513,6 +1513,39 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     t.diagnostic(JSON.stringify({ thread, direct: sent.operation_id, continued: done.task_id }));
   });
 
+  await t.test('Hub transfer pauses on a lost lease reply and resumes its original checkpoint', async () => {
+    await source.call('gatePacket', 9);
+    const params = { ...intent('large.dat', 'hub-lease-resume.dat'), client_request_id: randomUUID() };
+    const accepted = await invoke(control('transfer_file', params));
+    assert(accepted.operation_id, JSON.stringify(accepted));
+    await source.event('packet-gated');
+    assert.equal((await target.call('status', accepted.operation_id)).offset, 8 * MiB);
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (raw, ...rest) {
+      if (typeof raw === 'string' && JSON.parse(raw).type === 'authority_result') return;
+      return send.call(this, raw, ...rest);
+    };
+    try {
+      await setNode(dst.id, { tags: ['lease-renewal-fixture'] });
+      await delay(100);
+      await source.call('releasePacket');
+      const paused = await state(accepted.operation_id, 'PAUSED');
+      assert(paused.offset >= 8 * MiB && paused.offset < large.length);
+      assert.equal(paused.diagnostic.cause, 'receiver_authority_unconfirmed');
+      assert.equal(fs.existsSync(targetFile('hub-lease-resume.dat')), false);
+    } finally {
+      WebSocket.prototype.send = send;
+      await source.call('releasePacket');
+    }
+    const resumed = await invoke(control('manage_transfer', {
+      action: 'resume', transfer_id: accepted.operation_id, client_request_id: 'hub-resume-original-lease',
+    }));
+    assert.ok(resumed.operation_id, JSON.stringify(resumed));
+    const done = await readStatus(invoke, accepted.operation_id, 'COMPLETED');
+    assert.equal(done.current_transfer.sha256, sha(large));
+    readBack('hub-lease-resume.dat', large);
+  });
+
   await t.test('Hub manage_transfer cancels an in-flight Hub transfer and retains its original receipt', async () => {
     await source.call('gatePacket', 9);
     const params = { ...intent('large.dat', 'hub-cancel.dat'), client_request_id: randomUUID() };

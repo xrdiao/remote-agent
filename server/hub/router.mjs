@@ -1,3 +1,4 @@
+import { TASK_TERMINALS } from '../integrations/ra-mcp/events.mjs';
 import { retiredAction, pendingCallback, callbackDelivery } from '../integrations/ra-mcp/action-guidance.mjs';
 import { expandSessionId } from '../integrations/ra-mcp/session-id.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
@@ -28,7 +29,10 @@ const stableOrder = value => Array.isArray(value) ? value.map(stableOrder) : hub
 export const hubToolDefinitions = relayForwardingDefinitions.map(tool => {
   const reading = tool.name === 'ra_read';
   const { properties } = tool.inputSchema;
-  return { ...tool, inputSchema: { ...tool.inputSchema, properties: {
+  const nativeHelp = reading
+    ? ' Hub pull_events(id,cursor?,wait_ms?). With agent_id+session_key use read_inbox(after_cursor?,wait_ms?).'
+    : ' Hub update_event_subscription(op=subscribe,task_id,replay=retained). With agent_id+session_key use send_agent_message(body,to_agent_id or reply_to_message_id).';
+  return { ...tool, description: tool.description + nativeHelp, inputSchema: { ...tool.inputSchema, properties: {
     ...properties, action: { type: 'string',
       enum: [...properties.action.enum.filter(action => !['list_cluster_overview', 'list_nodes'].includes(action)),
         ...(reading ? nativeReads : nativeWrites)] },
@@ -278,8 +282,16 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (!peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });
       if (!peer.capabilities.canonical_write) return existing ? unconfirmed(existing.op) : forwardingFailure('target_contract_refresh_required', 'The target has not advertised the canonical-write contract. Refresh its Hub node details and update/reconnect the target Relay before retrying with the same request identity.');
       const preflight = await peer.request({ type: 'canonical_write', tool: name, arguments: { action, params } }, actor, 'invoke', signal);
-      if (!authorized() || !preflight || connection(computer) !== peer)
-        return existing ? unconfirmed(existing.op) : forwardingFailure('device_disconnected', 'The target disconnected during preflight. Refresh its Hub node status; no new request identity should be created.');
+      if (!authorized() || !preflight || connection(computer) !== peer) {
+        if (existing) return unconfirmed(existing.op);
+        const disconnected = connection(computer) !== peer;
+        const error = disconnected ? 'device_disconnected' : currentDenial() ?? 'preflight_unconfirmed';
+        return packet({ error, preflight_rejected: true,
+          diagnostic: { stage: 'canonical_preflight', cause: disconnected ? 'connection_changed' : error },
+          hint: 'The execution request never reached the target. Keep the same client_request_id if retrying after reconnecting and checking the original receipt.',
+          next_call: { name: 'ra_read', arguments: { action: 'operation_status', target: computer,
+            params: { action, client_request_id: request } } } });
+      }
       if (preflight.result?.isError) {
         const result = preflight.result;
         const id = generatedOperationId(result, action);
@@ -426,6 +438,11 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (deniedAfterJournal) return deniedAfterJournal;
     if (unapplied) return withRecoveryTarget(packet({ ...result, state: 'FAILED', preflight_rejected: true }), computer);
     let projected = response.result;
+    if (!fromPeer && ['submit_task', 'retry_task'].includes(action === 'operation_status' ? result?.operation : action)
+        && result?.task_id && !result.unchanged)
+      projected = packet({ ...result, ...pendingCallback, terminal_subscription: {
+        events: TASK_TERMINALS, params: { target: computer, task_id: result.task_id, replay: 'retained' },
+      } });
     if (validOperationId(workId) && validOperationId(fusion?.run_id)) projected = packet({ ...result,
       ...pendingCallback,
       ...(!result.next_call && !result.result?.next_call && { next_call: { name: 'ra_read', arguments: {
@@ -634,7 +651,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         return event.type !== mailboxEvent && event.type !== channelNoticeEvent && Boolean(current) && !nodeAccess(current, store.computer(event.computer_id), 'read',
           { historical: true, sourceKey: event.source_key });
       };
-      return packet(await events.pull({ cursor, wait_ms, signal: options.signal,
+      const page = await events.pull({ cursor, wait_ms, signal: options.signal,
         currentPolicy,
         authorized: async () => owns(await control.subscription(row.id)) && options.authorized() && Boolean(accessFor(access)),
         visible: async event => {
@@ -646,7 +663,18 @@ export function createHubRouter(store, connection, changed = () => {}, authority
           return currentPolicy(event)
             && (!task || actor.role === 'owner' || (owner === undefined ? legacyOwner : owner === receiptOwner(actor)));
         },
-      }));
+      });
+      if (page.error) return packet(page);
+      if (page.truncated) return packet({ ...page, hint: 'Event history gap. Check tracked IDs with get_task or fusion_status before ACK.' });
+      const last = page.events.at(-1);
+      if (last && TASK_TERMINALS.includes(last.data.name) && !last.data.run_id
+        && page.events.every(e => e.computer_id === last.computer_id && e.data.task_id === last.data.task_id))
+        return packet({ ...page, next_call: { name: 'ra_read', arguments: {
+          action: 'get_task', target: last.computer_id, params: { task_id: last.data.task_id },
+        } } });
+      return packet(page.events.length ? page : { ...page, next_call: { name: 'ra_read', arguments: {
+        action: 'pull_events', params: { id: row.id, cursor: page.cursor, wait_ms: 25000 },
+      } } });
     }
     if (!selected && ['list_tasks', 'list_sessions', 'list_app_capabilities'].includes(action)) {
       const capabilities = action === 'list_app_capabilities';
@@ -685,8 +713,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     const mailTask = action.startsWith('mail_') && [params.to, params.mailbox]
       .find(address => typeof address === 'string' && address.startsWith('task:'))?.slice(5);
     const taskId = action === 'submit_task' ? params.continue_task_id
-      : mailTask || (['gate_create', 'gate_status', 'get_task', 'read_task_output', 'approve_task', 'cancel_task', 'retry_task'].includes(action) && params.task_id);
-    const fusionRef = ['fusion_status', 'gate_create', 'gate_status'].includes(action) && (params.work_id ?? params.run_id);
+      : mailTask || (['worker_result', 'task_abandon', 'gate_create', 'gate_status', 'get_task', 'read_task_output', 'approve_task', 'cancel_task', 'retry_task'].includes(action) && params.task_id);
+    const fusionRef = ['fusion_status', 'fusion_submit', 'fusion_update', 'gate_create', 'gate_status'].includes(action) && (params.work_id ?? params.run_id);
     if (typeof taskId === 'string' || !selected && validOperationId(fusionRef))
       routed = (await store.taskTargets(taskId || fusionRef)).map(row => row.computer_id);
     if (action === 'mail_status' && validHubRequestId(params.client_request_id)) {

@@ -13,6 +13,8 @@
 
 ## 专项方案与历史归档
 
+- [Core 阶段验收归档](history/core-phase-index.md)
+
 驱动契约见 [外部协议](refactor/external-contracts.md)，历史迁移见 [原生驱动方案](refactor/native-driver-plan.md) 和 [驱动进度](refactor/native-driver-progress.md)。以下方案保留设计历史，当前范围以 [交接](../HANDOFF.md) 为准。
 
 - [Phase 2 / Phase 3 方案](history/phase2-phase3-final-plan.md)

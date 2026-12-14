@@ -1119,7 +1119,9 @@ async function ovSend(key, act, extra, ok) {
 async function ovSessionRequest(r, action, extra = {}) {
   const entry = ovList.find(e => e.id === r.comp), route = '/api/overview/session';
   if (r.workspace && r.threadId && !r.host && !r.dormant && ['rename', 'archive', 'delete', 'close'].includes(action)) {
-    const params = { app: r.app, project_path: r.workspace, ...(r.windowId && { window_id: r.windowId }), thread_id: r.threadId,
+    // Project-backed tabs use the workspace path as a UI key, not a native window ID.
+    const params = { app: r.app, project_path: r.workspace, thread_id: r.threadId,
+      ...(r.windowId && r.windowId !== r.workspace && { window_id: r.windowId }),
       action, ...(extra.name && { name: extra.name }) };
     const key = 'overview-command:' + JSON.stringify([r.comp, entry.c.device, params]);
     const original = sessionStorage.getItem(key);

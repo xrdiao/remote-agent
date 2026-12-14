@@ -65,7 +65,7 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
   const u=new URL(issuer),resource=issuer+'/mcp';
   if(u.origin!==issuer || u.pathname!=='/' ||
      !(u.protocol==='https:'||u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname)))
-    throw Error('RA_MCP_PUBLIC_URL must be HTTPS origin (or local QA)');
+    throw Error('RD_MCP_PUBLIC_URL must be HTTPS origin (or local QA)');
   const store=path.join(storeDir,'ra-mcp-oauth.json'),transactions=new Map(),rates=new Map();
   const diagnoseAuthorize = pairing ? () => {} : authorizeDiagnostics();
   const findSubject = pairing?.subject ?? device;

@@ -115,7 +115,7 @@ export function gate(report, required) {
 export async function runSuite({ transport, report, journal, persist, timeoutMs, phase, bootId, pollMs = 1000 }) {
   let deadline;
   const left = () => Math.max(1, deadline - Date.now());
-  const read = (action, params = {}) => transport.call('ra_read', action, params, Math.min(left(), 55_000));
+  const read = (action, params = {}) => transport.call('rd_read', action, params, Math.min(left(), 55_000));
   function value(row, fallback) {
     if (!row?.mcp_error) return row;
     const code = reason(row, fallback);
@@ -154,7 +154,7 @@ export async function runSuite({ transport, report, journal, persist, timeoutMs,
     }
     let row;
     if (!existing) {
-      try { row = await transport.call('ra_control', action, request, Math.min(left(), 50_000)); }
+      try { row = await transport.call('rd_control', action, request, Math.min(left(), 50_000)); }
       catch { /* An interrupted request can still have a recorded operation. */ }
       if (row?.operation_id) {
         entry.receipt = receipt(row);

@@ -319,6 +319,11 @@ impl Core {
                     let input = params.clone();
                     self.with_ledger(false, move |_, ledger| {
                         let method = wire::required(&input["authority"], "action")?;
+                        // Checkpointed sends can be withdrawn before a native message exists.
+                        if observation["occupancy"] == "queue_cancelled" && request["task"]["native_queued"] == true {
+                            ledger.settle_task_occupancy(None, &input, Some(&request), &observation)?;
+                            return Ok(());
+                        }
                         ledger.record_observation(Authority::read(method, &input)?, &request["task"], &observation)
                     }).await?;
                 }

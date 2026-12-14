@@ -14,7 +14,7 @@ const {build}=read('version.json'), folder=path.join(root,'versions',build);
 if(!/^v[0-9]+(?:[.][0-9]+){2,3}$/.test(build))throw Error('版本格式异常');
 const [action='open',...args]=process.argv.slice(2);
 process.umask(0o077);
-for(const name of Object.keys(process.env))if(/^(RA_|CR_|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE|GH_TOKEN|GITHUB_TOKEN)/i.test(name)&&!/^RA_(CLAUDE|AGY|CURSOR|DEVIN)_BIN$/.test(name))delete process.env[name];
+for(const name of Object.keys(process.env))if(/^(RD_|RA_|CR_|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE|GH_TOKEN|GITHUB_TOKEN)/i.test(name)&&!/^RA_(CLAUDE|AGY|CURSOR|DEVIN)_BIN$/.test(name))delete process.env[name];
 process.env.PATH=path.join(here,'bin')+path.delimiter+process.env.PATH;
 const options=['--experimental-vm-modules','--no-lazy','--no-flush-bytecode','--no-warnings'];
 function atomic(file,value){
@@ -111,7 +111,7 @@ async function start(){
   config.mcp={...config.mcp,workspaceRoot:cfg.workspace};
   atomic(conf,JSON.stringify(config));
   const url=cfg.url==='quick'?await tunnel(local):cfg.url==='local'?local:cfg.url;
-  Object.assign(process.env,{HOST:'127.0.0.1',PORT:String(cfg.port),RA_MCP_PUBLIC_URL:url});
+  Object.assign(process.env,{HOST:'127.0.0.1',PORT:String(cfg.port),RD_MCP_PUBLIC_URL:url});
   await import('../server/daemon.mjs');
   for(let i=0;i<60;i++){
     if(await fetch(local+'/url.json').then(r=>r.ok).catch(()=>false))break;

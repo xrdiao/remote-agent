@@ -1,8 +1,8 @@
 # 阶段 B3 · 独立 Task 账本与统一席位
 
-> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](core-unify.md) 与 [驱动接入](adding-an-app.md)。
+> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](../refactor/core-unify.md) 与 [驱动接入](../refactor/adding-an-app.md)。
 
-> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+> 历史阶段记录。当前运行边界见 [Core 统一](../refactor/core-unify.md) 和 [内核契约](../refactor/kernel-contract.md)。
 
 候选分支为 `refactor/kernel-phase-b3`，基于 B2 灰度交接 `1f59358e`。首版已在 lihe 隔离环境验证。lihe、NUC 正式均保留 B3。灰度和回退见 [B3 正式灰度](kernel-phase-b3-formal-gray.md)，手机 Web 和第二台机器验收见 [B3 收尾](kernel-phase-b3-closeout.md)。首版产品 SHA-256 为 `87b626aaf58a55ad92d290d7518b1ab7abe5bd7aca0b6953931e7f1bceea06bd`。
 

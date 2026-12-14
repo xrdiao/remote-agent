@@ -10,7 +10,7 @@ import { actionPolicy, taskReceiptActions } from './schemas.mjs';
 export { taskReceiptActions as taskWrites };
 const pick = (row, keys) => Object.fromEntries(keys.filter(key => row[key] !== undefined && row[key] !== '' && row[key] !== null)
   .map(key => [key, row[key]]));
-const taskKeys = ['task_id', 'dispatch_id', 'worker_result', 'worker_native_state', 'worker_task_status', 'worker_abandoned_at', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
+const taskKeys = ['task_id', 'dispatch_id', 'worker_result', 'worker_native_state', 'worker_task_status', 'worker_abandoned_at', 'result_evidence', 'app', 'project', 'state', 'phase', 'retry_of', 'updated', 'waiting_reason', 'next_action',
   'recovery', 'setting_feedback', 'archived'];
 const statusKeys = [...taskKeys, 'worker_health', 'gate_pending', 'approval_policy', 'isolated_workspace', 'integration', 'project_scope', 'state_source', 'state_observed_at', 'approval_blocker', 'approval_response',
   'cancel_requested', 'cancel_waiting', 'next_call', 'fresh', 'freshness_reason', 'suggested_wait_ms', 'timed_out', 'output_preview', 'kernel_available'];

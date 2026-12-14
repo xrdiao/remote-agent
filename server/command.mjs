@@ -1,4 +1,4 @@
-import { toolPayload, toolResult } from '../lib/mcp-tool-result.mjs';
+import { toolPayload, toolResult, publicResult } from '../lib/mcp-tool-result.mjs';
 import { needsTotp, listDevices } from '../lib/auth.mjs';
 import { dispatchCompact, relayToolDefinitions } from './integrations/ra-mcp/compact.mjs';
 import { json, readBody, verifyBufferedBody } from './http/static.mjs';
@@ -49,7 +49,7 @@ export async function commandHttp(req, res, { auth, dispatch, oauthDispatch = di
     const command = JSON.parse(await readBody(req, 224 * 1024));
     const result = await (oauth ? oauthDispatch : dispatch)(access, command, { authorized: () => live() && !cancellation.signal.aborted,
       authorizeBackground: background, signal: cancellation.signal });
-    if (!res.destroyed) return json(req, res, 200, toolPayload(result));
+    if (!res.destroyed) return json(req, res, 200, toolPayload(publicResult(result, command.action === 'describe')));
   } catch (error) {
     if (!res.destroyed) return json(req, res, 400, { error: error instanceof SyntaxError ? 'invalid_command' : 'command_unavailable' });
   }

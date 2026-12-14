@@ -1,20 +1,20 @@
 
-# RA 通用 Agent 通信（dev 候选）
+# RD 通用 Agent 通信（dev 候选）
 
 2026-12-12，lihe 的 `/home/lihe/atest/ra-dev`，基线 `9e624dd4`。使用现有 Hub OAuth 主体、目标读授权、Rust SQLite 写线程、幂等回执与事件日志。
 
 ## MCP 使用
 
-直接连接 Hub 的 `/mcp`，用 `ra_read` 的 `describe` 读取动作参数。通信动作按 Hub 内的会话寻址，调用时省略顶层 `target`。
+直接连接 Hub 的 `/mcp`，用 `rd_read` 的 `describe` 读取动作参数。通信动作按 Hub 内的会话寻址，调用时省略顶层 `target`。
 
 | 入口 | 动作 | 作用 |
 | --- | --- | --- |
-| `ra_control` | `register_agent` | 首次注册传 `computer_id`、`app`、`name` 和本会话独立的 32 字节随机密钥（小写十六进制）。恢复传原 `session_key` 和本次恢复的请求键即可取回同一 `agent_id`。 |
-| `ra_read` | `list_agent_sessions` | 使用自己的凭据查找活跃及近期离线会话。用 `next_after_agent_id` 翻页，空页也按返回的游标继续。`visibility=all` 可查较早离线会话。退役会话不出现在目录。 |
-| `ra_control` | `update_agent` | 设置 `name`，或用 `status` 设为 `active`、`offline` 或 `retired`。从退役恢复时显式设 `active`。 |
-| `ra_control` | `send_agent_message` | 给明确的 `to_agent_id` 存储普通文本。通过 `reply_to_message_id` 关联这两个会话之间反方向发送的消息。立即返回消息 ID、游标和存储回执。 |
-| `ra_read` | `read_inbox` | 默认读取收件箱，`direction: "outbox"` 读取发件箱和当前回执。用 `after_cursor` 正序取新消息，或用 `before_cursor` 倒序取历史。同方向翻页用 `next_cursor`。 |
-| `ra_control` | `ack_agent_message` | 收件会话明确确认 `delivered` 或 `read`。读确认同时补记投递，较晚的投递确认不会回退状态。 |
+| `rd_control` | `register_agent` | 首次注册传 `computer_id`、`app`、`name` 和本会话独立的 32 字节随机密钥（小写十六进制）。恢复传原 `session_key` 和本次恢复的请求键即可取回同一 `agent_id`。 |
+| `rd_read` | `list_agent_sessions` | 使用自己的凭据查找活跃及近期离线会话。用 `next_after_agent_id` 翻页，空页也按返回的游标继续。`visibility=all` 可查较早离线会话。退役会话不出现在目录。 |
+| `rd_control` | `update_agent` | 设置 `name`，或用 `status` 设为 `active`、`offline` 或 `retired`。从退役恢复时显式设 `active`。 |
+| `rd_control` | `send_agent_message` | 给明确的 `to_agent_id` 存储普通文本。回复时只需用 `reply_to_message_id` 指向本人收到的原消息，Hub 自动确定收件人。若同时传 `to_agent_id`，必须与原发件人一致。立即返回消息 ID、游标和存储回执。 |
+| `rd_read` | `read_inbox` | 默认读取收件箱，`direction: "outbox"` 读取发件箱和当前回执。用 `after_cursor` 正序取新消息，或用 `before_cursor` 倒序取历史。同方向翻页用 `next_cursor`。 |
+| `rd_control` | `ack_agent_message` | 收件会话明确确认 `delivered` 或 `read`。读确认同时补记投递，较晚的投递确认不会回退状态。 |
 
 每次写入传稳定的 `client_request_id`。同一会话重试同动作和参数返回原回执，重用请求键提交不同意图返回冲突。发送回执表示已存储。收件箱读取本身保持只读，投递和已读以收件会话主动确认计。应用关闭、目标 Relay 离线或 Hub 重启后，用原会话密钥继续取件。注册、发送、确认或显式设为 `active` 都会更新会话活跃时间，30 分钟无这些动作后显示离线。离线仍可收信，退役后可读取和确认旧消息，恢复后按原游标继续。注册可选传 `list_sessions` 返回的 `native_session_id`，图形按原生电脑、应用、线程、窗口和工作区关联。它是展示引用，恢复仍由原 OAuth 主体和独立会话密钥验证。
 

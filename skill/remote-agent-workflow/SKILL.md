@@ -1,9 +1,9 @@
 ---
 name: remote-agent-workflow
-description: Remote Agent 的故障诊断、开发、验收和交付。提供项目特有的证据边界、原生会话语义与维护知识；执行方式按任务自主选择。
+description: RallyDeck（RD）的故障诊断、开发、验收和交付。提供项目特有的证据边界、原生会话语义与维护知识；执行方式按任务自主选择。
 ---
 
-# Remote Agent 维护
+# RallyDeck（RD）维护
 
 以用户目标、当前授权和真实结果为准。项目长期约束见 [AGENTS.md](../../AGENTS.md)，当前状态见 [HANDOFF.md](../../HANDOFF.md)。按需读取相关内容，不规定固定预读或执行顺序。
 

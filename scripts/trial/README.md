@@ -13,6 +13,8 @@
 5. 保持启动窗口打开。将窗口显示的完整 MCP 地址（以 /mcp 结尾）复制到支持远程 MCP、OAuth 动态注册和 PKCE 的客户端，选择 OAuth，点击申请授权。在电脑端核对入口、名称和验证码，确认属于本人申请再输入 y。三分钟过期后另开终端执行下方 pair 命令。遇到未确认公网可达，先检查网络与转发。
 6. 向客户端发送「列出这台电脑的工作目录文件，再用 list_app_capabilities 查看可用 Agent」。确认目标电脑和服务可用后，可让它在已授权项目中调用指定 Agent。若显示不可用，检查原生 CLI 登录、安装位置及启动窗口的 PATH，重启后再查。原生 Agent 的订阅与权限沿用本机设置。
 
+连接后刷新 MCP 工具目录，读取使用 `rd_read`，控制使用 `rd_control`。原有 HTTP 客户端可继续调用旧名称，升级无需重新配对。若宿主只支持主动查询，用原任务 ID 和 `get_task` 接回进度。
+
 ## 再次启动与管理
 
 Windows 在用户目录的 .ra-trial 下双击 RD.cmd。Linux 用 `~/.ra-trial/RD.sh`。以下参数加在启动命令后，Windows PowerShell 示例为 `& "$HOME\.ra-trial\RD.cmd" pair`。

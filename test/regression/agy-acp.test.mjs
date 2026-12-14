@@ -486,7 +486,7 @@ test('agy Fusion Main injects a modern stdio MCP server before prompt and confir
   const provider = getFusionProvider('agy');
   const id = randomUUID(), bindingId = 'isolated-fusion-main';
   const run = { main:{ bindingId } };
-  const spec = { role:'main',root,tools:[{ name:'ra_fusion',description:'synthetic workbench tool',inputSchema:{type:'object'} }],
+  const spec = { role:'main',root,tools:[{ name:'rd_fusion',description:'synthetic workbench tool',inputSchema:{type:'object'} }],
     instructions:'synthetic workbench',beforeCreate:() => {} };
   const oldTiming = process.env.RA_TASK_TIMING;
   process.env.RA_TASK_TIMING = JSON.stringify({ fusion_tool_receipt:150 });
@@ -503,14 +503,14 @@ test('agy Fusion Main injects a modern stdio MCP server before prompt and confir
       return requests.length && requests;
     });
     assert.deepEqual(request.params, { threadId:native.threadId,turnId:id,callId:'call_13383432806311205799',
-      tool:'ra_fusion',arguments:{action:'create_work',input:'{}'} });
+      tool:'rd_fusion',arguments:{action:'create_work',input:'{}'} });
     assert.equal(await provider.toolReplyReceipt(null,context,{
-      native:request.params,nativeReceipt:{transport:'mcp',tool:'ra_fusion'},
+      native:request.params,nativeReceipt:{transport:'mcp',tool:'rd_fusion'},
     }),null);
     const result = { success:true,contentItems:[{type:'inputText',text:'isolated workbench tool result'}] };
     provider.replyTool(null,context,request,result);
     const receipt = await until(() => provider.toolReplyReceipt(null,context,{
-      native:request.params,nativeReceipt:{transport:'mcp',tool:'ra_fusion'},
+      native:request.params,nativeReceipt:{transport:'mcp',tool:'rd_fusion'},
     }));
     assert.deepEqual(receipt.result,result);
     assert.deepEqual(receipt.arguments,request.params.arguments);
@@ -546,7 +546,7 @@ test('agy PWA uses the exact bound Fusion Main tools for send and native approva
   const { routes } = AGENT_REGISTRY.agy.ui.native.headless;
   const bindingId = 'pwa-fusion-main';
   const spec = { role:'main', root, instructions:'synthetic workbench', tools:[
-    { name:'ra_fusion', description:'synthetic workbench tool', inputSchema:{ type:'object' } },
+    { name:'rd_fusion', description:'synthetic workbench tool', inputSchema:{ type:'object' } },
   ] };
   let context;
   try {

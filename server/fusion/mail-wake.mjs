@@ -22,7 +22,7 @@ export async function projectFusionMailWake({ wake_id, fusion, authority }, devi
   if (!to || to !== fusion.member || attempt.stopRequested || authorize(authority, 'fusion_submit') !== true)
     return unsupported;
   const runner = fusionRunner(run);
-  const tool = to === 'main' ? 'ra_fusion communicate, message.op=mail_read' : 'ra_fusion_collaborate op=mail_read';
+  const tool = to === 'main' ? 'rd_fusion communicate, message.op=mail_read' : 'rd_fusion_collaborate op=mail_read';
   runner.commit(next => fusionEvent(next, COLLABORATION_MESSAGE, {
     workId: work.id, to, from: 'ra', mailWake: true, kind: 'help',
     text: 'New RD mail. Use ' + tool + ' with dispatch_id=' + attempt.id

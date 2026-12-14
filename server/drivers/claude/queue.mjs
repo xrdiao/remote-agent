@@ -127,6 +127,14 @@ export function enqueueClaude(binding, id, prompt, client) {
   return rowView(store(row));
 }
 
+export function readQueueCancellation(binding, task) {
+  const id = task.native_queue_id;
+  if (!id || id !== task.native_request_id || task.transport !== binding.transportId || pending.has(id)) return null;
+  const row = load().get(id);
+  if (row?.state !== 'CANCELLED' || row.native || !row.binding || !same(row.binding, binding)) return null;
+  return { exact: true, native_queue_id: id, state: 'CANCELLED', occupancy: 'queue_cancelled' };
+}
+
 export function claudeQueueAction(binding, id, action, value) {
   const row = load().get(id);
   if (!row || !sameClaudeConversation(row.binding, binding)) throw unavailable('native_project_context_mismatch');

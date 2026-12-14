@@ -465,7 +465,7 @@ test('worker collaboration uses the bound native attempt and journals unique mes
   const channel = workerCollaborationTools({ run, binding: worker, attemptId, active: () => true });
   const call = async (tool, args, identity = native) => toolPayload(await channel.invoke({ ...identity, tool, arguments: args }));
   const tool = channel.tools[0].name;
-  assert.equal((await call('ra_fusion', { action: 'dispatch' })).error, 'fusion_collaboration_actor_out_of_scope');
+  assert.equal((await call('rd_fusion', { action: 'dispatch' })).error, 'fusion_collaboration_actor_out_of_scope');
   assert.equal((await call(tool, { op: 'read' }, { ...native, threadId: 'other-thread' })).error,
     'fusion_collaboration_actor_out_of_scope');
   const message = { op: 'send', text: 'need sample', references: ['sample.txt'], clientRequestId: 'stable-send' };

@@ -189,9 +189,9 @@ test('MCP HTTP returns command presentation data and original output as JSON and
       clientInfo: { name: 'fixture', version: '1' }, capabilities: {} });
     assert.deepEqual(init.capabilities, { tools: {} });
     const { tools } = await result('tools/list', {});
-    assert.deepEqual(tools.map(tool => tool.name), ['ra_read', 'ra_control']);
+    assert.deepEqual(tools.map(tool => tool.name), ['rd_read', 'rd_control']);
     assert(tools.every(tool => !tool._meta.ui));
-    assert.deepEqual((await result('tools/list', {}, 'read')).tools.map(tool => tool.name), ['ra_read']);
+    assert.deepEqual((await result('tools/list', {}, 'read')).tools.map(tool => tool.name), ['rd_read']);
 
     for (const [input, code] of [[{ detail: 'wide' }, 'invalid_detail'], [{ app: 'bogus' }, 'invalid_app'],
       [{ include_sessions: 'true' }, 'invalid_include_sessions']]) {

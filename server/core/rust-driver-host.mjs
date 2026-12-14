@@ -95,9 +95,9 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch, w
   }
   const assertDevice = () => getValidDevice(device.id);
   const queried = { ...identity, thread_id: task.thread_id, native_request_id: task.native_request_id };
-  if (occupancyCheck && !task.native_message_id && task.native_queued) {
+  if (method === 'driver_observe' && !task.native_message_id && task.native_queued) {
     const cancelled = await adapter.readQueueCancellation(device, task);
-    return { ...queried, ...cancelled };
+    if (occupancyCheck || cancelled?.exact) return { ...queried, ...cancelled };
   }
   if (occupancyCheck) {
     const archived = await adapter.readArchivedTaskOccupancy(device, task);

@@ -153,17 +153,17 @@ async function assertHiddenPhoneCatalog(t, options) {
   const listed = await client('tools/list', {});
   const fromList = enums(listed.tools);
   const guide = toolPayload(await client('tools/call', {
-    name: 'ra_read', arguments: { action: 'describe', params: {} },
+    name: 'rd_read', arguments: { action: 'describe', params: {} },
   }));
   assert.equal(phoneCount(fromList), 0);
-  assert.deepEqual([fromList.ra_read.length, fromList.ra_control.length], [23, 31]);
-  assert(fromList.ra_read.includes('list_nodes'));
-  assert(fromList.ra_control.includes('patch_file'));
+  assert.deepEqual([fromList.rd_read.length, fromList.rd_control.length], [23, 31]);
+  assert(fromList.rd_read.includes('list_nodes'));
+  assert(fromList.rd_control.includes('patch_file'));
   assert.equal(guide.catalog.action_catalog_sha256, listed._meta[DISCOVERY_META].action_catalog_sha256);
   for (const row of guide.quick_start)
     assert(fromList[row.tool].includes(row.action), row.action);
   assert.equal(toolPayload(await client('tools/call', {
-    name: 'ra_read', arguments: { action: 'describe', params: { action: 'list_phones', detail: true } },
+    name: 'rd_read', arguments: { action: 'describe', params: { action: 'list_phones', detail: true } },
   })).error, 'unknown_action');
 }
 
@@ -183,14 +183,14 @@ test('enabled phones stay on the same scopes and the same describe catalog', asy
   const listed = await client('tools/list', {});
   const fromList = enums(listed.tools);
   assert.equal(phoneCount(fromList), 8);
-  assert.deepEqual((await readonly('tools/list', {})).tools.map(tool => tool.name), ['ra_read']);
+  assert.deepEqual((await readonly('tools/list', {})).tools.map(tool => tool.name), ['rd_read']);
   const guide = toolPayload(await client('tools/call', {
-    name: 'ra_read', arguments: { action: 'describe', params: { action: 'phone_observe', detail: true } },
+    name: 'rd_read', arguments: { action: 'describe', params: { action: 'phone_observe', detail: true } },
   }));
   assert.equal(guide.action, 'phone_observe');
   assert.equal(guide.catalog.action_catalog_sha256, listed._meta[DISCOVERY_META].action_catalog_sha256);
   const denied = await readonly('tools/call', {
-    name: 'ra_control', arguments: { action: 'phone_act', params: { phone_id: '1234abcd', steps: [{ action: 'home' }] } },
+    name: 'rd_control', arguments: { action: 'phone_act', params: { phone_id: '1234abcd', steps: [{ action: 'home' }] } },
   });
   assert.equal(denied.isError, true);
   assert.match(JSON.stringify(denied._meta), /insufficient_scope/);

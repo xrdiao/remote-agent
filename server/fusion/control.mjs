@@ -212,7 +212,7 @@ export function fusionWorkspaceView(controller, query = {}, providers = fusionPr
       ...(providers.get(app)?.legacyDispatch && { legacyDispatch: providers.get(app).legacyDispatch }),
       wait: '等待工作台事件。传统模式存在待验收结果时会返回当前阻塞。',
       continue_task: '提供 taskId 与 prompt，续接原 Task、Worker 与原生上下文；可选 access、scope、peerGrants 更新下一轮权限，不超过该工作项原始授权。peerGrants 单独控制附加电脑和文件路径，{} 撤销全部远端授权。',
-      peer: '主 Agent 可用 peer={tool:"ra_read",arguments:{action:"list_nodes"}} 发现本工作项授权的电脑，然后使用同一 RD 参数调用 ra_read/ra_control；transfer_file 在接收端发起。多工作项时指定 workId。',
+      peer: '主 Agent 可用 peer={tool:"rd_read",arguments:{action:"list_nodes"}} 发现本工作项授权的电脑，已知目标时直接调用 rd_read/rd_control。transfer_file 在接收端发起。多工作项时指定 workId。',
       workers: '按需读取已有 Worker 的近期结果。',
       list_models: '读取已登记的原生型号和可用设置。',
       review: '核对真实输出后提交 taskId、verdict 和 summary，说明核对结果。attemptId 可指定历史待审轮次。',
@@ -619,7 +619,7 @@ export function dispatchFusionTasks(next, work, action, native, providers, place
           && !spec.scope.some(file => typeof file === 'string' && (path.posix.isAbsolute(file) || path.win32.isAbsolute(file)))) {
         const corrected = specs.map(({ peerComputers, ...rest }) => rest);
         if (specs.every(row => row.peerComputers === undefined || row.peerGrants !== undefined))
-          error.feedback.next_call = { name: 'ra_fusion', arguments: { ...action, tasks: corrected } };
+          error.feedback.next_call = { name: 'rd_fusion', arguments: { ...action, tasks: corrected } };
       }
       throw error;
     }
@@ -914,7 +914,7 @@ export function fusionTaskInput(controller, task, attempt, inbox = []) {
   const previous = binding && controller.attempts.findLast(row => row.id !== attempt.id && row.bindingId === binding.id
     && row.native?.threadId === binding.threadId && row.submission === 'accepted' && row.acceptedAt && row.endedAt);
   const collaboration = attempt.workerCollaboration === 'live'
-    ? '用 ra_fusion_collaborate 的 read 查看队友和收件箱，用 ack 确认接收。可发送进展、求助或建议。'
+    ? '用 rd_fusion_collaborate 的 read 查看队友和收件箱，用 ack 确认接收。可发送进展、求助或建议。'
     : '队友和收件箱随任务输入提供。运行中协作工具未挂载，进展和结果经本轮输出回报，后续消息随续接输入送达。';
   const principles = fusionExecutionPrinciples(attempt.app, { worker: true, remote: Boolean(binding?.remote) });
   const commits = task.isolation

@@ -109,7 +109,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       if (text === 'fusion tools') {
         const tool = { sessionUpdate: 'tool_call', toolCallId: 'native-mcp-tool', status: 'in_progress',
-          _meta: { 'x.ai/toolName': 'mcp__ra-fusion__ra_fusion' }, rawInput: { action: 'list_work' } };
+          _meta: { 'x.ai/toolName': 'mcp__ra-fusion__rd_fusion' }, rawInput: { action: 'list_work' } };
         update(row.sessionId, tool);
         const rpc = (id, method, params) => fetch(row.mcpServers[0].url, {
           method: 'POST', headers: { 'content-type': 'application/json' },

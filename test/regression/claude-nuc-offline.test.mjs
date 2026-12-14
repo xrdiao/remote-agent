@@ -70,7 +70,7 @@ const sdk = {
         if (!server) return [];
         if (controllerStatus) return controllerStatus;
         return server.type === 'sdk' ? [{ name: 'ra-fusion', status: 'connected', source: 'sdk',
-          tools: [{ name: 'ra_fusion' }, { name: 'ra_fusion_read' }] }]
+          tools: [{ name: 'rd_fusion' }, { name: 'rd_fusion_read' }] }]
           : [{ name: 'ra-fusion', status: 'failed', error: 'TypeError dialing http://127.0.0.1:37685/fixture (ECONNREFUSED)' }];
       },
       setModel: async value => { q.calls.push(['model', value]); }, setPermissionMode: async mode => { q.calls.push(['mode', mode]); return { mode }; },
@@ -546,7 +546,7 @@ for (const connected of [true, false]) test(connected
     await server.instance.connect(serverTransport);
     await client.connect(clientTransport);
     try {
-      assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['ra_fusion', 'ra_fusion_read']);
+      assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['rd_fusion', 'rd_fusion_read']);
     } finally { await client.close(); }
     assert.equal(q.options.systemPrompt.append, context.controller.instructions);
     assert(!queries.slice(from).some(query=>query.options.persistSession===false&&query.options.mcpServers));

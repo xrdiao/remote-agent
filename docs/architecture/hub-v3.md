@@ -161,7 +161,7 @@ Core 持久化受限 Worker 的 `native_scope`、工作区和原生绑定。续�
 | crates/ra-hub/src/{store,enrollment,events,receipt,authority,crypto,policy}.rs | 实际 Hub SQLite 唯一写入者，负责节点/主体/授权生命周期、请求围栏、事件事务/游标/订阅/控制请求、签名 Authority Context 和策略。使用 WAL + FULL；无平行执行账本。 |
 | server/hub/{native,storage,authority,access,enrollment,hub-server,router,events}.mjs | N-API 宿主及 HTTP/WebSocket、MCP SDK、OAuth token、转发、移动端、事件等待与广播。运行期 SQL 通过 Rust 专用线程和 128 项有界队列，SQLite 锁等待沿原 3 秒设置。同步授权读取使用已提交的 Rust 投影，回执按提交顺序交付。 |
 | crates/ra-core/src/{submission,storage,document_store,delivery}.rs | 权威执行状态、回执、Fusion 文档和事务 Outbox；Hub 不承担任务执行。 |
-| server/fusion/hub-worker-tools.mjs | 本机 Worker 公开两个入口 ra_read / ra_control，以 target 和 list_nodes 发现目标，运行时绑定 work 范围，保留 UNKNOWN 原键。 |
+| server/fusion/hub-worker-tools.mjs | 本机 Worker 公开两个入口 rd_read / rd_control，以 target 和 list_nodes 发现目标，运行时绑定 work 范围，保留 UNKNOWN 原键。 |
 | server/fusion/hub-worker.mjs | 按目标的 scoped execution 能力与工作区选择 Worker，通过签名 Hub 调目标 Core 普通任务动作，保留原请求键、目标 task ID、原生审批和取消。 |
 | server/command.mjs、PWA/mobile gateway、CLI | v1 的命令封装、各 transport 的签名或 OAuth 证明、PWA 概览操作及回执展示。 |
 

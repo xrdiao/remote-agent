@@ -2,9 +2,8 @@ import path from 'node:path';
 import { collaborationInput } from './collaboration.mjs';
 
 export const RA_MCP_GUIDANCE = [
-  'Use ra_read to discover and observe and ra_control for authorized actions. Use describe for recipes or pass action for a ready-to-call example. Set detail=true when you need the full schema or evidence.',
-  'Supply a stable client_request_id for each write. Use operation_status for the original receipt and associated progress. get_task may observe native status and includes terminal output previews.',
-  'list_app_capabilities combines native readiness and scheduler slots. Read and verify an event before acknowledging it.',
+  'ra_read observes, ra_control writes. Use describe with params.action for examples, detail=true for full schema or evidence.',
+  'Use stable client_request_id per write. Recover via operation_status. Verify get_task output before event ACK.',
 ].join('\n');
 
 export const FUSION_READ_ACTIONS = ['read_workspace', 'read_task', 'list_projects', 'list_models'];
@@ -154,13 +153,13 @@ export const workerPeerGrants = { type: 'object', additionalProperties: { anyOf:
 ] }, description: 'One entry per authorized peer computer ID. Use {access:"read",paths:["/absolute/path"]} for scoped file inputs. For a write grant use {access:"write"} without paths. An explicit object without paths grants that peer mode independently of local access, within the work grant. {} removes peer access.' };
 const peerGrants = workerPeerGrants;
 const peerCall = { type: 'object', additionalProperties: false, required: ['tool', 'arguments'], properties: {
-  tool: { type: 'string', enum: ['ra_read', 'ra_control'] },
+  tool: { type: 'string', enum: ['rd_read', 'rd_control'] },
   arguments: { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: string,
     target: { ...string, description: 'Authorized computer ID or alias. Required for node actions; use the receiving node for transfer_file.' },
     params: { type: 'object', description: 'All action inputs, including path and client_request_id, go here.' },
   } },
-}, description: 'Call only authorized peer tools. First use ra_read with arguments {action:"list_nodes"}. Example read: {tool:"ra_read",arguments:{action:"list_files",target:"<computer ID>",params:{path:"."}}}.' };
+}, description: 'Call only authorized peer tools. Use list_nodes if needed. Example read: {tool:"rd_read",arguments:{action:"list_files",target:"<computer ID>",params:{path:"."}}}.' };
 const continuationPermissions = { access: { type: 'string', enum: ['read', 'write'], description: 'Optional new task access; applies at next native attempt.' },
   scope, peerGrants };
 const task = { type: 'object', additionalProperties: false, required: ['goal', 'scope', 'acceptance'], properties: {
@@ -180,7 +179,7 @@ const dispatchedTask = { ...task, properties: { ...task.properties, execution: d
 const evidence = { type: 'object', additionalProperties: false, required: ['criterion', 'detail', 'reference'], properties: {
   ...Object.fromEntries(Object.entries(EVIDENCE_FIELDS).map(([name, description]) => [name, { ...string, description }])),
 } };
-export const FUSION_TOOLS = [{ type: 'function', name: 'ra_fusion',
+export const FUSION_TOOLS = [{ type: 'function', name: 'rd_fusion',
   description: '融合工作台的原生资源、工作项、任务及交付操作。',
   inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: { type: 'string', enum: LEGACY_FUSION_ACTIONS }, workId: { ...string, description: 'read_workspace工作详情直接填此ID；query 只填 section 及分页条件。其他动作使用同一真实工作ID。' }, taskId: string, attemptId: string,
@@ -197,7 +196,7 @@ export const FUSION_TOOLS = [{ type: 'function', name: 'ra_fusion',
 }];
 
 export const FUSION_READ_TOOL = {
-  name: 'ra_fusion_read',
+  name: 'rd_fusion_read',
   description: '查看当前工作台、任务、已登记的模型及详情。读取不刷新资料，也不确认收到事件。',
   annotations: { readOnlyHint: true },
   inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {

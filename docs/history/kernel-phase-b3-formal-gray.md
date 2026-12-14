@@ -1,8 +1,8 @@
 # 阶段 B3 · lihe 正式灰度、回退与续测
 
-> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](core-unify.md) 与 [驱动接入](adding-an-app.md)。
+> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](../refactor/core-unify.md) 与 [驱动接入](../refactor/adding-an-app.md)。
 
-> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+> 历史阶段记录。当前运行边界见 [Core 统一](../refactor/core-unify.md) 和 [内核契约](../refactor/kernel-contract.md)。
 
 lihe 当前运行修复版 `dfab9d57`。首轮因旧回执问题回退，修复版在同一正式环境续测通过。
 

@@ -66,13 +66,13 @@ const initialize = (rpc, protocolVersion) => rpc('initialize', {
   protocolVersion, capabilities: {}, clientInfo: { name: 'diagnostics-fixture', version: '1' },
 });
 const describe = (rpc, params, computer_id) => rpc('tools/call', {
-  name: 'ra_read',
+  name: 'rd_read',
   arguments: { action: 'describe', params, ...(computer_id && { target: computer_id }) },
 });
 
 test('Action fingerprint is stable across object key order and changes with schema or tool surface', () => {
   const actions = [{ action: 'read_status', inputSchema: { type: 'object', properties: {} } }];
-  const tools = [{ name: 'ra_read', inputSchema: { properties: { action: { enum: ['read_status'] } } } }];
+  const tools = [{ name: 'rd_read', inputSchema: { properties: { action: { enum: ['read_status'] } } } }];
   const baseline = actionCatalogMetadata(actions, tools);
   const reordered = [{ inputSchema: { properties: {}, type: 'object' }, action: 'read_status' }];
   assert.deepEqual(actionCatalogMetadata(reordered, tools), baseline);
@@ -108,6 +108,11 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.match(init.instructions, /^This Relay addresses its local computer\./);
   const { tools, _meta } = await client('tools/list', {});
   const metadata = _meta[DISCOVERY_META];
+  assert.equal(init.serverInfo.name, 'rallydeck');
+  assert.deepEqual(tools.map(t => t.name), ['rd_read', 'rd_control']);
+  assert.doesNotMatch(init.instructions + tools.map(t => t.description).join(' '), /\bra_(read|control)\b/);
+  const legacy = await client('tools/call', { name: 'ra_read', arguments: { action: 'describe', params: { action: 'submit_task' } } });
+  assert.equal(toolPayload(legacy).next_call.name, 'ra_control');
   const catalog = { api_version: metadata.api_version, action_catalog_sha256: metadata.action_catalog_sha256 };
   assert.equal(metadata.api_version, 3);
   assert.match(metadata.action_catalog_sha256, /^[a-f0-9]{64}$/);
@@ -124,7 +129,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.equal(older.serverInfo.version, init.serverInfo.version);
   assert.notEqual(older.protocolVersion, older.serverInfo.version);
 
-  assert.deepEqual((await readonly('tools/list', {})).tools.map(tool => tool.name), ['ra_read']);
+  assert.deepEqual((await readonly('tools/list', {})).tools.map(tool => tool.name), ['rd_read']);
   assert.deepEqual((await readonly('tools/list', {}))._meta[DISCOVERY_META], metadata);
   const guide = await describe(client, {});
   assert.equal(Object.hasOwn(guide, 'structuredContent'), false);
@@ -142,7 +147,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   const oldView = await describe(client, { view: 'quick' });
   assert.deepEqual(toolPayload(oldView).fields, ['view']);
   const receipt = await describe(client, { action: 'operation_status', detail: true });
-  const controlActions = tools.find(tool => tool.name === 'ra_control').inputSchema.properties.action.enum;
+  const controlActions = tools.find(tool => tool.name === 'rd_control').inputSchema.properties.action.enum;
   const aliases = toolPayload(receipt).inputSchema.properties.action.enum;
   assert(controlActions.every(action => aliases.includes(action)));
   for (const historical of ['create_task', 'start_task', 'reconcile_operation'])
@@ -185,20 +190,20 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
 test('tool errors name the misplaced fields or correct tool without echoing supplied values', async t => {
   const client = rpcClient(await startFixture(t));
   const call = (name, args) => client('tools/call', { name, arguments: args }).then(result => toolPayload(result));
-  const params = await call('ra_read', { action: 'read_file', params: { path: 'note.txt', startLine: 'leave out this value' } });
+  const params = await call('rd_read', { action: 'read_file', params: { path: 'note.txt', startLine: 'leave out this value' } });
   assert.equal(params.error, 'invalid_args');
   assert.deepEqual(params.fields, ['startLine']);
   assert.equal(params.field_scope, 'params');
   assert.equal(params.action, 'read_file');
   assert.equal(toolPayload(await describe(client, { action: params.action, detail: true })).inputSchema.properties.start_line.minimum, 1);
   assert.doesNotMatch(JSON.stringify(params), /leave out this value/);
-  const envelope = await call('ra_read', { action: 'list_devices', limit: 5 });
+  const envelope = await call('rd_read', { action: 'list_devices', limit: 5 });
   assert.deepEqual(envelope.fields, ['limit']);
   assert.equal(envelope.field_scope, 'arguments');
-  assert.equal((await call('ra_read', { action: 'run_command' })).correct_tool, 'ra_control');
-  assert.equal((await call('ra_control', { action: 'read_file' })).correct_tool, 'ra_read');
-  assert.equal((await call('ra_read', { action: 'no_such_action' })).correct_tool, undefined);
-  const noHub = await call('ra_read', { action: 'list_devices', computer_id: '1234567890abcdef' });
+  assert.equal((await call('rd_read', { action: 'run_command' })).correct_tool, 'rd_control');
+  assert.equal((await call('rd_control', { action: 'read_file' })).correct_tool, 'rd_read');
+  assert.equal((await call('rd_read', { action: 'no_such_action' })).correct_tool, undefined);
+  const noHub = await call('rd_read', { action: 'list_devices', computer_id: '1234567890abcdef' });
   assert.equal(noHub.error, 'invalid_args');
   assert.deepEqual(noHub.fields, ['computer_id']);
 });
@@ -212,7 +217,7 @@ test('standalone Relay rejects explicit cross-node targeting', async t => {
     [{ action: 'get_task', computer_id, params: { task_id } }, 'arguments'],
   ];
   for (const [args, scope] of calls) {
-    const result = await client('tools/call', { name: 'ra_read', arguments: args });
+    const result = await client('tools/call', { name: 'rd_read', arguments: args });
     assert.equal(result.isError, false, args.action);
     assert.equal(toolPayload(result).error, 'invalid_args', args.action);
     assert.deepEqual(toolPayload(result).fields, ['computer_id']);
@@ -286,7 +291,7 @@ test('Hub-wide and targeted discovery use the actual callable surface and return
     assert.doesNotMatch(forwarded.guidance, /Omit computer_id|direct Relay/);
     assert.match(forwarded.quick_start.find(row => row.action === 'list_devices').goal, /selected computer/);
   }
-  const list = await client('tools/call', { name: 'ra_read', arguments: { action: 'list_nodes' } });
+  const list = await client('tools/call', { name: 'rd_read', arguments: { action: 'list_nodes' } });
   assert.equal(Object.hasOwn(list, 'structuredContent'), false);
   assert.equal(toolPayload(list).nodes[0].computer_id, computerId);
   const wide = await describe(client, { action: 'read_file', detail: true });
@@ -298,17 +303,17 @@ test('Hub-wide and targeted discovery use the actual callable surface and return
   assert.deepEqual(toolPayload(targeted).catalog, catalogForTools(forwardedToolDefinitions));
   const readonly = await describe(rpcClient(url, read), {}, computerId);
   assert(toolPayload(readonly).quick_start.length > 0);
-  assert(toolPayload(readonly).quick_start.every(row => row.tool === 'ra_read'));
+  assert(toolPayload(readonly).quick_start.every(row => row.tool === 'rd_read'));
   const unavailable = await describe(client, { action: 'pull_events' }, computerId);
   assert.equal(unavailable.isError, false);
   assert.equal(toolPayload(unavailable).error, 'unknown_action');
-  const unknown = await client('tools/call', { name: 'ra_read', arguments: { action: 'list_nodes', target: 'no-such-node' } });
+  const unknown = await client('tools/call', { name: 'rd_read', arguments: { action: 'list_nodes', target: 'no-such-node' } });
   assert.equal(unknown.isError, false);
   assert.equal(toolPayload(unknown).error, 'unknown_target');
-  assert.deepEqual(toolPayload(unknown).next_call, { name: 'ra_read', arguments: { action: 'list_nodes' } });
+  assert.deepEqual(toolPayload(unknown).next_call, { name: 'rd_read', arguments: { action: 'list_nodes' } });
   assert.deepEqual(toolPayload(unknown).candidates.map(row => row.computer_id), [computerId]);
-  const mismatch = await client('tools/call', { name: 'ra_read', arguments: { target: computerId, action: 'run_command' } });
-  assert.equal(toolPayload(mismatch).correct_tool, 'ra_control');
+  const mismatch = await client('tools/call', { name: 'rd_read', arguments: { target: computerId, action: 'run_command' } });
+  assert.equal(toolPayload(mismatch).correct_tool, 'rd_control');
   const wrongPlacement = await describe(client, { computer_id: computerId }, computerId);
   assert.equal(toolPayload(wrongPlacement).error, 'invalid_args');
   assert.equal(toolPayload(wrongPlacement).field_scope, 'params');
@@ -340,15 +345,15 @@ test('MCP SDK receives a single JSON payload and separate image content', async 
     await client.connect(new StreamableHTTPClientTransport(url, { fetch: localFetch, requestInit: {
       headers: { authorization: control },
     } }));
-    const help = await client.callTool({ name: 'ra_read', arguments: { action: 'describe', params: { action: 'submit_task' } } });
+    const help = await client.callTool({ name: 'rd_read', arguments: { action: 'describe', params: { action: 'submit_task' } } });
     assert.equal(help.content.length, 1);
     assert.equal(Object.hasOwn(help, 'structuredContent'), false);
     assert.equal(toolPayload(help).examples[0].params.app, 'codex');
-    const result = await client.callTool({ name: 'ra_read', arguments: { action: 'phone_screenshot' } });
+    const result = await client.callTool({ name: 'rd_read', arguments: { action: 'phone_screenshot' } });
     assert.equal(Object.hasOwn(result, 'structuredContent'), false);
     assert.deepEqual(toolPayload(result), { screen: { seq: 4 } });
     assert.deepEqual(result.content[1], image);
-    const error = await client.callTool({ name: 'ra_read', arguments: { action: 'describe', params: { detail: 'bad' } } });
+    const error = await client.callTool({ name: 'rd_read', arguments: { action: 'describe', params: { detail: 'bad' } } });
     assert.equal(error.isError, false);
     assert.equal(toolPayload(error).error, 'invalid_detail');
     assert.deepEqual(toolPayload(error).fields, ['detail']);

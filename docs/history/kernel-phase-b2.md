@@ -1,8 +1,8 @@
 # 阶段 B2 · Task 写权移交与隔离验收（2026-12-07，lihe）
 
-> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](core-unify.md) 与 [驱动接入](adding-an-app.md)。
+> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](../refactor/core-unify.md) 与 [驱动接入](../refactor/adding-an-app.md)。
 
-> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+> 历史阶段记录。当前运行边界见 [Core 统一](../refactor/core-unify.md) 和 [内核契约](../refactor/kernel-contract.md)。
 
 候选 `refactor/kernel-phase-b2` 起点为 B1 `84f5aa9e`。B2 在同一套可读旧格式目录上按对象分配写权，旧记录缺少 `owner` 时归 relay。新 Task 的创建 Operation、请求键和后续 Task 操作与原生回报均由内核持久化。一次 retry 若产生新 Task，按新建门控选择这个新对象的 owner。原 Task 保持归属。
 

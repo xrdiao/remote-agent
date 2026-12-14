@@ -14,6 +14,7 @@ import { callbackDelivery } from './action-guidance.mjs';
 import { CallbackError, callbackUrl, createWebhookDelivery, webhookSecret } from './webhook.mjs';
 import { WORK_WAKEUP, WAKEUP_RECEIPT } from './work-wakeup.mjs';
 
+export const TASK_TERMINALS = ['task.completed', 'task.failed', 'task.cancelled'];
 export const FUSION_MAIN_TERMINAL = 'fusion.main_terminal';
 
 const events = {
@@ -26,13 +27,13 @@ const events = {
   'task.approval_required': 'A tracked RD task is waiting on a verified native approval request.',
   'task.blocked': 'A tracked RD task cannot proceed because of capacity or a confirmed prerequisite.',
   'feedback.resolved': 'A submitted RD feedback report has a maintainer outcome. Select it by feedback_id in task_id.',
-  'feedback.batch_ready': 'A batch is ready by count, age or an authorized early flush. Load it with ra_control feedback_batch and report outcomes for the original feedback IDs.',
+  'feedback.batch_ready': 'A batch is ready by count, age or an authorized early flush. Load it with rd_control feedback_batch and report outcomes for the original feedback IDs.',
 };
 const string = { type: 'string' };
 const inputSchema = { type: 'object', additionalProperties: false, required: ['target'],
   anyOf: [{ required: ['project_path'] }, { required: ['task_id'] }],
   properties: {
-    target: { ...string, description: 'Computer ID returned by ra_read list_devices.' },
+    target: { ...string, description: 'Computer ID returned by rd_read list_devices.' },
     project_path: { ...string, description: 'Absolute path within an authorized local checkout. Linked worktrees are separate projects.' },
     project_match: { ...string, enum: ['workspace', 'directory'], default: 'workspace' },
     replay: { ...string, enum: ['retained', 'from_now'], default: 'retained' },
@@ -141,7 +142,13 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
   pendingEvents = () => [], recordOutbound = () => { throw Error('kernel_unavailable'); },
   taskEventPort, continuations = taskEventPort?.continuations || (() => []), fusionRuns = allFusionRuns, eventFeed } = {}) {
   const definitionsForFeed = definitions.filter(row => eventFeed ? eventFeed.names.has(row.name) : !['feedback.batch_ready', FUSION_MAIN_TERMINAL].includes(row.name))
-    .map(row => eventFeed ? { ...row, delivery: ['webhook'] } : row);
+    .map(row => eventFeed ? { ...row, delivery: ['webhook'],
+      ...(TASK_TERMINALS.includes(row.name) && { inputSchema: {
+        type: 'object', additionalProperties: false, required: ['target','task_id'],
+        properties: { target: inputSchema.properties.target, task_id: inputSchema.properties.task_id,
+          replay: inputSchema.properties.replay },
+      } }),
+    } : row);
   const checkedProject = eventFeed?.checkedProject ?? checkLocalProject;
   const allowedTarget = (owner, filters, name, sourceKey) => eventFeed
     ? eventFeed.allowedTarget(owner, filters.target, name, sourceKey) : filters.target === targetId();
@@ -811,6 +818,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (typeof params.name !== 'string') invalid();
     if (!definitionsForFeed.some(row => row.name === params.name) && !(fromTool && !eventFeed && params.name === allTaskEvents))
       throw new McpError(-32023, 'Unknown event', { kind: 'event' });
+    const hubTask = eventFeed && TASK_TERMINALS.includes(params.name);
+    if (hubTask && (!validFields(params.arguments, ['target','task_id','replay']) || !params.arguments.task_id)) invalid();
     const filters = filtersFor(params.arguments, params.name);
     const owner = { device: access.device.id, client: access.client };
     if (!allowed(owner) || !allowedTarget(owner, filters, params.name))
@@ -844,15 +853,16 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
     if (!subscribing) return unsubscribe(id);
     if ((!pull && !webhookSecret(params.delivery.secret))
         || params.cursor != null || params.ttlMs != null && (!Number.isSafeInteger(params.ttlMs) || params.ttlMs <= 0)) invalid();
-    const rustScopes = filters.task_id && taskEventPort
+    const rustScopes = !hubTask && params.name !== FUSION_MAIN_TERMINAL && filters.task_id && taskEventPort
       ? await taskEventPort.resolveTaskScopes(owner.device, filters.task_id, filters.target) : [];
     const fusionMain = params.name === FUSION_MAIN_TERMINAL;
     const authorizedWork = fusionMain && await eventFeed?.authorizeFusionWork(access, filters, { authorized, signal });
-    const taskAllowed = () => fusionMain ? authorizedWork === true
+    const owned = hubTask && await eventFeed.authorizeTask(access, filters, { authorized, signal });
+    const taskAllowed = () => hubTask ? owned : fusionMain ? authorizedWork === true
       : !filters.task_id || [...rustScopes, ...taskScopes(owner.device, filters.task_id)]
       .some(task => {
         const scope = checkedProject(task);
-        return scope && reporterMatches(owner, task) && (!eventFeed || allowedTarget(owner, filters, params.name, task.sourceKey))
+        return scope && (!eventFeed || task.source === 'feedback') && reporterMatches(owner, task) && (!eventFeed || allowedTarget(owner, filters, params.name, task.sourceKey))
           && (!project || samePath(filters.project_match === 'directory' ? task.project : scope, project))
           && (!filters.app || task.app === filters.app);
       });
@@ -873,7 +883,7 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
         catch (error) {
           if (error instanceof McpError && error.code === -32015) {
             note?.('verification_failed');
-            if (fusionMain) throw new McpError(error.code, error.message, { stage: 'webhook_challenge', reason: 'callback_not_verified' });
+            if (hubTask || fusionMain) throw new McpError(error.code, error.message, { stage: 'webhook_challenge', reason: 'callback_not_verified' });
           }
           throw error;
         }
@@ -915,7 +925,8 @@ export function createMcpEvents({ auth, delivery = createWebhookDelivery(), targ
       void recoverDurableEvents(pull || eventFeed ? row : undefined);
       if (!pull) schedule();
       // The client keeps its consumption cursor across subscription renewals.
-      return { id, ...callbackDelivery(pull, id), refreshBefore: new Date(row.refreshBefore).toISOString(), cursor: null, truncated: false, capabilities,
+      return { id, ...callbackDelivery(pull, id), refreshBefore: new Date(row.refreshBefore).toISOString(), cursor: null, truncated: false,
+        capabilities: eventFeed ? { ...capabilities, pull: false, ack: false } : capabilities,
         ...subscriptionScope(row, requestedProject) };
     } finally {
       if (--operation.count === 0) requests.delete(id);

@@ -43,6 +43,30 @@ fn fixture() -> Result<Ledger> {
 }
 
 #[test]
+fn migrate_old_inbox_without_replaying_uncertain_wakes() -> Result<()> {
+    let mut ledger = fixture()?;
+    ledger.db.execute_batch(
+        "ALTER TABLE mail_inbox DROP COLUMN wake_after;
+         ALTER TABLE mail_inbox DROP COLUMN wake_turn;
+         INSERT INTO mail_inbox(id,recipient,message,wake,wake_id) VALUES
+           ('a','task:test-task','{}','unknown','uncertain'),
+           ('b','task:test-task','{}','pending','ready');"
+    )?;
+    initialize(&ledger.db)?;
+    let wake = ledger.claim_mail_wake()?.expect("pending wake preserved");
+    assert_eq!(wake["wake_id"], "ready");
+    ledger.finish_mail_wake("b", "sent", Some("turn"))?;
+    initialize(&ledger.db)?;
+    assert!(ledger.claim_mail_wake()?.is_none());
+    let rows: i64 = ledger.db.query_row(
+        "SELECT count(*) FROM mail_inbox WHERE (id='a' AND wake='unknown')
+           OR (id='b' AND wake='sent' AND wake_turn='turn')", [], |row| row.get(0),
+    )?;
+    assert_eq!(rows, 2);
+    Ok(())
+}
+
+#[test]
 fn ordinary_receipts_access_and_native_delivery() -> Result<()> {
     let mut ledger = fixture()?;
     let args = json!({"to":"dispatch:attempt","kind":"question","body":"question","client_request_id":"send-1"});

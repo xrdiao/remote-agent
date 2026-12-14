@@ -1,13 +1,23 @@
 # Fusion Agent 使用与验收
 
-Fusion 使用 RD MCP 的 `ra_read` 和 `ra_control`。提交目标、工作区和稳定请求键即可开始。主 Agent 决定自己执行或召集原生 Worker，核对结果后登记交付。
+Fusion 使用 RD MCP 的 `rd_read` 和 `rd_control`。提交目标、工作区和稳定请求键即可开始。主 Agent 决定自己执行或召集原生 Worker，核对结果后登记交付。
+
+## 主 Agent 决策原则
+
+- 先判断任务是否需要协作。单一、短小或强耦合任务通常直接执行；可独立并行、需要不同专业能力或跨设备资源的工作适合派发。按预期收益决定，不为使用 Fusion 而拆分。
+- 派工只传目标、必要上下文、工作区范围、约束和可核对的交付物。除非依赖本身需要，不预先规定 Worker 的内部步骤。
+- Worker 在获授权范围内自主选择实现方式。主 Agent 负责处理依赖、资源冲突、用户决策和最终结果整合。
+- Worker 的完成状态表示执行回合结束，不等于业务验收。主 Agent 按交付物和原始证据核对后再登记结论。
+- 等待、续接和恢复始终围绕原 `work_id`、`run_id`、`task_id` 与请求键进行。遇到 `UNKNOWN` 先对账，不重复派发。
+
+本文件后续章节是操作参考，按当前任务读取相关章节即可；不要求每次调用前通读全部文档。
 
 | 操作 | 参数 |
 | --- | --- |
-| `ra_control.fusion_submit` | `project_path`、`prompt`、`client_request_id`。默认复用匹配的项目工作台，`session_policy=new` 新建。 |
-| `ra_read.fusion_status` | 直接执行提交回执的 `next_call`。单独传 `work_id` 即可查看工作项，省略参数可发现工作台与执行器。 |
+| `rd_control.fusion_submit` | `project_path`、`prompt`、`client_request_id`。默认复用匹配的项目工作台，`session_policy=new` 新建。 |
+| `rd_read.fusion_status` | 直接执行提交回执的 `next_call`。单独传 `work_id` 即可查看工作项，省略参数可发现工作台与执行器。 |
 | 续做原工作 | 用 `fusion_submit` 传原 `work_id`、新 `prompt` 和新请求键，沿用原工作项与主会话。 |
-| `ra_control.fusion_update` | 用 `run_id`、`client_request_id` 和 `op`。可选 `stop`、`resume`、`reconcile`、`answer`。旧 `action` 仍可用，与等价的 `op` 共用原回执。 |
+| `rd_control.fusion_update` | 用 `run_id`、`client_request_id` 和 `op`。可选 `stop`、`resume`、`reconcile`、`answer`。旧 `action` 仍可用，与等价的 `op` 共用原回执。 |
 
 项目级提交的 `app` 是硬选择，`preferred_app` 是软偏好。省略 `app` 时先复用匹配的已绑定主会话，再从就绪且支持所需模型与强度的主控选择。原 `run_id` 或 `work_id` 继续使用原绑定。工作项消息的 `receipt` 分别报告 `stored`、`delivered` 和 `read`，原生受理仅确认投递。
 
@@ -25,7 +35,7 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 - `dispatch` 一次派发独立子任务，每项填 `goal` 和项目相对路径 `scope`，默认只读。仅当前轮次绑定一个工作项时，`dispatch`、`deliver` 和 `ask_user` 可省略 `workId`。读接口统一使用 `query` 对象。
 - 最多四项、无依赖的本地只读任务默认在同一次工具调用等候，最多 15 秒。短的本地只读 `continue_task` 也可在原轮次收到结果。需要立即交回控制时选 `wake=batch`，需要逐项唤醒时在 `dispatch` 选 `wake=each`，需要显式短等时选 `wake=inline`。等待到期时可收到部分状态，未完成的 Worker 继续执行，符合条件的结果会唤醒原主会话。
-- 工具回执和唤醒消息提供 Worker 输出，若实际有变更则附变更摘要。能安全回读的小型项目文件会附原文片段。证据不足时用 `ra_fusion_read.read_task` 查原始记录。Worker 正常完成只进入待验收。
+- 工具回执和唤醒消息提供 Worker 输出，若实际有变更则附变更摘要。能安全回读的小型项目文件会附原文片段。证据不足时用 `rd_fusion_read.read_task` 查原始记录。Worker 正常完成只进入待验收。
 - `deliver` 把实际核对结论和最终 `summary` 一并写入事务。每项结论只需 `attemptId` 和核对 `summary`。有依赖任务时，可先提交 `conclusions` 释放通过验收的依赖，再交付整项工作。必需任务未验收或仍有阻塞时，系统拒绝最终交付。
 - 用 `continue_task` 传原 `taskId` 和新 `prompt`，需要修订待核对结果时附 `reason`。需要用户决策用 `ask_user`，停止一项用 `cancel_task`。旧工作台仍可使用方案登记、逐项核对和旧交付动作结算在途工作。
 - 调用者已明确拆分时，可在新 `fusion_submit` 里传 `batch.tasks`，由 Fusion 直接派发。Worker 结果聚合后仍由主 Agent 独立核对并交付。
@@ -40,12 +50,12 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 新建工作项时用 `fusion_submit.peer_computers` 指定授权，例如 `{"<配对电脑ID>":"write"}`。主 Agent 派工或调用方预置 `batch.tasks` 时，对本机 Worker 用 `peerGrants` 按电脑 ID 请求额外权限。文件路径限定只适用于 `{"access":"read","paths":["/absolute/path"]}`。写权限使用 `{"access":"write"}`，沿用目标节点与工作项的显式授权。该工作项的授权随原工作续做，新的工作项需要单独授权。此工作台的 MCP 控制沿用发起授权的调用方。普通本机任务无需这些字段。用 `worker_targets` 和 `target` 可另外选择在目标机启动原生 Worker 的流程。
 
-本地 Codex Worker 的原生会话临时挂载 `ra-peer`。为尚未实现该挂载的 Worker 指定 `peerComputers` 会在派工时返回 `fusion_worker_peer_unsupported`。它可用 `ra_read(action=list_nodes)` 看名称和有效权限，调用节点动作时把电脑 ID 放在顶层 `target`。Relay 使用当前 Hub 授权并核对原生线程和 Attempt。工作结束后撤下工具通道。
+本地 Codex Worker 的原生会话临时挂载 `ra-peer`。为尚未实现该挂载的 Worker 指定 `peerComputers` 会在派工时返回 `fusion_worker_peer_unsupported`。它可用 `rd_read(action=list_nodes)` 看名称和有效权限，调用节点动作时把电脑 ID 放在顶层 `target`。Relay 使用当前 Hub 授权并核对原生线程和 Attempt。工作结束后撤下工具通道。
 
 - `access: "read"` 只允许发现和读取。`access: "write"` 要求调用方对同一电脑授予 `write`，同时通过发起端和目标端的 Hub 策略。每次调用都会复核源端工作项授权与当前配对。
 - 读取、创建、哈希补丁、命令、终端、文件传输及普通远端任务控制使用同一 RD MCP 契约。文件传输的源端也须列入任务授权，并满足双端传输校验。`run_command` 与终端的起始目录受目标授权校验，命令仍以目标机宿主账号权限运行。只给确需控制的任务授予写权限。
 - 默认模式可在本轮 Worker 会话中直接使用已授权工具。显式 `ask` 保留原生审批，目标机上的原生任务审批继续生效。拒绝、丢失回执及目标机原始终态应分别处理。
-- 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，用原 `target` 调用 `ra_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `ra_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
+- 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，用原 `target` 调用 `rd_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `rd_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
 
 历史 Hub 实测涵盖 lihe 本地 Codex Worker 到 sysu 隔离 Relay 的读写、命令及断连后按原键取回回执。证据见 [交接归档](../history/HANDOFF-before-slim-20261213.md)。
 

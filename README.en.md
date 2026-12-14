@@ -17,6 +17,8 @@ Above: the session overview and the initial RD terminal screen. All four images 
 
 ## Installation and pairing
 
+Trial users can install a package from [rd-release](https://github.com/xrdiao/rd-release/releases/latest). Source development uses rd-core. After upgrading, refresh the MCP catalog for `rd_read` and `rd_control`. Existing `ra_read` and `ra_control` calls still work on the HTTP endpoint.
+
 ### Requirements
 
 - **Node.js 22+** and optionally one or more installed, signed-in agents. Codex uses App Server, Claude uses its SDK, OpenCode uses a local API, and Devin, Grok CLI and Antigravity CLI use ACP.
@@ -25,8 +27,8 @@ Above: the session overview and the initial RD terminal screen. All four images 
 - **`cloudflared`** for the public-access launchers below. A personal fixed entry page also needs **GitHub CLI (`gh`)** and your own GitHub account. A temporary tunnel needs no GitHub login.
 
 ```bash
-git clone https://github.com/xrdiao/remote-agent.git
-cd remote-agent
+git clone -b dev https://github.com/xrdiao/rd-core.git
+cd rd-core
 npm install
 ```
 

@@ -286,7 +286,7 @@ export class FusionController {
       if (generationBound) console.info('[Fusion] native MCP request', this.run.id, native.threadId, native.turnId, native.generationId, native.requestId);
       let result, value, errorEvent;
       try {
-        if (request.params.tool !== 'ra_fusion') throw new Error('未注册这个主控工具');
+        if (request.params.tool !== 'rd_fusion') throw new Error('未注册这个主控工具');
         value = await this.runner.control(request.params.arguments, native);
         if (value.cancelled || this.context !== context) return;
         const unread = new Set(this.run.events.filter(event => !event.deliveredTo).map(event => event.id));

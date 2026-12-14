@@ -712,7 +712,7 @@ export class Context {
     if (selectors[kind] && await b.has(selectors[kind])) await b.click(selectors[kind]);
     else await b.menu(kind);
     }
-    await b.wait(`!menuPending&&menuSheetKind===${attr(kind)}`, kind + ' 原生菜单响应');
+    await b.wait(`!openSettingsMenuPending()&&menuSheetKind===${attr(kind)}`, kind + ' 原生菜单响应');
     const error = await b.read("document.querySelector('#sheet [role=alert]')?.textContent");
     if (error === '当前会话没有可选的原生设置') throw new Unavailable(error);
     if (error) throw new Error(error);

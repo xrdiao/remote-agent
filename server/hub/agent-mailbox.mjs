@@ -16,8 +16,8 @@ const requiredAuth = Object.keys(auth), requiredWrite = Object.keys(write);
 const sampleKey = '0'.repeat(64);
 const sampleAuth = { agent_id: '00000000-0000-4000-8000-000000000001', session_key: sampleKey };
 const example = (goal, params) => [{ goal, params }];
-const contract = (description, properties, required, examples) => ({
-  description, inputSchema: { type: 'object', additionalProperties: false, properties, required }, examples,
+const contract = (description, properties, required, examples, conditions = {}) => ({
+  description, inputSchema: { type: 'object', additionalProperties: false, properties, required, ...conditions }, examples,
 });
 export const mailboxContracts = {
   register_agent: contract('Opt in a communication session with a self-declared computer_id, app and name. Mailbox creation requires an explicit registration. Renew or recover with the original session_key and a fresh client_request_id, including after the 30-minute active window. Explicit retirement requires update_agent to reactivate.',
@@ -32,10 +32,11 @@ export const mailboxContracts = {
   update_agent: contract('Rename, activate, mark offline, or retire your session. A retired session keeps its history and stops accepting new messages until activated.',
     { ...write, name: text(100), status: { type: 'string', enum: ['active','offline','retired'] } }, requiredWrite,
     example('Rename your own session', { ...sampleAuth, client_request_id: 'rename-1', name: 'Analysis follow-up' })),
-  send_agent_message: contract('Store ordinary text for one exact communication session. Returns a storage receipt immediately. No application is woken or instructed to execute.',
-    { ...write, to_agent_id: id, body: text(4000), reply_to_message_id: id }, [...requiredWrite,'to_agent_id','body'],
+  send_agent_message: contract('Send text to to_agent_id or reply with reply_to_message_id alone. Stored messages do not execute or wake an app.',
+    { ...write, to_agent_id: id, body: text(4000), reply_to_message_id: id }, [...requiredWrite,'body'],
     example('Send ordinary text to a recipient discovered by list_agent_sessions',
-      { ...sampleAuth, to_agent_id: '00000000-0000-4000-8000-000000000002', client_request_id: 'send-1', body: 'The review is available.' })),
+      { ...sampleAuth, to_agent_id: '00000000-0000-4000-8000-000000000002', client_request_id: 'send-1', body: 'The review is available.' }),
+    { anyOf: [{ required: ['to_agent_id'] }, { required: ['reply_to_message_id'] }] }),
   read_inbox: contract('Read inbox or outbox history. Use ack_agent_message to confirm delivery or reading. For forward inbox reads, pass wait_ms to wait on the current cursor. Page backward with before_cursor.',
     { ...auth, direction: { type: 'string', enum: ['inbox','outbox'] }, limit,
       after_cursor: cursor, before_cursor: cursor, wait_ms: { type: 'integer', minimum: 0, maximum: 25000 } }, requiredAuth,

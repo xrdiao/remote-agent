@@ -94,6 +94,45 @@ function developmentPrompt(reports, history) {
   ].join('\n');
 }
 
+function feedbackHistory(rows, { query, disposition, cursor, limit = 10 }) {
+  const term = query?.trim().toLowerCase();
+  const state = row => row.resolution?.disposition ?? 'pending';
+  const matches = rows.filter(row => row.kind === 'report'
+    && (!disposition || state(row) === disposition)
+    && (!term || [row.id, row.description, row.build?.sha256, row.build?.release_commit, row.resolution?.summary,
+      ...(row.context ?? []).flatMap(item => [item.action, item.operation_id, item.task_id])].some(value => typeof value === 'string' && value.toLowerCase().includes(term))));
+  const counts = Object.fromEntries(['pending', ...resultKinds].map(kind => [kind, 0]));
+  const elapsed = [];
+  for (const row of matches) {
+    counts[state(row)]++;
+    if (Number.isSafeInteger(row.resolvedAt) && row.resolvedAt >= row.at) elapsed.push(row.resolvedAt - row.at);
+  }
+  elapsed.sort((left, right) => left - right);
+  const start = cursor?.split(':');
+  const older = start ? matches.filter(row => row.at < Number(start[0])
+    || row.at === Number(start[0]) && row.id < start[1]) : matches;
+  older.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
+  const page = older.slice(0, limit);
+  const last = page.at(-1);
+  const middle = Math.floor(elapsed.length / 2);
+  return {
+    matched: matches.length,
+    counts,
+    ...(elapsed.length && { resolution_latency_ms: {
+      samples: elapsed.length,
+      median: (elapsed[middle] + elapsed[Math.floor((elapsed.length - 1) / 2)]) / 2,
+      mean: Math.round(elapsed.reduce((sum, value) => sum + value, 0) / elapsed.length),
+      max: elapsed.at(-1),
+    } }),
+    reports: page.map(row => ({ id: row.id, at: row.at, disposition: state(row),
+      description: row.description.slice(0, 240),
+      ...(row.build?.sha256 && { reported_build: row.build.sha256 }),
+      ...(row.resolution && { summary: row.resolution.summary.slice(0, 300), resolved_at: row.resolvedAt }),
+    })),
+    ...(older.length > limit && { next_cursor: last.at + ':' + last.id }),
+  };
+}
+
 export function startSelfAdaptation(core, config, computerId, authorized) {
   const snapshot = async () => (await core.request('document_snapshot', { collection })).documents;
   const save = document => commitRustJournal(core, 'document_commit', {
@@ -280,6 +319,14 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
     const authorizedWork = () => !closed && !!config?.workPrincipal
       && options.hubEventOwner === config.workPrincipal && options.authorized?.() === true;
     if (!authorizedWork()) throw Error('scope_required');
+    if (args.op === 'history') {
+      if (args.batch_id !== undefined || args.results !== undefined) throw Error('invalid_args');
+      const rows = await snapshot();
+      if (!authorizedWork()) throw Error('device_pairing_revoked');
+      return feedbackHistory(rows, args);
+    }
+    if ([args.query, args.disposition, args.cursor, args.limit].some(value => value !== undefined))
+      throw Error('invalid_args');
     if (args.op === 'flush') {
       if (args.batch_id !== undefined || args.results !== undefined) throw Error('invalid_args');
       return advance(authorizedWork);

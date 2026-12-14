@@ -19,6 +19,8 @@ RallyDeck（RD）在自己的电脑上运行中继（relay），通过 App Serve
 
 ## 安装与配对
 
+内部试用可直接下载 [rd-release 安装包](https://github.com/xrdiao/rd-release/releases/latest)。源码开发使用 rd-core 的 dev 分支。升级后刷新客户端 MCP 工具目录，原有配对继续有效。
+
 ### 准备环境
 
 - **Node.js 22+**，原生任务另需安装并登录对应 Agent。Codex 用 App Server，Claude 用 SDK，OpenCode 用本机 API，Devin、Grok CLI 和 Antigravity CLI 用 ACP。
@@ -27,8 +29,8 @@ RallyDeck（RD）在自己的电脑上运行中继（relay），通过 App Serve
 - 使用下述公网快捷入口需安装 **`cloudflared`**；选择个人固定入口还需 **GitHub CLI（`gh`）**及自己的 GitHub 账号。临时隧道无需 GitHub 登录。`npm install` 会提示缺少的工具和对应系统的安装命令，仍可正常完成。使用 GitHub 登记的固定公网入口时，先运行 `gh auth login --hostname github.com`。固定入口已登记的设备通过加密地址记录重连。新登记通过二维码或登记链接定位中继。
 
 ```bash
-git clone https://github.com/xrdiao/remote-agent.git
-cd remote-agent
+git clone -b dev https://github.com/xrdiao/rd-core.git
+cd rd-core
 npm install
 ```
 
@@ -97,7 +99,7 @@ npm run pair -- --temporary
 
 ## MCP
 
-在目标 Relay 启用 HTTPS `/mcp` 后，可用现有 RD 配对通过 OAuth 连接支持远程 MCP 的客户端。`ra_read` 用于能力发现、会话与任务查询、文件搜索和资源诊断。`ra_control` 在控制授权范围内提交原生任务、处理精确请求、条件保存文件或执行短命令。工具和参数使用 `ra_read describe` 发现。配置及无状态 HTTP 的工具刷新规则见 [RD MCP 指南](docs/integrations/ra-mcp.md)。
+在目标 Relay 启用 HTTPS `/mcp` 后，可用现有 RD 配对通过 OAuth 连接支持远程 MCP 的客户端。`rd_read` 用于能力发现、会话与任务查询、文件搜索和资源诊断。`rd_control` 在控制授权范围内提交原生任务、处理精确请求、条件保存文件或执行短命令。工具和参数使用 `rd_read describe` 发现。配置及无状态 HTTP 的工具刷新规则见 [RD MCP 指南](docs/integrations/ra-mcp.md)。
 
 ## 功能
 

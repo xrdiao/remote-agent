@@ -216,7 +216,7 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       clientInfo: { name: 'isolated-hub', version: '1' } });
     assert.equal(Object.hasOwn(init.capabilities, 'events'), true);
     const events = await rpc('events/list', {});
-    assert.deepEqual(events.events.map(event => event.name).sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal']);
+    assert.deepEqual(events.events.map(event => event.name).sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'task.cancelled', 'task.completed', 'task.failed']);
     const listed = await rpc('tools/list', {});
     assert.equal(listed.tools.length, 2);
     assert(listed.tools[0].inputSchema.properties.action.enum.includes('pull_events'));
@@ -781,8 +781,11 @@ test('independent OAuth and MCP sessions exchange durable mail without native ex
   assert.equal((await write(viaSdk, 'ack_agent_message', { ...ack, state: 'delivered', client_request_id: 'late' })).state, 'read');
   assert.equal((await read(raw, 'read_inbox', { ...one, direction: 'outbox' })).messages[0].state, 'read');
 
-  const reply = await write(viaSdk, 'send_agent_message', { ...two, to_agent_id: one.agent_id,
-    reply_to_message_id: first.message_id, client_request_id: 'reply', body: 'Received.' });
+  const replyArgs = { ...two, reply_to_message_id: first.message_id, client_request_id: 'reply', body: 'Received.' };
+  const reply = await write(viaSdk, 'send_agent_message', replyArgs);
+  assert.equal(reply.to_agent_id, one.agent_id);
+  assert.deepEqual(await write(viaSdk, 'send_agent_message', replyArgs), reply);
+  assert.equal((await write(raw, 'send_agent_message', { ...replyArgs, ...another })).error, 'agent_message_not_found');
   assert.equal(reply.reply_to_message_id, first.message_id);
   assert.equal((await read(raw, 'read_inbox', one)).messages[0].message_id, reply.message_id);
   assert.equal((await write(viaSdk, 'send_agent_message', { ...two, to_agent_id: another.agent_id,

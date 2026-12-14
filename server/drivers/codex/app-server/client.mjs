@@ -152,7 +152,7 @@ export class CodexClient extends EventEmitter {
         child.once('exit', (code, signal) => closed(new Error(`Codex 后台已退出（${signal || code}）${this.stderr ? ': ' + this.stderr : ''}`)));
       }
       try {
-        await this.request('initialize', { clientInfo: { name: 'remote-agent', version: '1.0' }, capabilities: { experimentalApi: true } });
+        await this.request('initialize', { clientInfo: { name: 'rallydeck', version: '1.0' }, capabilities: { experimentalApi: true } });
         this.notify('initialized');
         this.ready = true;
       } catch (error) {

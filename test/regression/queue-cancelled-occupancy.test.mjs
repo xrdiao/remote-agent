@@ -13,7 +13,7 @@ import { grokAcp, grokBinding } from '../../server/drivers/cursor/acp/state.mjs'
 import { createFixture } from '../contract/rust-fixture.mjs';
 import { seedExistingLedger } from '../contract/sqlite-fixture.mjs';
 
-test('Cursor releases an acknowledged queue seat only on exact cancellation before native message creation', async t => {
+test('Drivers release an acknowledged queue seat only on exact cancellation before native message creation', async t => {
   const home = os.homedir();
   assert.equal(home, process.env.RA_MCP_TEST_ROOT);
   assert.match(path.basename(home), /^\.test-/);
@@ -22,6 +22,26 @@ test('Cursor releases an acknowledged queue seat only on exact cancellation befo
     computer_id: computerId(), action: 'submit_task', authorization_ref: 'pwa' };
   const rows = [], cases = {};
   seedExistingLedger(DATA_DIR, ledger => {
+    for (const [app, transport] of [['agy', 'agy:acp'], ['claude', 'claude:agent-sdk']]) {
+      const records = [];
+      for (const kind of ['removed', 'differentProject']) {
+        const thread = randomUUID(), request = randomUUID(), opId = randomUUID();
+        const binding = { app, transportId: transport, deviceId: device.id, threadId: thread,
+          projectPath: kind === 'removed' ? home : path.join(home, 'elsewhere') };
+        const task = { task_id: request, operation_id: opId, device: device.id, app, transport, thread_id: thread,
+          window_id: '', project: home, project_scope: home, state: 'ACKNOWLEDGED', when: 'queue',
+          mode: 'existing_session', execution_source: 'pwa', prompt: 'fixture',
+          native_request_id: request, native_queue_id: request, native_queued: true,
+          rust_native_checkpoint: app === 'claude', created: Date.now(), updated: Date.now(), rust_dispatch: { authority } };
+        ledger.task(task);
+        ledger.operation({ id: opId, device: device.id, name: 'send_message', request_id: request, task_id: request,
+          rust_managed: true, dispatch_attempt_id: randomUUID(), state: 'ACKNOWLEDGED', source: 'pwa',
+          at: Date.now(), hash: 'b'.repeat(64) });
+        records.push({ id: request, state: 'CANCELLED', binding, text: 'fixture', createdAt: Date.now() });
+        cases[app + kind] = task;
+      }
+      writeFileSync(path.join(DATA_DIR, app + '-next-turn.json'), JSON.stringify(records));
+    }
     for (const kind of ['cancelled', 'pending', 'missing', 'otherBinding', 'busy', 'otherRequest', 'manual']) {
       const thread = GROK_THREAD_PREFIX + randomUUID();
       const binding = grokBinding(device.id, home, thread, 'pwa');
@@ -67,6 +87,12 @@ test('Cursor releases an acknowledged queue seat only on exact cancellation befo
     client_request_id: 'settle-' + kind }, 'local', 'mcp-oauth');
   const until = Date.now() + 4500;
   while (read('cancelled').state === 'ACKNOWLEDGED' && Date.now() < until) await delay(60);
+  for (const app of ['agy', 'claude']) {
+    while (read(app + 'removed').state === 'ACKNOWLEDGED' && Date.now() < until) await delay(60);
+    assert.equal(read(app + 'removed').state, 'CANCELLED', app);
+    assert.equal(read(app + 'removed').native_queued, false);
+    assert.equal(read(app + 'differentProject').state, 'ACKNOWLEDGED');
+  }
   const cancelled = read('cancelled');
   assert.equal(cancelled.state, 'CANCELLED');
   assert.equal(cancelled.native_queued, false);

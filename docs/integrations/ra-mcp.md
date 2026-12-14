@@ -31,19 +31,23 @@ Ubuntu 使用本机的绝对目录，例如 `/home/alex/projects/my-project`。`
 
 `workspaceRoot` 指向一个已存在的项目目录。它限制 MCP 的文件操作、会话与任务选择、以及终端的起始目录。原生 Agent 和终端进程仍按操作系统权限运行。文件、搜索、项目和终端可以直接使用授权范围内的目标机绝对路径，也可相对于 `list_devices` 返回的配对根填写。目录 `.` 表示配对根。文件操作在目标机将路径归一成根下路径，继续按现有安全文件服务检查链接、目录穿越和条件写入。终端适用其原有 OS 执行权限。Windows 项目可放在 NTFS 或 exFAT 上，RD 配对、任务和回执数据应保留在 NTFS 上的用户目录。
 
-已有部署可以继续使用 `RA_MCP_PUBLIC_URL`，它优先于 `mcp.publicUrl`。省略 `workspaceRoot` 时沿用原规则，文件和任务以用户目录为根，继续按原有配对授权发现会话和创建终端。隔离 QA 的 `RA_MCP_TEST_ROOT` 优先于 `mcp.workspaceRoot`。长期使用请给每台电脑配置固定的 HTTPS 地址。
+入口按 `RD_MCP_PUBLIC_URL`、旧变量 `RA_MCP_PUBLIC_URL`、`mcp.publicUrl` 的顺序选取。省略 `workspaceRoot` 时沿用原规则，文件和任务以用户目录为根，继续按原有配对授权发现会话和创建终端。隔离 QA 的 `RA_MCP_TEST_ROOT` 优先于 `mcp.workspaceRoot`。长期使用请给每台电脑配置固定的 HTTPS 地址。
 
 手机动作只有 `mcp.phones` 为布尔值 `true` 时才进入该目录的 `tools/list` 和 `describe`。省略或 `false` 都不暴露 `list_phones` 及 7 个 `phone_*` 动作。其他类型同样不暴露这些动作，并记一条不回显配置内容的诊断；MCP、OAuth、持久派发和 Work 唤醒仍启动。联网、登录和 Armed 仍是运行状态，不改变目录。OAuth scope 不变：读权限看不到控制工具，手机写入仍要求 `ra:control`。
 
+## 升级已有客户端
+
+HTTP MCP 只公布 `rd_read` 和 `rd_control`。升级后刷新客户端的工具与事件目录。缓存的 `ra_read`、`ra_control` 调用沿用同一权限、任务与回执，旧调用返回原工具名。OAuth scope、节点签名、已有存储路径保持不变。CLI 优先读取 `RD_COMMAND_TOKEN`，兼容 `RA_COMMAND_TOKEN`。新建的 Fusion 通道使用 `rd_fusion`、`rd_fusion_read`、`rd_fusion_collaborate`。保留已绑定的内部服务器标识。
+
 ## 跨节点通用动作
 
-Hub v3 的跨节点 MCP 使用已登记的 Hub 授权和 `ra_read` / `ra_control`。Fusion 远端 Worker 同样向目标 Core 提交普通任务。已退役的签名直连、工作区和预设 API 返回拒绝或不存在，已有工作记录可按原归属只读查询。
+Hub v3 的跨节点 MCP 使用已登记的 Hub 授权和 `rd_read` / `rd_control`。Fusion 远端 Worker 同样向目标 Core 提交普通任务。已退役的签名直连、工作区和预设 API 返回拒绝或不存在，已有工作记录可按原归属只读查询。
 
 ## 同一自建 Hub 的电脑互控
 
-用 `list_nodes` 查看有权访问的节点与能力。选中节点后，在 `ra_read` 或 `ra_control` 顶层用 `target` 传入别名或节点 ID。目标权限由 Hub inbound 和当前主体共同决定。机主可用 `npm run hub -- nodes` 核对 ID，并用 `npm run hub -- set-node "$NODE" '{"inbound":"read"}'` 把目标改为只读。可选择 `off`、`read` 或 `control`。
+用 `list_nodes` 查看有权访问的节点与能力。选中节点后，在 `rd_read` 或 `rd_control` 顶层用 `target` 传入别名或节点 ID。目标权限由 Hub inbound 和当前主体共同决定。机主可用 `npm run hub -- nodes` 核对 ID，并用 `npm run hub -- set-node "$NODE" '{"inbound":"read"}'` 把目标改为只读。可选择 `off`、`read` 或 `control`。
 
-CLI 和 HTTP 与同一 OAuth 主体的 MCP 共用动作和回执。OAuth 客户端向目标入口的 `POST /api/command` 发送下列 JSON。CLI 用 `RA_COMMAND_TOKEN=<access-token> node cli/command.mjs <HTTPS-origin>` 从 stdin 读取同一 JSON。Standalone 本机省略 `target`。
+CLI 和 HTTP 与同一 OAuth 主体的 MCP 共用动作和回执。OAuth 客户端向目标入口的 `POST /api/command` 发送下列 JSON。CLI 用 `RD_COMMAND_TOKEN=<access-token> node cli/command.mjs <HTTPS-origin>` 从 stdin 读取同一 JSON。Standalone 本机省略 `target`。
 
 ```json
 {"v":1,"target":"build-node","action":"list_app_capabilities","params":{"app":"opencode"}}
@@ -78,7 +82,7 @@ Hub 机主通过本地管理接口开启机主登记窗口，再在终端核对�
 1. 在目标电脑启动对应环境的 RD 配对流程。
 2. 在 RD OAuth 页面点击申请授权。机主终端或本机登记窗口显示该请求的客户端、来源和核对码。
 3. 核对 OAuth 页面与电脑授权窗口的六位确认码、客户端名称及目标环境，再批准本次配对。过期后重新生成配对请求。
-4. 首次连接后，通过 `ra_read` 的 `list_devices` 核对电脑身份和项目根；需要选择应用时用 `list_app_capabilities` 查看就绪态。已核对且未变化的目标与能力可复用，不要求每次派发前重新扫描。
+4. 首次连接后，通过 `rd_read` 的 `list_devices` 核对电脑身份和项目根；需要选择应用时用 `list_app_capabilities` 查看就绪态。已核对且未变化的目标与能力可复用，不要求每次派发前重新扫描。
 5. 在已授权的测试项目中验证需要的读取与控制操作。工具发现成功、OAuth 成功、原生应用完成任务是不同的验收项。
 
 匿名 MCP 初始化与工具发现只披露协议和工具定义，不能读取设备、会话或文件数据。执行工具必须经过配对授权与对应 scope 检查。读权限不能调用写入、发送、审批或取消操作；有副作用的工具不得伪装为只读工具以绕过客户端限制。
@@ -87,9 +91,9 @@ Hub 机主通过本地管理接口开启机主登记窗口，再在终端核对�
 
 ## 双工具接口
 
-`ra_read` 提供只读动作和 `describe`，具有控制 scope 的客户端也可调用 `ra_control`。匿名发现显示两项工具定义；只读 scope 仅列 `ra_read`。初始化、工具描述和 `describe.guidance` 按实际入口给出寻址说明，MCP 与 Fusion 沿用相同的任务授权、原生路由和恢复规则。已知动作可直接调用，需要发现或确认契约时按下表选择。
+`rd_read` 提供只读动作和 `describe`，具有控制 scope 的客户端也可调用 `rd_control`。匿名发现显示两项工具定义；只读 scope 仅列 `rd_read`。初始化、工具描述和 `describe.guidance` 按实际入口给出寻址说明，MCP 与 Fusion 沿用相同的任务授权、原生路由和恢复规则。已知动作可直接调用，需要发现或确认契约时按下表选择。
 
-| `ra_read` 的调用 | 返回内容 |
+| `rd_read` 的调用 | 返回内容 |
 | --- | --- |
 | `{action:"describe"}` | 使用说明、当前目录信息和常用动作示例 |
 | `{action:"describe",params:{action:"submit_task"}}` | 该动作的说明、`required`、`optional`、字段约束及可用示例 |
@@ -125,10 +129,18 @@ Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由�
 ## 协议版本与工具列表刷新
 
 - `initialize.protocolVersion` 是 MCP SDK 与客户端协商的线协议版本。`initialize.serverInfo.version` 包含服务端包版本及可用时的源码指纹短标记。两者与 PWA 静态资源版本各自独立。
-- `tools/list` 和 HTTP `ra_read describe` 的 `_meta["remote-agent/discovery"]` 提供 `api_version`、`action_catalog_sha256` 和 `server_build`。`api_version` 标识 RD Action API 版本，当前为 `3`。Action 指纹由当前入口的工具定义、公开动作 schema，以及同源 `describe` 参数 schema、主指引和 `quick_start` 计算；直连有事件、直连无事件、Hub 和目标转发分别按真实动作面生成，OAuth scope 仍单独决定实际可见工具和允许调用的动作。`describe` 正文的 `catalog` 给出该动作目录的版本与指纹。经 Hub 查询目标时，外层 `_meta` 标识 Hub 入口，正文 `catalog` 标识目标 Relay 经该入口可转发的目录。
+- `tools/list` 和 HTTP `rd_read describe` 的 `_meta["remote-agent/discovery"]` 提供 `api_version`、`action_catalog_sha256` 和 `server_build`。`api_version` 标识 RD Action API 版本，当前为 `3`。Action 指纹由当前入口的工具定义、公开动作 schema，以及同源 `describe` 参数 schema、主指引和 `quick_start` 计算；直连有事件、直连无事件、Hub 和目标转发分别按真实动作面生成，OAuth scope 仍单独决定实际可见工具和允许调用的动作。`describe` 正文的 `catalog` 给出该动作目录的版本与指纹。经 Hub 查询目标时，外层 `_meta` 标识 Hub 入口，正文 `catalog` 标识目标 Relay 经该入口可转发的目录。
 - `server_build.sha256` 是 MCP 服务创建时读取的 `server/`、`lib/` 运行源码和 npm 包元数据快照，独立于 Git 检出、运行配置和浏览器缓存。读取失败时 `source` 为 `unavailable`，指纹为 `null`。这是进程启动时的磁盘源码观察值，可用于区分候选与旧部署。部署验收仍用部署回执中的完整产品指纹。
-- 客户端对同一地址和同一授权记录最近一次 Action 指纹。MCP 重连后重新执行 `tools/list`，Action 指纹或 API 版本变化时丢弃旧动作 schema，并对所需动作重新执行 `ra_read describe`。授权变化时也重新列工具。客户端若仅提供图形界面，使用其刷新工具功能，或断开后重新连接同一地址。仅遇到工具缓存陈旧时无需撤销 OAuth 配对。
+- 客户端对同一地址和同一授权记录最近一次 Action 指纹。MCP 重连后重新执行 `tools/list`，Action 指纹或 API 版本变化时丢弃旧动作 schema，并对所需动作重新执行 `rd_read describe`。授权变化时也重新列工具。客户端若仅提供图形界面，使用其刷新工具功能，或断开后重新连接同一地址。仅遇到工具缓存陈旧时无需撤销 OAuth 配对。
 - 当前 `/mcp` 使用无状态 Streamable HTTP。服务端不声明 `tools.listChanged`，诊断中 `tool_list_changed_notifications` 为 `false`。`server_event_methods` 表示 Relay 是否公开事件 RPC，宿主实际提供的订阅能力以该宿主为准。`server_event_methods` 报告 Relay 提供事件 RPC 的情况。宿主是否实际开放订阅仍由宿主自身提供的能力判定。客户端主动刷新能力和结果需单独验证。 [MCP 工具通知规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
+## Hub 长任务与跨会话接续
+
+1. 提交前保存目标与稳定的 `client_request_id`。响应丢失时按原节点、动作与请求键调用 `operation_status`，得到 `task_id` 后沿 `get_task` 读取当前状态。换会话需要同一授权主体。仅在要发送新一轮目标时用 `submit_task(continue_task_id, prompt, client_request_id)`。
+2. 已支持原生订阅的宿主可按 `terminal_subscription.events` 选择 `task.completed`、`task.failed`、`task.cancelled`，每个事件复用 `terminal_subscription.params` 中的节点 ID、任务 ID 与 `replay=retained`。Fusion 主控使用 `fusion.main_terminal` 加原 work 和 run。先完成后登记也能回放保留事件。按事件 ID 去重，再核对终态、输出与产物。
+3. `host_subscription_unconfirmed` 表示宿主是否登记仍未确定。`webhook_verified` 只证明回调挑战通过。宿主是否实际运行需要接收端证据。`pull_only` 需要主动读取，无法自行唤醒对话。
+4. Hub 主动拉取可用 `update_event_subscription`，顶层选 `target`，参数传 `op=subscribe`、`task_id` 或 `task_ids`、`replay=retained` 与请求键。换会话后用 `list_event_subscriptions` 找回订阅，用 `pull_events(id)` 重读未确认内容。核验整页后才用新请求键按 `op=ack,id,cursor` 确认。遇到 `truncated`，先回查原任务账本。空页的 `next_call` 可继续等待，读取超时不会取消任务。
+5. 已有工作项可直接按索引调用 `fusion_submit` 续做或 `fusion_update` 处理。多目标或未索引时补原 `target`。任务内沟通用 `mail_send`，普通会话互发用 `send_agent_message`，回复仅需给出原消息 ID、正文及自己的会话凭据和请求键。存储回执与实际执行分开核验。
 
 ## Work 事件回调与终端主动唤醒
 
@@ -154,10 +166,10 @@ v557 在 rong 已验证终端主动唤醒，以及 Codex backend 原生取消、
 
 ## 通过工具拉取任务事件
 
-直连 Relay 启用事件服务后，`tools/list` 和 `describe` 会公开以下动作。同一配对设备内仍按 OAuth 客户端隔离。Hub 和 Peer 继续转发既有任务动作，事件订阅使用目标 Relay 的直连接入。
+直连 Relay 启用事件服务后，`tools/list` 和 `describe` 会公开以下动作。同一配对设备内仍按 OAuth 客户端隔离。本节描述直连 Relay 的事件参数，Hub 的拉取与确认见上文。
 
-1. 用 `ra_control` 的 `update_event_subscription`，传 `{op:"subscribe", project_path, client_request_id}`。默认 `name: "task.*"`，一条订阅覆盖完成、失败、取消、提问、审批、阻塞。也可选一个原事件名，或按 `app`、`task_id` 缩小范围。按任务订阅时用 `task_id` 作为选择器。旧字段 `action` 仍可作为 `op` 的别名。项目订阅可传 `project_match:"directory"`。默认回放仍保留的事件，使用 `replay:"from_now"` 将边界设在首次订阅时刻，`result.replay` 返回实际模式和时间。续订须保留选择器及回放方式。`work.wakeup` 单独订阅，须给出项目。订阅 `id` 位于 `result`，`operation_id` 用于读取本次操作回执。在 `refresh_before` 前用相同选择条件和新的稳定请求 ID 续期，订阅 ID 和事件位置保持。
-2. 用 `ra_read` 的 `pull_events` 传 `{id, cursor, wait_ms}`。默认每页 50 条，`limit` 可取 1–100，`wait_ms` 为 0–25000。`has_more: true` 时沿返回的 `cursor` 继续读。每条事件给出原事件 ID、时间、项目、`data`、已观测的原生 ID 及绑定本订阅的 `ack_ref`。可沿原任务或 Fusion attempt 核对实际状态。
+1. 用 `rd_control` 的 `update_event_subscription`，传 `{op:"subscribe", project_path, client_request_id}`。默认 `name: "task.*"`，一条订阅覆盖完成、失败、取消、提问、审批、阻塞。也可选一个原事件名，或按 `app`、`task_id` 缩小范围。按任务订阅时用 `task_id` 作为选择器。旧字段 `action` 仍可作为 `op` 的别名。项目订阅可传 `project_match:"directory"`。默认回放仍保留的事件，使用 `replay:"from_now"` 将边界设在首次订阅时刻，`result.replay` 返回实际模式和时间。续订须保留选择器及回放方式。`work.wakeup` 单独订阅，须给出项目。订阅 `id` 位于 `result`，`operation_id` 用于读取本次操作回执。在 `refresh_before` 前用相同选择条件和新的稳定请求 ID 续期，订阅 ID 和事件位置保持。
+2. 用 `rd_read` 的 `pull_events` 传 `{id, cursor, wait_ms}`。默认每页 50 条，`limit` 可取 1–100，`wait_ms` 为 0–25000。`has_more: true` 时沿返回的 `cursor` 继续读。每条事件给出原事件 ID、时间、项目、`data`、已观测的原生 ID 及绑定本订阅的 `ack_ref`。可沿原任务或 Fusion attempt 核对实际状态。
 3. 日常拉取保存每条订阅上一页的 `cursor`。如果连接或上下文丢失，先用 `list_event_subscriptions` 找回订阅，省略 `cursor` 可重放仍保留的未处理事件，按 `event_id` 去重。恢复时可给 `pull_events` 增加 `include_continuations:true`，同一次返回当前匹配订阅范围的 `continuations` 快照，包含任务、项目、线程、`waiting_reason`、`next_action` 和时间；它复用原续派机制，不是按事件游标增量分页的另一套任务状态。普通拉取默认省略该快照，分页和等待返回均支持显式读取。`latest_cursor` 是生产侧位置。如果 `truncated:true`，订阅曾遇到保留上限，应结合精简任务列表和原生证据对账。
 4. 核验原生结果并完成所需业务处理后，用 `update_event_subscription` 显式登记，传 `{op:"ack",id,event_id,verification:{ack_ref,evidence},client_request_id}`。使用同一订阅中该事件的 `ack_ref`，`evidence` 填本次实际核验或记录的内容。服务端从持久记录补全原事件和原生身份。相同证据重复 ACK 可取回同一处理时间，证据冲突或引用与现有事件不匹配会拒绝。短回执在 `result` 中返回订阅、事件和处理时间。释放订阅用 `{op:"unsubscribe",id,client_request_id}`。
 
@@ -178,7 +190,7 @@ Hub MCP 用顶层 `target` 选择订阅节点，参数只携带操作和订阅�
 | 发现能否派发 | `list_app_capabilities` 一次读取就绪、提交方式和调度席位 |
 | 查看设备与资源 | `list_devices`、`get_host_resources`、`list_cluster_overview` |
 | 读取、搜索和编辑文件 | `read_file`、`grep_files`、`patch_file`、`save_file` |
-| 执行短命令 | `run_command`（`ra_control`） |
+| 执行短命令 | `run_command`（`rd_control`） |
 | 创建并立即执行任务 | `submit_task` |
 | 查询任务与读取结果 | `list_tasks`、`get_task` 的终态预览，完整账本输出用 `read_task_output` |
 | 恢复订阅与拉取变化 | `list_event_subscriptions`、`pull_events`、`update_event_subscription`（写） |
@@ -190,7 +202,7 @@ Hub MCP 用顶层 `target` 选择订阅节点，参数只携带操作和订阅�
 
 按当前信息选择调用：
 
-1. 目标电脑、`app` 和 `project_path` 已明确且任务已授权时，直接调用 `ra_control({action:"submit_task",params:{app,project_path,prompt,client_request_id}})`。正文只写本轮目标、必要变化或约束、交付或停止条件。RD 按现有规则自动路由、复用匹配空闲会话和检查容量，不要求先扫容量、会话或手工构造窗口 ID。原请求和任务记录保留；复用会话继承已有上下文，新会话只补所缺的必要信息。仅检查或仅切换时，按用户给的条件收尾。
+1. 目标电脑、`app` 和 `project_path` 已明确且任务已授权时，直接调用 `rd_control({action:"submit_task",params:{app,project_path,prompt,client_request_id}})`。正文只写本轮目标、必要变化或约束、交付或停止条件。RD 按现有规则自动路由、复用匹配空闲会话和检查容量，不要求先扫容量、会话或手工构造窗口 ID。原请求和任务记录保留；复用会话继承已有上下文，新会话只补所缺的必要信息。仅检查或仅切换时，按用户给的条件收尾。
 2. 目标或执行器尚未确定时，再用 `list_devices`、`list_cluster_overview` 或 `list_app_capabilities` 获取需要的信息。`list_app_capabilities` 可按 `app` 限定探查；只有核对具体原生动作时才用 `{app,detail:true}`，需要人为选择或核对精确会话时才使用分页的 `list_sessions`。
 3. 也可提供发现结果中的精确 `window_id` 与 `thread_id`，或传同设备的 `continue_task_id`。沿原任务继续时，`submit_task` 只需这项 ID、新一轮 `prompt` 和本次调用的稳定 `client_request_id`，`app` 与 `project_path` 从该任务推导。省略精确绑定时优先复用同设备、同软件、同传输、同项目且符合所请求模型和思考强度的空闲会话，找不到安全匹配时独立创建。默认传输分别为 Codex App Server、Claude Agent SDK、Cursor/Grok ACP、Devin ACP、OpenCode HTTP API、Antigravity ACP。Cursor/Grok 和 Devin 继续兼容 `window_id: "backend"`。可以用 `transport` 指定传输，显式选择桌面时也要提供真实 `window_id`。`session_policy: "new"` 明确要求创建新会话。
 4. 恢复工作时用 `list_tasks`  合并读取原任务、待处理事项和各应用调度席位；已有事件订阅时按游标读取变化，恢复上下文时可同时请求 continuations。需要原生证据时用 `get_task`，`wait_ms` 可选，范围 0–25000；这可能主动核对并结算任务。真实 webhook 自动回路依赖任务事件，使用原账本和 `read_task_output` 核验已保存结果，不用主动结算冒充自主回调。分别核对 ACK（原生接收回执）、原生终态、功能验收和整体交付。
@@ -243,9 +255,9 @@ Codex、Cursor、Devin 的 `read_session` 返回所选会话的结构化 `messag
 
 `save_file` 和 PWA 编辑器复用文件版本检查。编辑器预览返回的 `sha256` 也可用于 MCP 的 `expected_sha256`。遇到版本冲突时先重新读文件对照草稿，再提交基于新版本的修改。
 
-大文件或局部改动使用 `ra_control` 的 `patch_file`。先用带行范围的 `read_file` 取目标文本和整个文件的 SHA-256，再传 `path`、`old_text`、`new_text`、`expected_sha256` 和稳定的 `client_request_id`。只替换一处精确匹配，换行和空白也参与匹配。删除时传空字符串作为 `new_text`。文件上限为 8 MiB。无匹配返回 `patch_text_not_found`，多处匹配（含重叠）返回 `patch_text_ambiguous`，版本过期返回 `expected_sha256_mismatch`。恢复时读原回执。签名直连、Hub 和 Linux Lite 使用同一动作契约。
+大文件或局部改动使用 `rd_control` 的 `patch_file`。先用带行范围的 `read_file` 取目标文本和整个文件的 SHA-256，再传 `path`、`old_text`、`new_text`、`expected_sha256` 和稳定的 `client_request_id`。只替换一处精确匹配，换行和空白也参与匹配。删除时传空字符串作为 `new_text`。文件上限为 8 MiB。无匹配返回 `patch_text_not_found`，多处匹配（含重叠）返回 `patch_text_ambiguous`，版本过期返回 `expected_sha256_mismatch`。恢复时读原回执。签名直连、Hub 和 Linux Lite 使用同一动作契约。
 
-短命令使用 `ra_control` 的 `run_command`，传 `cwd`、`command` 与可选的 `timeout_ms`（允许 1–60000 毫秒，默认 15000）。`cwd` 是目标机已有目录，必须位于 `list_devices` 给出的配对根内，使用相对路径、根内绝对路径或 `.`。若目录越界，请联系宿主所有者授权包含该目录的工作区。校验约束命令的起始目录，进程继续使用宿主账号的权限。回执外层 `state` 表示 RD 操作结果。`result.process_state` 表示实际子进程成功、非零退出或超时，`exit_code`、`timed_out`、`duration_ms`、`stdout`、`stderr` 和截断标记可进一步核对。超时结果另含 `timeout_ms` 和 `timeout_parameter`，后者给出参数名及最小、最大值。短命令的子进程 PATH 加入运行 Relay 的 Node 目录与存在的用户 Cargo 目录，并保留已有 PATH 项和其他环境变量。断线后用 `operation_status` 沿原 `operation_id`，或原 `action:"run_command"` 和 `client_request_id` 读取既有回执。交互式终端继续使用原入口；`read_terminal` 可带 `since_seq` 拉取增量，或用 `tail_lines` 取末尾几行，增量已掉出保留窗口时返回 `truncated:true`，可重新读取快照。
+短命令使用 `rd_control` 的 `run_command`，传 `cwd`、`command` 与可选的 `timeout_ms`（允许 1–60000 毫秒，默认 15000）。`cwd` 是目标机已有目录，必须位于 `list_devices` 给出的配对根内，使用相对路径、根内绝对路径或 `.`。若目录越界，请联系宿主所有者授权包含该目录的工作区。校验约束命令的起始目录，进程继续使用宿主账号的权限。回执外层 `state` 表示 RD 操作结果。`result.process_state` 表示实际子进程成功、非零退出或超时，`exit_code`、`timed_out`、`duration_ms`、`stdout`、`stderr` 和截断标记可进一步核对。超时结果另含 `timeout_ms` 和 `timeout_parameter`，后者给出参数名及最小、最大值。短命令的子进程 PATH 加入运行 Relay 的 Node 目录与存在的用户 Cargo 目录，并保留已有 PATH 项和其他环境变量。断线后用 `operation_status` 沿原 `operation_id`，或原 `action:"run_command"` 和 `client_request_id` 读取既有回执。交互式终端继续使用原入口；`read_terminal` 可带 `since_seq` 拉取增量，或用 `tail_lines` 取末尾几行，增量已掉出保留窗口时返回 `truncated:true`，可重新读取快照。
 
 `send_message` 和任务提交支持显式 `when`：`idle` 仅空闲发送，`queue` 请求原生排队，`now` 请求原生立即追加。Codex 使用原生 Steer；Devin 的立即发送遵循原生中断语义；Grok 与 Devin 的 ACP 后台支持 RD 排队，均不提供 `now`。旧桌面传输的即时输入以具体窗口能力为准。OpenCode 无 Queue、Steer 或 Fast。不会用 Stop 加重发模拟 Steer。
 
@@ -302,9 +314,9 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 ### 跨设备核实与结清占位
 
-使用目标 Relay 的直连 MCP 入口，并持有 `ra:control`。调用 `ra_read.list_task_occupancy` 查看本机 Rust 任务占位，可传 `app` 和 `limit`，默认 10 条。翻页时把 `next_cursor` 传入 `after`。条目只包含 `task_id`、`app`、`ledger_state` 和脱敏标记，覆盖已离线或已撤销配对设备的占位。
+使用目标 Relay 的直连 MCP 入口，并持有 `ra:control`。调用 `rd_read.list_task_occupancy` 查看本机 Rust 任务占位，可传 `app` 和 `limit`，默认 10 条。翻页时把 `next_cursor` 传入 `after`。条目只包含 `task_id`、`app`、`ledger_state` 和脱敏标记，覆盖已离线或已撤销配对设备的占位。
 
-用 `ra_control.settle_task_occupancy` 传原 `task_id` 和稳定 `client_request_id`。Relay 查询原绑定的原生状态，Rust 用同一事务核对待结清任务及保存回执。确定原生终态时保存该终态。确认归档、原生绑定消失或确已空闲但缺少终态时，在原 ID 下保留 `UNKNOWN` 和释放依据。活跃任务返回 `task_occupancy_active` 及可确认的原生状态，证据不足返回 `task_occupancy_unconfirmed`。请求只观察原生执行并结清台账，原生任务和审批保持原有权限。
+用 `rd_control.settle_task_occupancy` 传原 `task_id` 和稳定 `client_request_id`。Relay 查询原绑定的原生状态，Rust 用同一事务核对待结清任务及保存回执。确定原生终态时保存该终态。确认归档、原生绑定消失或确已空闲但缺少终态时，在原 ID 下保留 `UNKNOWN` 和释放依据。活跃任务返回 `task_occupancy_active` 及可确认的原生状态，证据不足返回 `task_occupancy_unconfirmed`。请求只观察原生执行并结清台账，原生任务和审批保持原有权限。
 
 用 `operation_status` 传 `action:"settle_task_occupancy"` 和原请求键查回执。发现、结清回执和重复查询均只返回脱敏信息，其他设备的项目、原生标识、提示词和输出仍按原权限读取。正常启动与后台巡检沿同一证据规则自动处理。
 
@@ -334,7 +346,7 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 - 核对拟发布源码、运行服务与客户端资源版本一致，确认最终修复已经在验收环境生效。
 - 用已有配对浏览器完成本次要求的统一功能检查，覆盖原生应用、共享 RD 功能和受影响交互；修复新的失败后复验。
 - 核对实际支持的应用动作、审批与问题范围，与能力发现、文档及错误反馈一致。
-- 配置稳定 HTTPS 入口和对应 `RA_MCP_PUBLIC_URL`，明确授权范围、持久数据目录及恢复方式。
+- 配置稳定 HTTPS 入口和对应 `RD_MCP_PUBLIC_URL`，明确授权范围、持久数据目录及恢复方式。
 - 保留 OAuth 设备撤销、scope、文件条件写入、原生请求绑定、操作幂等和未知结果边界。
 
 QA 通过不等于已经部署正式服务。手机真机、其他操作系统、其他 Harness 或跨机 Fusion 的结论，只能由各自的实际证据支持，不能从当前单机浏览器或 MCP 结果推断。

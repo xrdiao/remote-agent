@@ -27,7 +27,7 @@ function mcpEndpoint() {
 }
 
 async function callMcp(client, action, params, timeout) {
-  const name = action === 'submit_task' ? 'ra_control' : 'ra_read';
+  const name = action === 'submit_task' ? 'rd_control' : 'rd_read';
   let reply;
   try { reply = await client.callTool({ name, arguments: { action, params } }, undefined, { timeout }); }
   catch (error) {
@@ -174,7 +174,7 @@ async function externalTransitions(c, app) {
     const { devices } = await call('list_devices', {});
     if (!devices?.some(row => row.computer_id === c.computer))
       throw blocked('external-mcp-computer', 'OAuth MCP 授权指向另一台电脑');
-    if (!tools.some(tool => tool.name === 'ra_control'))
+    if (!tools.some(tool => tool.name === 'rd_control'))
       throw blocked('external-mcp-grant', 'OAuth MCP 授权没有 ra:control 范围');
 
     const operationId = randomUUID(), query = `overview-external-${operationId.slice(0, 8)}`;

@@ -19,6 +19,12 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
   const router = {
     async dispatch(access, name, envelope) {
       assert.equal(name, 'ra_read');
+      if (envelope.action === 'get_task') {
+        const task_id = envelope.params.task_id;
+        const result = access.device.id === reporter && task_id === 'ordinary'
+          ? { task_id, state: 'RUNNING', app: 'codex' } : { error: 'task_not_found' };
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      }
       assert.equal(envelope.action, 'fusion_status');
       assert.equal(envelope.target, target);
       const { run_id, work_id } = envelope.params;
@@ -58,15 +64,16 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
     return { status: 200, body: '' };
   });
   const auth = { canSubscribe: () => true, canDispatch: owner => owner.device === maintainer };
-  const events = createHubFeedbackEvents({ auth, store, router, dataDir, delivery });
-  t.after(events.close);
+  const start = () => createHubFeedbackEvents({ auth, store, router, dataDir, delivery });
+  let events = start();
+  t.after(() => events.close());
   const access = id => ({ device: { id }, client: 'client-' + id, scope: id === maintainer ? 'ra:read ra:control' : 'ra:read' });
   const invoke = (id, method, params) => events.handle(method, params, access(id), () => true);
   const subscribe = (id, name, args, route = 'callback') => invoke(id, 'events/subscribe', { name,
     arguments: { target, ...args }, delivery: { mode: 'webhook', url: 'https://work.example.org/' + route,
       secret: 'whsec_' + Buffer.alloc(32, 1).toString('base64') } });
   const names = (await invoke(maintainer, 'events/list', {})).events.map(row => row.name);
-  assert.deepEqual(names.sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal']);
+  assert.deepEqual(names.sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'task.cancelled', 'task.completed', 'task.failed']);
   const outcome = await subscribe(reporter, 'feedback.resolved', { task_id: reportId });
   const work = await subscribe(maintainer, 'feedback.batch_ready', { project_path: project });
   await assert.rejects(subscribe(other, 'feedback.resolved', { task_id: reportId }), /denied/);
@@ -135,5 +142,38 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
   await subscribe(maintainer, terminal, args, 'after-queued-prune');
   await waitFor(6, 90);
   assert.equal(deliveries[5].subscription, queued.id);
+
+  events.close();
+  events = start();
+  const task = { task_id: 'ordinary' };
+  await assert.rejects(subscribe(other, 'task.completed', task), /denied/);
+  await assert.rejects(subscribe(reporter, 'task.completed', { project_path: project }), /Invalid event/);
+  const job = await subscribe(reporter, 'task.completed', task);
+  assert.equal(job.callback_reason, 'webhook_verified');
+  emit('task.completed', other, project, { ...task, state: 'completed' });
+  emit('task.completed', reporter, project, { ...task, state: 'failed' });
+  const done = emit('task.completed', reporter, project, { ...task, state: 'completed' });
+  listener(done);
+  await waitFor(7);
+  assert.deepEqual(deliveries[6].body.data, { computer_id: target, source: 'mcp',
+    app: 'codex', task_id: task.task_id, state: 'completed' });
+  await assert.rejects(subscribe(other, 'task.completed', task), /denied/);
+  await assert.rejects(subscribe(reporter, 'feedback.resolved', task), /denied/);
+  events.close();
+  events = start();
+  const resumed = await subscribe(reporter, 'task.completed', task, 'another-thread');
+  await waitFor(8);
+  assert.equal(deliveries[7].subscription, resumed.id);
+  assert.equal(deliveries[6].body.eventId, deliveries[7].body.eventId);
+  for (const state of ['failed', 'cancelled']) {
+    const id = 'retained-' + state;
+    const name = 'task.' + state;
+    emit(name, reporter, project, { task_id: id, state });
+    await delay(20);
+    const result = await subscribe(reporter, name, { task_id: id });
+    await waitFor(state === 'failed' ? 9 : 10);
+    assert.equal(deliveries.at(-1).subscription, result.id);
+    assert.equal(deliveries.at(-1).body.data.state, state);
+  }
   assert.equal(deliveries[5].body.data.attempt_id, 'queued-across-prune');
 });

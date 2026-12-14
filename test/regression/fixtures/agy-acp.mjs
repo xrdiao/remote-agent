@@ -39,7 +39,7 @@ async function openToolServer(config) {
   if (!discover.result?.supportedVersions?.includes('2026-07-28')) process.exit(28);
   const catalog = await call(2,'tools/list');
   const names = catalog.result?.tools.map(tool => tool.name);
-  if (!names?.includes('ra_fusion_read') && !names?.includes('ra_fusion_collaborate')) process.exit(29);
+  if (!names?.includes('rd_fusion_read') && !names?.includes('rd_fusion_collaborate')) process.exit(29);
   return { call, names, close:() => child.stdin.end() };
 }
 function complete(sessionId, request, reason = 'end_turn') {
@@ -95,10 +95,10 @@ for await (const line of readline.createInterface({ input: process.stdin, crlfDe
       ongoing.set(params.sessionId, request);
       if (first === 'fusion round-trip fixture' || first === 'unbound tool fixture') {
         const args = { action:'create_work',input:'{}' };
-        const tool = { toolCallId:'call_13383432806311205799', name:'mcp_ra-fusion_ra_fusion', kind:'other',
+        const tool = { toolCallId:'call_13383432806311205799', name:'mcp_ra-fusion_rd_fusion', kind:'other',
           args:{ ...args,toolSummary:'inline native summary' }, status:'in_progress' };
         update(params.sessionId,'tool_call',tool);
-        const reply = await row.mcp.call(3,'tools/call',{ name:'ra_fusion',
+        const reply = await row.mcp.call(3,'tools/call',{ name:'rd_fusion',
           arguments:first === 'unbound tool fixture' ? { ...args,input:'different inputs' } : args });
         if (first === 'fusion round-trip fixture') {
           if (reply.result?.content[0]?.text !== 'isolated workbench tool result') process.exit(30);
@@ -107,7 +107,7 @@ for await (const line of readline.createInterface({ input: process.stdin, crlfDe
         } else if (reply.error?.code !== -32603) process.exit(31);
         complete(params.sessionId,request);
       } else if (first === 'worker collaboration fixture') {
-        const name = 'ra_fusion_collaborate', args = { op: 'read', ack: ['sample-message'] };
+        const name = 'rd_fusion_collaborate', args = { op: 'read', ack: ['sample-message'] };
         if (row.mcp.names.length !== 1 || row.mcp.names[0] !== name) process.exit(34);
         update(params.sessionId,'tool_call',{ toolCallId:'worker-read', name:'mcp_ra-fusion_' + name,
           kind:'other', args, status:'in_progress' });

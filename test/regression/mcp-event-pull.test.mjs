@@ -508,7 +508,7 @@ test('MCP tool pull coalesces kinds and preserves cursors, handling proofs and o
   };
   const control = (...args) => call('ra_control', 'update_event_subscription', ...args);
   const discovery = (await rpc('tools/list', {}, 'tool-read-only')).result.tools;
-  assert.deepEqual(discovery.map(tool => tool.name), ['ra_read']);
+  assert.deepEqual(discovery.map(tool => tool.name), ['rd_read']);
   assert(discovery[0].inputSchema.properties.action.enum.includes('pull_events'));
   assert.equal((await read('describe', { action: 'pull_events', detail: true })).inputSchema.properties.limit.default, 50);
   const selector = { action: 'subscribe', project_path: f.root, client_request_id: 'fixture-task-events' };

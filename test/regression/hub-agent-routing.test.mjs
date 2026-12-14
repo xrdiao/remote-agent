@@ -187,7 +187,8 @@ test('Fusion submit receipts route their suggested observation to the original n
         observedWait = frame.arguments.params.wait_ms;
         return { result: hubPacket({ works: [{ id: work_id, status: 'completed' }] }) };
       } else assert.equal(frame.arguments.action, 'fusion_submit');
-      return { result: hubPacket({ operation: 'fusion_submit', operation_id, state: 'SUCCEEDED', result: { work_id, run_id, next_call: ready } }) };
+      const id = frame.arguments?.params?.client_request_id === 'fusion-indexed-continue' ? randomUUID() : operation_id;
+      return { result: hubPacket({ operation: 'fusion_submit', operation_id: id, state: 'SUCCEEDED', result: { work_id, run_id, next_call: ready } }) };
     },
   };
   const router = createHubRouter(store, id => id === target ? peer : undefined);
@@ -205,6 +206,9 @@ test('Fusion submit receipts route their suggested observation to the original n
   assert.deepEqual(next.arguments, { ...ready.arguments, target, params: { work_id, wait_ms: 25000 } });
   assert.deepEqual(await call(next.name, next.arguments), { works: [{ id: work_id, status: 'completed' }] });
   assert.equal(observedWait, 25000);
+  const continued = await call('ra_control', { action: 'fusion_submit',
+    params: { work_id, prompt: 'Review the existing report', client_request_id: 'fusion-indexed-continue' } });
+  assert.equal(continued.result?.work_id, work_id, JSON.stringify(continued));
   await call('ra_read', { action: 'fusion_status', target, params: { work_id, wait_ms: 35000 } });
   assert.equal(observedWait, 25000);
 });
@@ -232,8 +236,12 @@ test('long poll wakes for authorized events and hides events after a policy chan
   const job = (await store.reserve(target, id, 'submit_task', undefined, 'job-request', {}, true)).row;
   await store.bindOperation(job, randomUUID(), 'job');
   const pull = call('ra_read', 'pull_events', { id: sub.id, wait_ms: 1000 });
-  const sequence = await router.events.push(target, 'task_event', { task_id: 'job', state: 'COMPLETED' });
-  assert.equal((await pull).events[0].event_seq, sequence);
+  const sequence = await router.events.push(target, 'task_event', { task_id: 'job', name: 'task.completed', state: 'completed' });
+  const pulled = await pull;
+  assert.equal(pulled.events[0].event_seq, sequence);
+  assert.deepEqual(pulled.next_call.arguments, { action: 'get_task', target, params: { task_id: 'job' } });
+  const quiet = await call('ra_read', 'pull_events', { id: sub.id, cursor: sequence });
+  assert.deepEqual(quiet.next_call.arguments.params, { id: sub.id, cursor: sequence, wait_ms: 25000 });
   await router.events.push(target, 'task_event', { task_id: 'secret', state: 'COMPLETED' });
   assert.deepEqual((await call('ra_read', 'pull_events', { id: sub.id, cursor: sequence })).events, []);
   await store.setNode(target, { inbound: 'off' });
@@ -414,6 +422,15 @@ test('forwarding errors include actionable hints and stable recovery or node dis
     'list_files', { path: '.' }, 'ra_read');
   assert.equal(disconnected.error, 'device_disconnected');
   assert(disconnected.hint && disconnected.next_call.arguments.target === target);
+  const unresponsivePeer = { ...peer, busy: () => false, request: async () => undefined,
+    capabilities: { ra_read: ['operation_status'], ra_control: ['run_command'], canonical_write: true } };
+  const unconfirmed = await call(dispatch(id => id === target ? unresponsivePeer : undefined),
+    'run_command', { cwd: '.', command: 'true', client_request_id: 'unanswered-preflight' });
+  assert.equal(unconfirmed.error, 'preflight_unconfirmed');
+  assert.equal(unconfirmed.preflight_rejected, true);
+  assert.equal(unconfirmed.diagnostic.stage, 'canonical_preflight');
+  assert.deepEqual(unconfirmed.next_call.arguments, { action: 'operation_status', target,
+    params: { action: 'run_command', client_request_id: 'unanswered-preflight' } });
 
   const originalReserve = store.reserve;
   const journalPeer = { ...peer, busy: () => false,

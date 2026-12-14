@@ -19,13 +19,33 @@ if [[ ${#suites[@]} -eq 0 ]]; then
   exit 1
 fi
 
-core_bin=$(realpath -m -- "${RA_RUST_CORE_BIN:-$repo/bin/ra-core}")
+# Test entrypoints must not inherit the running service's installed Core.
+core_bin=$(realpath -m -- "${RA_TEST_RUST_CORE_BIN:-$repo/bin/ra-core}")
 if [[ ! -x $core_bin ]]; then
-  printf "Missing executable Rust core at %s. Build ra-core or set RA_RUST_CORE_BIN.\\n" "$core_bin" >&2
+  printf "Missing executable Rust core at %s. Build ra-core or set RA_TEST_RUST_CORE_BIN.\n" "$core_bin" >&2
   exit 1
 fi
 
-out="$here/.out"; rm -rf "$out"; mkdir -p "$out"
+core_identity=$("$node_bin" --input-type=module - "$repo" "$core_bin" <<'NODE'
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [root, binary] = process.argv.slice(2);
+const { expectedRustBuild } = await import(pathToFileURL(path.resolve(root, 'lib/rust-provenance.mjs')));
+const { commit } = await expectedRustBuild(root, binary);
+const actual = execFileSync(binary, ['--build-commit'], { encoding: 'utf8', timeout: 3000 }).trim();
+if (actual !== commit) throw Error('rust_core_build_commit_mismatch: source ' + commit + ', binary ' + actual);
+console.log(JSON.stringify({ binary, build_commit: actual, sha256: createHash('sha256').update(readFileSync(binary)).digest('hex') }));
+NODE
+) || exit 1
+
+out_root=${RA_REGRESSION_OUT:-$here/.out}
+mkdir -p -- "$out_root" || exit 1
+out=$(mktemp -d "$out_root/run-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX") || exit 1
+printf '%s\n' "$core_identity" > "$out/core-identity.json"
+printf 'Rust Core: %s\nTAP output: %s\n' "$core_identity" "$out"
 sdk=$(ls "$repo"/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs 2>/dev/null | head -1)
 total_pass=0; total_fail=0; failed=()
 for f in "${suites[@]}"; do

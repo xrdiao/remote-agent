@@ -25,7 +25,7 @@ function compile(file,code) {
   if(file==='server/autostart.mjs')code='export async function relayAutostart(){return {enabled:false,supported:false}}';
   if(file==='server/daemon.mjs'||file==='cli/devices.mjs')code=code.replaceAll('npm run pair','RD.sh pair 或 RD.cmd pair');
   if(file==='server/integrations/ra-mcp/authorization.mjs')code=replace(code,'npm run pair -- --headless','RD.cmd pair 或 ./RD.sh pair');
-  if(file==='server/util.mjs')code=replace(code,'if (listDevices().length) return;', 'if (process.env.RA_MCP_PUBLIC_URL || listDevices().length) return;');
+  if(file==='server/util.mjs')code=replace(code,'if (listDevices().length) return;', 'if (process.env.RD_MCP_PUBLIC_URL || process.env.RA_MCP_PUBLIC_URL || listDevices().length) return;');
   if(file==='server/drivers/claude/sdk-host-client.mjs')code=replace(code,'execArgv: []','execArgv: process.execArgv');
   if(file==='server/integrations/ra-mcp/protocol.mjs')code=replace(code,"['package.json', 'package-lock.json']","['package.json', 'package-lock.json','server/runtime.pak']");
   if(file==='server/integrations/ra-mcp/platform/windows-secure-files.mjs'){

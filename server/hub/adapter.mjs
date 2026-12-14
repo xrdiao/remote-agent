@@ -61,7 +61,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     return true;
   };
   const authorizeGrant=(token,{fresh=false,required='control'}={})=>fresh
-    ? authorityRequest?.(token,required)??Promise.resolve(false)
+    ? Promise.resolve(authorityRequest?.(token,required)).then(result => result?.allowed === true)
     : currentAuthority(token,required);
   const persist = (value, file = bindingPath) => {
     hubPrivateDirectory(path.dirname(file));
@@ -345,7 +345,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           authorityRequest=(token,required)=>new Promise(resolve=>{
             const deny = reason => {
               console.warn('[ra-hub] fresh execution authorization', reason);
-              resolve(false);
+              resolve({ allowed: false, reason });
             };
             if (socket !== ws || !registered) return deny('connection_changed');
             if (!findDevice(current.deviceId) || typeof token !== 'string') return deny('binding_unavailable');
@@ -360,7 +360,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
               }
               if (!rememberAuthority(token, value.policy_epoch, required === 'control' ? 'ra:read ra:control' : 'ra:read'))
                 return deny('policy_epoch_changed');
-              resolve(true);
+              resolve({ allowed: true });
             });
             send({type:'authority_check',payload,proof:signHubFrame('authority_check',nonce,payload,current.privateKey)});
           });
@@ -506,10 +506,17 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
           const pairedHub = {
             ...adapter,
             async refreshTransferAuthority() {
-              if (socket !== ws || abort.signal.aborted) throw Error('transfer_source_unavailable');
-              if (findDevice(current.deviceId) && !currentAuthority(actor.authority))
-                await authorizeGrant(actor.authority, { fresh: true });
-              if (socket !== ws || abort.signal.aborted) throw Error('transfer_source_unavailable');
+              const disconnected = () => Object.assign(Error('transfer_source_unavailable'),
+                { transferCause: 'receiver_hub_disconnected' });
+              if (socket !== ws || abort.signal.aborted) throw disconnected();
+              if (!findDevice(current.deviceId) || currentAuthority(actor.authority)) return;
+              const result = await authorityRequest?.(actor.authority, 'control');
+              if (socket !== ws || abort.signal.aborted) throw disconnected();
+              if (result?.allowed) return;
+              if (['hub_rejected_or_scope_changed', 'binding_unavailable'].includes(result?.reason))
+                throw Object.assign(Error('transfer_authorization_lost'), { transferCause: result.reason });
+              throw Object.assign(Error('transfer_source_unavailable'),
+                { transferCause: 'receiver_authority_unconfirmed' });
             },
             readAgentTransfer(requestDevice, source, read, options) {
               if (socket !== ws || abort.signal.aborted) throw Error('transfer_source_unavailable');

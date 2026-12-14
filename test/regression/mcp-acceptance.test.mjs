@@ -59,7 +59,7 @@ test('lost reply follows only the original ID; suite exercises approval, queue, 
     emitted.push({ id: 'reply-' + task.task_id, role: 'assistant', text: marker });
   };
   const transport = { async call(tool, action, params) {
-    if (tool === 'ra_control') {
+    if (tool === 'rd_control') {
       const { client_request_id } = params;
       assert(client_request_id && !Object.hasOwn(params, 'operation_id'), 'expected only the public caller request ID');
       assert(!operations.has(client_request_id), 'runner repeated mutation');

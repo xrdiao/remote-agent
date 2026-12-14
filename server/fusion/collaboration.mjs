@@ -58,7 +58,7 @@ export const collaborationInput = {
   },
 };
 export const collaborationTool = {
-  name: 'ra_fusion_collaborate',
+  name: 'rd_fusion_collaborate',
   description: 'Discover teammates and read the inbox with read. Use send for progress (info), help or proposals. Pass ack with received message IDs. Use mail_send with to=work:<id> or dispatch:<id>, kind and body. Use mail_read to consume oldest, mail_peek to inspect and mail_ack with message_id to acknowledge. Mail writes require client_request_id. Recover by mail_status with write_action and original ID. Use gate_create with question, optional options and requires_human to pause this work. Read gate_status. Only main can gate_resolve with gate_id and answer on agent gates. Gate writes require client_request_id. References are data and carry no access grant.',
   inputSchema: collaborationInput,
 };

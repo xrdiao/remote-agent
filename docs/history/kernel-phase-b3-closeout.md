@@ -1,8 +1,8 @@
 # B3 收尾 · lihe 正式 PWA 与 NUC 灰度
 
-> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](core-unify.md) 与 [驱动接入](adding-an-app.md)。
+> **历史记录。** 当时的实现、流程与验收留存于此。现行规范见 [Core 统一](../refactor/core-unify.md) 与 [驱动接入](../refactor/adding-an-app.md)。
 
-> 历史阶段记录。当前运行边界见 [Core 统一](core-unify.md) 和 [内核契约](kernel-contract.md)。
+> 历史阶段记录。当前运行边界见 [Core 统一](../refactor/core-unify.md) 和 [内核契约](../refactor/kernel-contract.md)。
 
 lihe 和 NUC 现均运行正式提交 `dfab9d5708e8c3733c4ab27793b848768492e40e`，产品 SHA-256 为 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`。sysu 原版本保持。本轮验证范围为 B3，未开始阶段 C。
 

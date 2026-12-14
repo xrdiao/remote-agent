@@ -25,7 +25,7 @@
 
 ## 查询和验证
 
-`ra_read` 的 `get_task` 返回 `worker_health` 样本，包含 `phase`、`reason`、`since`、`nudges`，以及已产生的提醒 ID 和 `delivery`。其中 `since` 为本次观测到相同状态的 Unix 毫秒时间。阶段 `watching`、`nudged`、`escalated` 分别表示观察中、已发起提醒、已记录升级。派发方可通过 `mail_wait` 查看升级消息。核对原生任务状态时仍以 `state` 为准。
+`rd_read` 的 `get_task` 返回 `worker_health` 样本，包含 `phase`、`reason`、`since`、`nudges`，以及已产生的提醒 ID 和 `delivery`。其中 `since` 为本次观测到相同状态的 Unix 毫秒时间。阶段 `watching`、`nudged`、`escalated` 分别表示观察中、已发起提醒、已记录升级。派发方可通过 `mail_wait` 查看升级消息。核对原生任务状态时仍以 `state` 为准。
 
 ```sh
 cargo test --offline --manifest-path crates/ra-core/Cargo.toml storage::health

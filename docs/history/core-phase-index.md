@@ -1,0 +1,16 @@
+# Core 阶段验收归档
+
+- [阶段 B1 隔离验收（2026-12-07，lihe）](kernel-phase-b1.md)
+- [阶段 B2 灰度验收（2026-12-07）](kernel-phase-b2-gray.md)
+- [B2 正式部署追溯与压测（2026-12-07）](kernel-phase-b2-production-load.md)
+- [阶段 B2 · Task 写权移交与隔离验收（2026-12-07，lihe）](kernel-phase-b2.md)
+- [B3 收尾 · lihe 正式 PWA 与 NUC 灰度](kernel-phase-b3-closeout.md)
+- [阶段 B3 · lihe 正式灰度、回退与续测](kernel-phase-b3-formal-gray.md)
+- [阶段 B3 · 独立 Task 账本与统一席位](kernel-phase-b3.md)
+- [阶段 C 正式灰度](kernel-phase-c-formal-gray.md)
+- [阶段 C 候选验收](kernel-phase-c.md)
+- [阶段 D · Linux Lite 实现和 rong 验收](kernel-phase-d-linux-lite.md)
+- [阶段 D · rong 低资源 Linux 对照基线](kernel-phase-d-rong-baseline.md)
+- [阶段 E · 跨链路取消与执行恢复](kernel-phase-e-cancel-recovery.md)
+- [阶段 E · 跨链路回执恢复](kernel-phase-e-receipt-recovery.md)
+- [阶段 E 多链路写入与回执收尾](kernel-phase-e-routed-writes.md)

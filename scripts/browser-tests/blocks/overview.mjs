@@ -679,8 +679,7 @@ export default [
     const before = await readSaved();
     const setFavorite = async expected => {
       // 收藏可以把会话移到另一个折叠分组，每次先按原生会话重新展开。
-      const card = await c.reveal(target);
-      await b.hold(`${card} .ov-title`);
+      await c.manageCard(target);
       await b.click('#sheet [data-agent-action="favorite"]');
       await b.wait(`(${row})?.favorite===${expected}`, '同一会话收藏回执');
       c.equal(await readSaved(), expected, '中继独立回读收藏状态');

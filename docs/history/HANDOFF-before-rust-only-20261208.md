@@ -92,11 +92,11 @@ JS 与 Rust 契约样本各 8 项通过，13 个差分观察一致。模拟 Driv
 
 ## 原生运行时重构 · 阶段 E 跨链路取消与恢复通过
 
-2026-12-08（UTC+8），候选分支 refactor/kernel-phase-e。直连 OAuth 可预领限定原 Task 和取消请求的执行票据。签名 Peer 和 Hub 使用原取消 ID 和原生轮次。rong 完整链路 19 项、Linux Lite 17 项、OpenCode 接口夹具 25 项、强杀后恢复 1 项、Lite 镜像冒烟 1 项均通过。原生中断只发送一次，证据不足保留 UNKNOWN。完整回归 873 项通过。见 [跨链路取消与执行恢复](../refactor/kernel-phase-e-cancel-recovery.md) 和 [跨链路回执恢复](../refactor/kernel-phase-e-receipt-recovery.md)。
+2026-12-08（UTC+8），候选分支 refactor/kernel-phase-e。直连 OAuth 可预领限定原 Task 和取消请求的执行票据。签名 Peer 和 Hub 使用原取消 ID 和原生轮次。rong 完整链路 19 项、Linux Lite 17 项、OpenCode 接口夹具 25 项、强杀后恢复 1 项、Lite 镜像冒烟 1 项均通过。原生中断只发送一次，证据不足保留 UNKNOWN。完整回归 873 项通过。见 [跨链路取消与执行恢复](kernel-phase-e-cancel-recovery.md) 和 [跨链路回执恢复](kernel-phase-e-receipt-recovery.md)。
 
 ## 原生运行时重构 · 阶段 D Linux Lite 验收通过
 
-2026-12-08（UTC+8），候选分支 refactor/kernel-phase-d 完成 Linux Lite。rong 同一基础镜像、1 核 / 512 MiB 实测，镜像 1,352 MB → 245 MB，空闲 RSS 193,944 → 94,032 KiB，首次认证读取 811.9 → 350.5 ms。断网和强杀后按原 ID 查回，两个用例均只执行一次。签名 Peer / Hub 传输在相同限额下 15 通过，完整回归 868 通过，静态检查通过。详见 [验收记录](../refactor/kernel-phase-d-linux-lite.md) 和 [部署步骤](../../deploy/linux-lite/README.md)。ARM64、MCU、设备功耗与整机掉电待实机验证。
+2026-12-08（UTC+8），候选分支 refactor/kernel-phase-d 完成 Linux Lite。rong 同一基础镜像、1 核 / 512 MiB 实测，镜像 1,352 MB → 245 MB，空闲 RSS 193,944 → 94,032 KiB，首次认证读取 811.9 → 350.5 ms。断网和强杀后按原 ID 查回，两个用例均只执行一次。签名 Peer / Hub 传输在相同限额下 15 通过，完整回归 868 通过，静态检查通过。详见 [验收记录](kernel-phase-d-linux-lite.md) 和 [部署步骤](../../deploy/linux-lite/README.md)。ARM64、MCU、设备功耗与整机掉电待实机验证。
 
 ## 原生运行时重构 · 阶段 C 正式灰度通过
 
@@ -104,11 +104,11 @@ JS 与 Rust 契约样本各 8 项通过，13 个差分观察一致。模拟 Driv
 
 lihe 核对正式 PWA 与 MCP 复用同一 Codex 会话、活跃时一个席位、按原轮次取消及重连回读。NUC 核对 Claude 审批和取消、AGY 只读冒烟、Claude Fusion 工具回执及双工作台并行时的精确停止。真实 Driver Host 故障用例保留原 Task 和原生消息，下一条原生 ACK 用时 10.448 秒。新建 Fusion 的会话 UUID 和工作台停止的原生轮次识别已修复，相关测试会话已归档或关闭。
 
-全量回归 867 PASS / 0 FAIL，静态检查全通过。详见 [阶段 C 正式灰度](../refactor/kernel-phase-c-formal-gray.md) 和 [阶段 C 隔离验收](../refactor/kernel-phase-c.md)。
+全量回归 867 PASS / 0 FAIL，静态检查全通过。详见 [阶段 C 正式灰度](kernel-phase-c-formal-gray.md) 和 [阶段 C 隔离验收](kernel-phase-c.md)。
 
 ## 原生运行时重构 · B3 收尾通过
 
-lihe、NUC 均运行正式提交 `dfab9d5708e8c3733c4ab27793b848768492e40e`，产品指纹 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`。两台 3939 正常，sysu 保持原版本。详见 [B3 收尾](../refactor/kernel-phase-b3-closeout.md) 和 [首轮灰度与续测](../refactor/kernel-phase-b3-formal-gray.md)。
+lihe、NUC 均运行正式提交 `dfab9d5708e8c3733c4ab27793b848768492e40e`，产品指纹 `958e747f066f00b5af411eb999f6d1dc5d0b3e03158eb04fcab53bbf9ef08652`。两台 3939 正常，sysu 保持原版本。详见 [B3 收尾](kernel-phase-b3-closeout.md) 和 [首轮灰度与续测](kernel-phase-b3-formal-gray.md)。
 
 - lihe 正式复测 15 个真实任务，OpenCode 原取消回执修复已验证。此次正式 PWA 另核对 390×844 视口下的完成、运行中取消和断线重连，MCP 回读与两个原生消息 ID 一致。测试身份已撤销，测试会话已归档。relay PID `4080505`、kernel PID `4083230`。
 - NUC 正式回退演练合并读回 111 条任务、225 条操作回执、225 个请求键，98 条旧回执留在原归档位置。重新激活后 Claude、AGY 各 5 条，均覆盖新建、原会话复用、只读审批和取消。10 条终态 MCP 事件、10 个原生消息 ID 均唯一，影子差异、重复派发和未确认记录均为 0。relay PID `1656009`、kernel PID `1656001`，重启计数均为 0。
@@ -117,17 +117,17 @@ B3 的正式运行情况见本节，阶段 C 候选进度见上节。
 
 ## 原生运行时重构 · 阶段 B2 lihe 单机灰度（2026-12-07）
 
-B2 灰度期间，lihe 正式源码保持干净的 `67258409`。首轮和首次续测各发现一条 Devin 跨采样点差异并回退；同一记录稳定复读一致后，于 2026-12-07 21:40:19.506（UTC+8）保持内核写权并完成 60 个有效压力用例，每驱动 15 个。60 个原生消息 ID 唯一，终了 15,314 个对象稳定对比零差异，重复派发 0。Codex 完成原生单次审批；运行中和排队时两次 SIGKILL 分别用 1.238 和 1.376 秒恢复 `hello`。NUC 首次切换因旧 transient unit 退出后仍为 failed 而中止；用户启动原 relay 后，改为启动仍加载的同一单元，于 2026-12-07 22:04:54.991（UTC+8）干净部署与 lihe 相同的 `67258409`。NUC 回退演练 3,357 个对象前后相同，最终 cutover 为 22:06:53.165。Claude 5 条、AGY 10 条均进入完成或取消终态，两个驱动都覆盖新建、复用、单次审批和取消。15 个原生消息 ID 唯一，最终 3,416 个对象影子差异 0，重复派发 0。NUC relay PID 1626651、kernel PID 1627161，两机均保持内核写权。详见 [正式部署追溯与压测](../refactor/kernel-phase-b2-production-load.md)。
+B2 灰度期间，lihe 正式源码保持干净的 `67258409`。首轮和首次续测各发现一条 Devin 跨采样点差异并回退；同一记录稳定复读一致后，于 2026-12-07 21:40:19.506（UTC+8）保持内核写权并完成 60 个有效压力用例，每驱动 15 个。60 个原生消息 ID 唯一，终了 15,314 个对象稳定对比零差异，重复派发 0。Codex 完成原生单次审批；运行中和排队时两次 SIGKILL 分别用 1.238 和 1.376 秒恢复 `hello`。NUC 首次切换因旧 transient unit 退出后仍为 failed 而中止；用户启动原 relay 后，改为启动仍加载的同一单元，于 2026-12-07 22:04:54.991（UTC+8）干净部署与 lihe 相同的 `67258409`。NUC 回退演练 3,357 个对象前后相同，最终 cutover 为 22:06:53.165。Claude 5 条、AGY 10 条均进入完成或取消终态，两个驱动都覆盖新建、复用、单次审批和取消。15 个原生消息 ID 唯一，最终 3,416 个对象影子差异 0，重复派发 0。NUC relay PID 1626651、kernel PID 1627161，两机均保持内核写权。详见 [正式部署追溯与压测](kernel-phase-b2-production-load.md)。
 
 lihe 正式仓库于 2026-12-07 21:21:04.156（UTC+8）切为干净的 detached checkout `672584091550542ec7adb749d1e13c53b450eeec`，产品 SHA-256 `54e975b023b57d1f10c12c56a6d3244d11aa177577123fbfdfa900eceb8353d2`，与候选冻结提交相同。切换前指纹 `f07ca147bf5e37af49e28bd2fc7941a35b68d13a402c695885189e2abd34ba9b`，六处差异均为 app 静态资源及前端样式。旧正式工作树含暂存、未跟踪内容，已通过 `refs/ra-deploy/lihe-pre-67258409` 保留。在零活动 Task 时重启 relay，当时 PID `4002040`，启动代次 `e89c4e8f9ea44cbea4a9aad0f539009a`。kernel PID 与启动代次保持，切换状态文件逐字节保持，仍为 kernel 模式。
 
-候选分支 `refactor/kernel-phase-b2-gray` 基于 B2。详见 [隔离验收与正式预检](../refactor/kernel-phase-b2-gray.md)。真实 Codex、Cursor、Devin 的已适用用例通过，合计核对 12 个原生消息 ID 和 12 对 MCP/PWA 终态事件。影子差异与观察到的重复派发均为 0。Claude 原生端未登录。新增只读 `npm run --silent kernel_gray_status`，全量回归 854 PASS / 0 FAIL，六项静态检查通过。
+候选分支 `refactor/kernel-phase-b2-gray` 基于 B2。详见 [隔离验收与正式预检](kernel-phase-b2-gray.md)。真实 Codex、Cursor、Devin 的已适用用例通过，合计核对 12 个原生消息 ID 和 12 对 MCP/PWA 终态事件。影子差异与观察到的重复派发均为 0。Claude 原生端未登录。新增只读 `npm run --silent kernel_gray_status`，全量回归 854 PASS / 0 FAIL，六项静态检查通过。
 
 lihe 正式环境已灰度，`cutover_at` 为 2026-12-07 21:07:12.750（UTC+8）。零字节历史索引已按授权删除，完整回执保留。正式 MCP Codex 和 OpenCode 免费模型各完成一项，OpenCode 另取消一项。回退合并 11 条记录，14,980 个对象 ID 前后一致，正式 MCP 逐条读回。再次切换后 SIGKILL 到 `hello` 为 1.371 秒，relay 老任务和 kernel 新任务均完成。正式影子差异和观察到的重复派发均为 0。relay PID 3991611，kernel PID 3993266，后者系统重启计数 1。正式证据在 `_shots/kernel-phase-b2-gray/formal/`。NUC 和 sysu 未部署。
 
 ## 原生运行时重构 · 阶段 B2（2026-12-07）
 
-候选 `refactor/kernel-phase-b2` 源自 B1 `84f5aa9e`。已交付 [B2 隔离验收](../refactor/kernel-phase-b2.md)，包含对象级写权移交、`kernel_cutover`、双向席位 IPC 及 60 秒影子对比。Task、Operation 与请求键随新 Task 进入内核写权，旧组按原路径完成。3939、授权、Driver 接入、席位判定及事件投递仍归 relay。
+候选 `refactor/kernel-phase-b2` 源自 B1 `84f5aa9e`。已交付 [B2 隔离验收](kernel-phase-b2.md)，包含对象级写权移交、`kernel_cutover`、双向席位 IPC 及 60 秒影子对比。Task、Operation 与请求键随新 Task 进入内核写权，旧组按原路径完成。3939、授权、Driver 接入、席位判定及事件投递仍归 relay。
 
 lihe 隔离结果为 5 个旧任务跨切换完成、30 个新任务完成。运行中 30 席对齐，收尾 113 条记录一致。原生 37 次发送无重复。回退前后各有 37 条 Task、37 条 Operation、37 个请求键，全部可由 relay 读回。合计空闲 RSS 最大 262,920 KiB，SIGKILL 到 `hello` 1.376 s、到认证写 1.572 s，提交 P95 234.544 ms、列表 P95 2.895 ms。正式服务仍为 v603，PID 3846473、NRestarts 0。
 

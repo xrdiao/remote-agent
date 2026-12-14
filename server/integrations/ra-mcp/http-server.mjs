@@ -3,7 +3,7 @@ import { createCommandDispatch } from '../../command.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DATA_DIR } from '../../../lib/auth.mjs';
-import { toolPayload } from '../../../lib/mcp-tool-result.mjs';
+import { toolPayload, publicNames, publicResult, wireToolName, publicTool } from '../../../lib/mcp-tool-result.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -202,7 +202,8 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
   const beginTrace=diagnostics ? connectionDiagnostics() : () => null;
   const workDiagnostics=workEventsDiagnostics();
   const catalog = catalogForTools(definitions);
-  const instructions = mcpGuidance(definitions);
+  const instructions = publicNames(mcpGuidance(definitions));
+  const advertised = definitions.map(publicTool);
   const receiptTickets = auth.receiptTickets && { ...auth.receiptTickets, originTransferTransport: getPairedHub };
   const invoke = (access, name, args, context) => {
     const { authorized, signal } = context;
@@ -242,11 +243,11 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
     const discovery = { ...catalog, server_build: serverBuild, tool_list_changed_notifications: false,
       transport: 'stateless_streamable_http', server_event_methods: Boolean(events) };
     // This transport has no durable channel for tool-list change notifications.
-    const sdk=new Server({name:'remote-agent',title:'RallyDeck',version},
+    const sdk=new Server({name:'rallydeck',title:'RallyDeck',version},
       {capabilities:{tools:{},...(events ? {events:{}} : {})},instructions});
     const canWrite=hasControl(access?.scope);
     sdk.setRequestHandler(ListToolsRequestSchema,async()=>({
-      tools:definitions.filter(tool=>!access||canWrite||tool.annotations.readOnlyHint),
+      tools:advertised.filter(tool=>!access||canWrite||tool.annotations.readOnlyHint),
       _meta:{[DISCOVERY_META]:discovery},
     }));
     const oauthRequired=(scope,error='invalid_token')=>{
@@ -280,12 +281,14 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
             ? AbortSignal.any([cancellation.signal, context.signal]) : undefined));
     }
     sdk.setRequestHandler(CallToolRequestSchema,async (message, context)=>{
-      const {name,arguments:args={}}=message.params;
+      const {name: requested,arguments:args={}}=message.params;
+      const name = wireToolName(requested);
       const required=name==='ra_read'?'ra:read':'ra:control';
       if(!access)return oauthRequired(required);
       if(name==='ra_control'&&!canWrite)return oauthRequired(required,'insufficient_scope');
       const signal = AbortSignal.any([cancellation.signal, context.signal]);
-      const result = await invoke(access, name, args, { signal, authorized, authorizeBackground });
+      const raw = await invoke(access, name, args, { signal, authorized, authorizeBackground });
+      const result = requested === name ? raw : publicResult(raw, args.action === 'describe');
       // JSON action outcomes carry recovery information even when the action was rejected.
       // Reserve the transport error flag for failures without a usable outcome and OAuth challenges.
       const outcome = result.isError && !result._meta?.['mcp/www_authenticate'] && typeof toolPayload(result)?.error === 'string'

@@ -478,7 +478,7 @@ test('Devin Fusion injects scoped stdio MCP and answers only the matching native
   });
   const run = { main: { bindingId: binding.id, model: 'fixture' }, bindings: [binding] };
   const agent = { commit: (_run, fn) => fn(run) };
-  const name = 'ra_fusion', args = { action: 'list_projects' };
+  const name = 'rd_fusion', args = { action: 'list_projects' };
   await provider.bindController(agent, context, run, { tools: [{ name, inputSchema: { type: 'object' } }], instructions: 'fixture' });
   await assert.rejects(provider.prepareTask(context, { id: 'unsafe' }, { access: 'read' }), /只读沙箱/);
   const receipt = await provider.submit(agent, context, { requestId: 'exact-turn', text: 'fixture' }, () => {});

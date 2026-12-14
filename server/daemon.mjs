@@ -37,7 +37,7 @@ import { createMcpAuthorization } from './integrations/ra-mcp/authorization.mjs'
 const recovery = new SessionRecovery();
 const stopDriverLifecycles = [];
 let core, hubAdapter, pairedHub, pairedHubInstance;
-const remoteMcpUrl = process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
+const remoteMcpUrl = process.env.RD_MCP_PUBLIC_URL || process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 let taskPort;
 const hubAuthority = createRustHubAuthority({verify:(authority,fresh)=>
   pairedHubInstance?.authorizeGrant(authority.hub_grant,{fresh})??false});
