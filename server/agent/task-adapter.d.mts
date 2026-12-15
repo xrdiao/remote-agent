@@ -100,8 +100,8 @@ export interface InteractionRejection {
   callID: string;
 }
 export interface TaskObservation {
-  modelEvidence?: { actual_model: string; source: string; assistant_uuid: string; session_default_model: string | null;
-    submitted_settings: { model: string | null; effort: string | null; fast: boolean | null } };
+  modelEvidence?: { actual_model: string; source: string; assistant_uuid?: string; session_default_model?: string | null;
+    submitted_settings?: { model: string | null; effort: string | null; fast: boolean | null } };
   state: 'idle' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'unknown';
   binding: NativeSessionRef;
   activeTurn?: { nativeMessageId?: string; nativeTurnId?: NativeId; generationId?: string };

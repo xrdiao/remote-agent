@@ -216,7 +216,7 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       clientInfo: { name: 'isolated-hub', version: '1' } });
     assert.equal(Object.hasOwn(init.capabilities, 'events'), true);
     const events = await rpc('events/list', {});
-    assert.deepEqual(events.events.map(event => event.name).sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'task.cancelled', 'task.completed', 'task.failed']);
+    assert.deepEqual(events.events.map(event => event.name).sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'mailbox.message', 'task.cancelled', 'task.completed', 'task.failed']);
     const listed = await rpc('tools/list', {});
     assert.equal(listed.tools.length, 2);
     assert(listed.tools[0].inputSchema.properties.action.enum.includes('pull_events'));
@@ -383,7 +383,12 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     const detail = await invoke('list_nodes', {}, 'target');
     assert.equal(detail.nodes[0].inbound, 'control');
     assert.equal(detail.nodes[0].computer_id, target);
-    assert.equal((await invoke('list_tasks')).error, 'target_required');
+    const attention = await invoke('list_tasks');
+    assert.equal(attention.scope,'caller_only');
+    assert.equal(attention.nodes_checked,2);
+    assert.equal(attention.nodes.length + attention.empty_nodes,2);
+    assert(attention.nodes.every(row => row.tasks?.length || row.error || row.state || row.partial || row.complete === false));
+    assert.equal((await invoke('list_tasks',{detail:true})).error,'target_required');
     assert.equal((await invoke('list_sessions', { detail: true })).error, 'target_required');
     const summary = await invoke('list_tasks', { app: 'agy' });
     assert.equal(summary.limit_per_target, 5);
@@ -798,7 +803,9 @@ test('independent OAuth and MCP sessions exchange durable mail without native ex
   assert(graph.messages.every(message => !Object.hasOwn(message, 'body')));
   assert.deepEqual((await read(raw, 'pull_events', { id: sub.id })).events, []);
   const events = await store.controlState.scan(0);
-  assert.deepEqual(events, [], 'mailbox writes leave the Hub task-event journal untouched');
+  assert.deepEqual(events.map(event => [event.type, event.data.message_id]),
+    [['mailbox.message', first.message_id], ['mailbox.message', reply.message_id]]);
+  assert.ok(events.every(event => !Object.hasOwn(event.data, 'body')));
   assert.equal((await hub.admin({ command: 'status' })).nodes, 0);
   assert.deepEqual(await store.taskTargets(first.message_id), []);
 

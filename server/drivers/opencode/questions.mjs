@@ -67,46 +67,25 @@ export function validateOpenCodeAnswers(answers, questions) {
   });
 }
 
-// A rejected question can end an OpenCode turn with finish:"tool-calls" and
-// no assistant reply. This is evidence of native dismissal, not completion.
-export function openCodeQuestionRejection({ messages, sessionID, receipt, idle }) {
-  if (!idle || !Array.isArray(messages) || !receipt || !sessionID) return null;
-  const at = messages.findIndex(row => row.info?.id === receipt && row.info.role === 'user');
-  if (at < 0 || messages.slice(at + 1).some(row => row.info?.role === 'user')) return null;
-  const last = messages.slice(at + 1).at(-1), info = last?.info;
-  if (info?.role !== 'assistant' || info.parentID !== receipt || info.finish !== 'tool-calls'
-      || info.error || info.synthetic || !Number.isFinite(info.time?.completed) || info.time.completed <= 0) return null;
-  const parts = last.parts instanceof Map ? [...last.parts.values()] : last.parts;
-  if (!Array.isArray(parts) || parts.some(part => part.type === 'tool' && !['completed', 'error'].includes(part.state?.status))) return null;
-  const rejected = parts.filter(part => part.type === 'tool' && part.tool === 'question'
-    && part.state?.status === 'error' && part.state.error === 'The user dismissed this question');
-  if (rejected.length !== 1) return null;
-  const part = rejected[0];
-  if (part.sessionID !== sessionID || part.messageID !== info.id || typeof part.callID !== 'string' || !part.callID
-      || part.callID.length > 300 || !Number.isFinite(part.state.time?.end) || part.state.time.end <= 0
-      || info.time.completed < part.state.time.end) return null;
-  return { sessionID, receipt, messageID: info.id, callID: part.callID, completed: info.time.completed,
-    error: 'The user dismissed this question' };
-}
-
-// Permission rejection can also end at an errored tool call with no final text.
-// Return only exact native turn/tool metadata; no tool input or reasoning.
-export function openCodePermissionRejection({ messages, sessionID, receipt, idle }) {
-  if (!idle || !Array.isArray(messages) || !receipt || !sessionID) return null;
-  const at = messages.findIndex(row => row.info?.id === receipt && row.info.role === 'user');
-  if (at < 0 || messages.slice(at + 1).some(row => row.info?.role === 'user')) return null;
-  const last = messages.slice(at + 1).at(-1), info = last?.info;
-  if (info?.role !== 'assistant' || info.parentID !== receipt || info.finish !== 'tool-calls'
-      || info.error || info.synthetic || !Number.isFinite(info.time?.completed) || info.time.completed <= 0) return null;
-  const parts = last.parts instanceof Map ? [...last.parts.values()] : last.parts;
-  if (!Array.isArray(parts) || parts.some(part => part.type === 'tool' && !['completed', 'error'].includes(part.state?.status))) return null;
-  const rejected = parts.filter(part => part.type === 'tool' && part.state?.status === 'error'
-    && part.state.error === 'The user rejected permission to use this specific tool call.');
-  if (rejected.length !== 1) return null;
-  const part = rejected[0];
-  if (part.sessionID !== sessionID || part.messageID !== info.id || typeof part.callID !== 'string' || !part.callID
-      || part.callID.length > 300 || !Number.isFinite(part.state.time?.end) || part.state.time.end <= 0
-      || info.time.completed < part.state.time.end) return null;
-  return { sessionID, receipt, messageID: info.id, callID: part.callID, completed: info.time.completed,
-    error: 'The user rejected permission to use this specific tool call.' };
+// OpenCode can stop at a rejected tool with finish:"tool-calls". A later
+// assistant reply or an active native turn takes precedence over that tool.
+export function openCodeToolRejection(user, reply, sessionID) {
+  const info = reply?.info, receipt = user?.info?.id;
+  if (!receipt || user.info.sessionID !== sessionID || user.info.role !== 'user' || user.info.synthetic
+      || info?.sessionID !== sessionID || info.role !== 'assistant' || info.parentID !== receipt || !info.id
+      || info.finish !== 'tool-calls' || info.error || info.synthetic
+      || !Number.isFinite(info.time?.completed) || info.time.completed <= 0) return;
+  const parts = reply.parts instanceof Map ? [...reply.parts.values()] : reply.parts;
+  if (!Array.isArray(parts) || parts.some(part => part.type === 'tool'
+      && !['completed', 'error'].includes(part.state?.status))) return;
+  const rejected = parts.filter(part => part.type === 'tool' && part.state?.status === 'error' && (
+    part.state.error === 'The user rejected permission to use this specific tool call.'
+    || part.tool === 'question' && part.state.error === 'The user dismissed this question'));
+  if (rejected.length !== 1) return;
+  const { sessionID: actual, messageID, callID, state } = rejected[0];
+  if (actual !== sessionID || messageID !== info.id || typeof callID !== 'string' || !callID
+      || callID.length > 300 || !Number.isFinite(state.time?.end) || state.time.end <= 0
+      || info.time.completed < state.time.end) return;
+  const kind = state.error === 'The user dismissed this question' ? 'question' : 'permission';
+  return { kind, sessionID, receipt, messageID, callID, completed: info.time.completed, error: state.error };
 }

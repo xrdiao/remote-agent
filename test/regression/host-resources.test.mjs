@@ -104,12 +104,13 @@ test('Hub v2 discovery is snapshot-only by default and probes selected authorize
   assert.equal(getResources.mock.callCount(), 0);
   assert.equal((await call({ fresh: true })).error, 'target_required');
   const result = new Map((await call({ fresh: true, targets: nodes })).nodes.map(row => [row.computer_id, row]));
-  assert.equal(result.get(fast).probe.observed_at, 123);
-  assert.deepEqual(result.get(fast).probe.hardware, { gpu: [], memory: { total_bytes: 12 }, disk: {} });
+  assert.equal(result.get(fast).observed_at, 123);
+  assert.equal(result.get(fast).probe, undefined);
+  assert.deepEqual(result.get(fast).hardware, { gpus: [], memory: { total_bytes: 12 }, disk: {} });
   assert.equal(result.get(offline).probe, undefined);
   assert.equal(result.get(blocked).probe, undefined);
   assert.equal(getResources.mock.callCount(), 1);
-  assert.deepEqual(getResources.mock.calls[0].arguments[0].arguments.params, { detail: true });
+  assert.deepEqual(getResources.mock.calls[0].arguments[0].arguments.params, { detail: false });
   assert(aborted);
 });
 

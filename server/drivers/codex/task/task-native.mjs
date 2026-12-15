@@ -10,6 +10,7 @@ import { fail, nativeQuestionAnswers, samePath }
   from '../../shared/native-task-context.mjs';
 
 import { codexBackendSubmission, codexNativeApprovalChoice } from './task-ledger.mjs';
+import { codexTaskReply } from './task-progress-wire.mjs';
 export { codexBackendSubmission } from './task-ledger.mjs';
 
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{4,160}$/;
@@ -117,7 +118,7 @@ function codexBackendTaskState(backend, row, receipt, prompt, thread = backend.t
     busy: thread.turns.some(value => value.status === 'inProgress') };
 }
 
-function codexBackendInterrupted(turn) {
+export function codexBackendInterrupted(turn) {
   // A cold read can label an unfinished turn interrupted without a native end time.
   return turn?.status === 'interrupted' && Number.isFinite(turn.completedAt) && turn.completedAt > 0;
 }
@@ -223,7 +224,7 @@ function readCodexBackendProgress(backend, row, args, thread, { freshNative = fa
   if (!backend.hasWriter(row.threadId) && !backend.hasObservedTurn?.(row.threadId, turn.id)
       && !(freshNative && (expected || committed || legacy?.receipt === receipt)))
     return { reason: 'codex_runtime_owner_unverified' };
-  const reply = turn.items.findLast(item => ['agentMessage', 'plan'].includes(item.type) && item.text?.trim());
+  const reply = codexTaskReply(turn, state.item, true);
   const hasTurnRequest = requests.some(request => request.params.turnId === turn.id);
   const exactCompletion = turn.status === 'completed' && (!!reply || !hasTurnRequest && turn.items.some(item =>
     item.status === 'completed' && CODEX_OUTPUT_ITEM_TYPES.has(item.type) || item.type === 'imageView' && !!item.path));

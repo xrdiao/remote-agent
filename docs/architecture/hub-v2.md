@@ -83,16 +83,14 @@ Retains the compact 2-tool surface (`ra_read`, `ra_control`) + `describe(action,
 - For task/receipt actions (`get_task`, `read_task_output`, `approve_task`, `cancel_task`, `retry_task`, `submit_task(continue_task_id)`, `operation_status`), `target` is **optional**—Hub auto-routes via its `task_id`/`operation_id` index (and validates consistency if `target` is also provided).
 
 ### 6.2 Hub-Native & Cluster-Aware Actions
-- `ra_read`:
-  - `list_nodes`:
-    - No args -> returns **ultra-compact index** (`alias`, `computer_id`, `online`, `effective_access`, `blocked_reason?`, `platform`, `root`, `tags`, `ready_apps`, `active_tasks`, `waiting_approvals`) from Hub hot cache (<50 ms).
-    - `target: "<alias|id>"` -> returns full single-node detail (hardware, per-agent slots & readiness, unified permissions, latency, relay version).
-    - `targets: [...]` -> returns details for only the specified subset.
-    - Filters (`app`, `tag`, `online`, `effective_access`) -> server-side filtered subset only.
-    - `fresh: true` -> forces live probe to the targeted node(s) instead of cache.
-  - `list_tasks` / `list_sessions`:
-    - With `target` -> forwards directly to that single node.
-    - Without `target` -> requires an explicit server-side filter (e.g., `state="WAITING"` or `state="RUNNING"` or `app="codex"`) so Hub never dumps unfiltered cluster-wide noise.
+- `rd_read`
+  - `list_nodes` returns one `applications` array per node when available. The default view omits empty lists and zero counters. Mobile status and snapshot events retain `ready_apps`.
+    - A top-level `target`, `params.targets` or `params.detail` requests node details.
+    - Filter by `app`, `tag`, `online` or `effective_access`. Use `dispatchable:true` for authorized, ready applications with confirmed free slots.
+    - `verified_only:true` additionally requires recent successful native inference. `model` requires an exact observed model ID. Both read scoped evidence on demand.
+    - `fresh:true` with a target or targets refreshes the directory. Use `get_host_resources` with `detail:true` for full diagnostics.
+  - `list_tasks` without a target returns the caller's attention summary. Per-node cursors retain their target. Use a target for detailed history.
+  - `list_sessions` can query one target or a filtered group.
   - `list_event_subscriptions` / `pull_events(id, cursor?, wait_ms?)`:
     - Hub-native event subscriptions with **`wait_ms` long-polling** (up to 30,000 ms), waking immediately on any subscribed task completion, failure, or pending approval.
   - All standard single-node `ra_read` actions forwarded cleanly to `target`.

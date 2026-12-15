@@ -29,6 +29,7 @@ export const fusionAgy = {
   modelSource: 'Antigravity CLI models',
   async connected() { return (await agyDriver.runtime.probe()).available; },
   models: agyModels,
+  explicitResourceModels: () => agyModels(process.cwd()),
   resourceModels(allowSession) {
     return [...agy.sessions.values()].filter(row => allowSession({ workspace: row.cwd }))
       .flatMap(row => row.config?.model?.items || []);

@@ -1,3 +1,15 @@
+export function openCodeMessageAborted(info) {
+  return info?.error?.name === 'MessageAbortedError' && info.error.data?.message === 'Aborted'
+    && Number.isFinite(info.time?.completed) && info.time.completed > 0
+    && Number.isFinite(info.time.created) && info.time.created > 0 && info.time.completed >= info.time.created;
+}
+
+export function openCodeTurnErrorCode(error) {
+  const status = error?.data?.statusCode;
+  return error?.name === 'APIError' && Number.isInteger(status) && status >= 400 && status <= 599
+    ? 'native_provider_http_' + status : 'native_turn_failed';
+}
+
 // OpenCode may retain a pending request after its exact tool was aborted.
 // This is a read-only view: preserve the native request Maps and never reply.
 export function isAbortedOpenCodeRequest(request, messages, sessionID, receipt = '') {
@@ -9,9 +21,7 @@ export function isAbortedOpenCodeRequest(request, messages, sessionID, receipt =
   if (matches.length !== 1) return false;
   const { info, parts } = matches[0];
   if (info.sessionID !== sessionID || info.role !== 'assistant' || info.synthetic || !id(info.parentID)
-      || receipt && info.parentID !== receipt || info.error?.name !== 'MessageAbortedError'
-      || info.error?.data?.message !== 'Aborted' || !time(info.time?.created) || !time(info.time?.completed)
-      || info.time.completed < info.time.created) return false;
+      || receipt && info.parentID !== receipt || !openCodeMessageAborted(info)) return false;
   const parents = messages.filter(row => row.info?.id === info.parentID);
   if (parents.length !== 1 || parents[0].info.role !== 'user' || parents[0].info.sessionID !== sessionID
       || parents[0].info.synthetic || !time(parents[0].info.time?.created)

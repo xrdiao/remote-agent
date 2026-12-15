@@ -1,7 +1,7 @@
 import { timing } from '../../task-timing.mjs';
-import { isAbortedOpenCodeRequest } from './requests.mjs';
+import { isAbortedOpenCodeRequest, openCodeMessageAborted, openCodeTurnErrorCode } from './requests.mjs';
 import { readOpenCodeTaskCancellation } from './task-cancellation.mjs';
-import { openCodeQuestionRejection, openCodePermissionRejection } from './questions.mjs';
+import { openCodeToolRejection } from './questions.mjs';
 
 const str = value => value == null ? '' : String(value);
 
@@ -26,7 +26,8 @@ function turnHistory(rows, threadId, messageId, sessionScoped = false) {
   const reply = replies.at(-1);
   return { user, latest, replies, reply, current: !!latest && latest === messageId,
     exactCompletion: !reply?.info.error && ['stop', 'end-turn', 'completed'].includes(reply?.info.finish),
-    exactFailure: !!reply?.info.error && Number.isFinite(reply.info.time?.completed) };
+    exactFailure: !!reply?.info.error && reply.info.error.name !== 'MessageAbortedError'
+      && Number.isFinite(reply.info.time?.completed) && reply.info.time.completed > 0 };
 }
 
 export async function readOpenCodeNativeTurn(driver, binding, messageId, options) {
@@ -38,7 +39,8 @@ export async function readOpenCodeNativeTurn(driver, binding, messageId, options
     driver.control.readRequests(root, 'question', options),
   ]);
   if (![messages, permissions, questions].every(Array.isArray)) return;
-  const requests = [permissions, questions].map(rows => rows.filter(entry => (entry?.sessionID || entry?.sessionId) === threadId));
+  const requests = [permissions, questions].map(rows => rows.filter(entry => (entry?.sessionID || entry?.sessionId) === threadId
+    && !isAbortedOpenCodeRequest(entry, messages, threadId)));
   return { ...turnHistory(messages, threadId, messageId, true), activity: sessionActivity(statuses, threadId), requests };
 }
 
@@ -57,7 +59,8 @@ export async function readOpenCodeDispatchStatus(driver, binding, options) {
   return sessionActivity(statuses, thread);
 }
 
-export async function readOpenCodeTaskProgress(openCode, row, args, readPreview, sameProject, signal = AbortSignal.timeout(timing('opencode_progress'))) {
+export async function readOpenCodeTaskProgress(openCode, driver, binding, row, args, readPreview, sameProject,
+  signal = AbortSignal.timeout(timing('opencode_progress'))) {
   if (args.expected_opencode_cancel) {
     return readOpenCodeTaskCancellation(openCode.client, row, args, signal, sameProject);
   }
@@ -95,42 +98,55 @@ export async function readOpenCodeTaskProgress(openCode, row, args, readPreview,
       result.lastUserMessageId = str(turn.latest);
       result.currentTurn = turn.current;
       const tail = result.currentTurn ? replies : [];
+      const parts = reply?.parts instanceof Map ? [...reply.parts.values()] : reply?.parts || [];
+      result.last = parts.filter(part => part.type === 'text').map(part => part.text || '').join('\n').slice(0, 16000);
+      const aborted = openCodeMessageAborted(reply?.info);
+      const rejected = turn.current && openCodeToolRejection(user, reply, row.threadId);
+      if (aborted || rejected) {
+        const native = await readOpenCodeNativeTurn(driver, binding, args.after_message_id, { signal, query: { limit: 80 } });
+        const sameReply = native?.reply?.info.id === reply.info.id;
+        const clear = sameReply && (!native.current || native.activity === 'idle' && native.requests.every(rows => rows.length === 0));
+        if (clear && aborted && openCodeMessageAborted(native.reply.info)) {
+          return { ...result, statusKnown: true, busy: false, waiting: '', completed: false, cancelled: true,
+            exactCancellation: true, lastUserMessageId: user.info.id, resultId: reply.info.id, reason: 'native_turn_aborted' };
+        }
+        const rejection = clear && native.current && rejected && openCodeToolRejection(native.user, native.reply, row.threadId);
+        if (rejection) {
+          return { ...result, statusKnown: true, busy: false, waiting: '', completed: false, exactFailure: true,
+            resultId: reply.info.id, error: rejection.error, toolRejection: rejection,
+            reason: 'native_' + rejection.kind + '_rejected' };
+        }
+        // Wait for the native transcript and status/requests to agree.
+        if (native?.activity === 'active' || native?.requests.some(rows => rows.length)) result.busy = true;
+      }
       result.exactCompletion = turn.exactCompletion;
       result.exactFailure = turn.exactFailure;
       if (result.exactCompletion || result.exactFailure) result.resultId = reply.info.id;
       result.exactActive = openCode.connected && result.currentTurn && result.busy;
+      const status = openCode.statuses?.get(row.threadId);
+      if (result.exactActive && status?.type === 'retry') {
+        result.reason = /model (?:is )?unavailable/i.test(status.message ?? '')
+          ? 'native_model_unavailable_retry' : 'native_provider_retry';
+      }
       if (result.exactCompletion || result.exactFailure) result.lastUserMessageId = user.info.id;
-      const parts = reply?.parts instanceof Map ? [...reply.parts.values()] : reply?.parts || [];
-      result.last = parts.filter(part => part.type === 'text').map(part => part.text || '').join('\n').slice(0, 16000);
       result.completed = turn.exactCompletion;
-      result.cancelled = reply?.info?.sessionID === row.threadId && reply.info.parentID === args.after_message_id
-        && reply.info.error?.name === 'MessageAbortedError' && reply.info.error?.data?.message === 'Aborted'
-        && Number.isFinite(reply.info.time?.completed) && reply.info.time.completed > 0;
-      result.exactCancellation = result.cancelled;
+      const {providerID, modelID} = reply?.info ?? {};
+      if (turn.exactCompletion && providerID && modelID)
+        result.modelEvidence = { actual_model: providerID + '/' + modelID, source: 'opencode_assistant' };
+      if (result.exactFailure) {
+        result.error = str(reply.info.error.data?.message || reply.info.error.name || 'native_turn_failed');
+        result.errorCode = openCodeTurnErrorCode(reply.info.error);
+      }
       if (!result.currentTurn && (result.exactCompletion || result.exactFailure)) {
         result.busy = false;
         result.waiting = '';
-        result.statusKnown = openCode.connected;
-        return { ...result, completed:result.exactCompletion,
-          ...(result.exactFailure ? { error:reply.info.error.data?.message || reply.info.error.name,
-            run:{ id:user.info.id, status:'error' } } : {}) };
-      }
-      if (reply?.info?.error) {
-        result.error = str(reply.info.error.data?.message || reply.info.error.name || 'native_turn_failed');
-        result.run = { id: args.after_message_id, status: 'error' };
+        return result;
       }
       const requests = [
         ...[...openCode.questions.values()].map(request => ({ kind: 'question', request })),
         ...[...openCode.permissions.values()].map(request => ({ kind: 'permission', request })),
       ].filter(item => str(item.request?.sessionID) === str(row.threadId)
         && !isAbortedOpenCodeRequest(item.request, rows, row.threadId));
-      const status = openCode.statuses.get(row.threadId);
-      const rejectionState = { messages: rows, sessionID: row.threadId, receipt: args.after_message_id,
-        idle: openCode.connected && !result.busy && !result.waiting && requests.length === 0 && (!status || status.type === 'idle') };
-      result.questionRejection = openCodeQuestionRejection(rejectionState);
-      result.permissionRejection = openCodePermissionRejection(rejectionState);
-      if (result.questionRejection) result.reason = 'native_question_rejected_without_terminal_reply';
-      if (result.permissionRejection) result.reason = 'native_permission_rejected_without_terminal_reply';
       if (requests.length === 1) {
         const { kind, request } = requests[0];
         const { messageID, callID } = request.tool || {};

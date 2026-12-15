@@ -83,7 +83,8 @@ export async function routeChannelText(call, text, current, defaults, messageId)
       project_path: chosen.workspace, session_id: chosen.session_id }, prompt, switched: true };
   }
   if (!project || !software) throw Error('请为该电脑配置默认工作区，或指定一个已授权的现有会话。');
-  if (node.ready_apps?.length && !node.ready_apps.includes(software)) throw Error('所选软件当前未就绪。');
+  if (node.capability_state === 'observed' && !node.applications?.some(row => row.app === software && row.can_create_task !== false))
+    throw Error('所选软件当前无法创建任务。');
   return { binding: { target: node.computer_id, app: software, project_path: project,
     ...(fresh && { generation: messageId }) }, prompt, switched: true };
 }

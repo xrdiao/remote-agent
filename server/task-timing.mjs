@@ -34,6 +34,7 @@ const defaults = Object.freeze({
   task_long_poll: 25000,
   task_long_poll_auth: 250,
   task_long_poll_read: 400,
+  task_observation_retry: 2500,
   desktop_signal_poll: 6000,
   desktop_create_ready: 3000,
   desktop_create_poll: 100,

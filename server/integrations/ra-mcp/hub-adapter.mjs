@@ -3,7 +3,7 @@ import { retiredAction } from './action-guidance.mjs';
 import WebSocket from 'ws';
 import { computerId } from '../../../lib/auth.mjs';
 import { forwardedToolDefinitions, delegatedWrite, dispatchCompact, hasControl, isReceiptAction, forwardedParameterFailure,
-  forwardedControlIdentity, forwardedSessionFailure, persistForwardedRejection, resolveForwardedSessionAddress } from './compact.mjs';
+  forwardedControlIdentity, forwardedSessionFailure, persistForwardedRejection, prepareTransferRequest, resolveForwardedSessionAddress } from './compact.mjs';
 import { validHubRequestId } from '../../hub/protocol.mjs';
 
 const protocolVersion = 1;
@@ -71,8 +71,7 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
       const session = await resolveForwardedSessionAddress(action, params, access);
       let transfer;
       if (action === 'transfer_file') {
-        const { prepareAgentTransfer } = await import('../../http/transfer/agent.mjs');
-        transfer = await prepareAgentTransfer({ device: access.device, pairedHub, args: params, authorized, signal });
+        transfer = await prepareTransferRequest(access, params, params.client_request_id, { pairedHub, authorized, signal, operationOwner });
       }
       if (!authorized()) return reject('authentication_required');
       return { ...reply, canonical_input: forwardedControlIdentity(action, params, transfer, session),
@@ -82,7 +81,8 @@ export async function dispatchHubFrame(frame, { access, authorized, signal, oper
       const sessionFailure = forwardedSessionFailure(action, params, error);
       if (sessionFailure) return rejected(sessionFailure);
       const { publicErrorCode } = await import('./errors.mjs');
-      return rejected(toolResult({ error: publicErrorCode(error) }, true));
+      return rejected(toolResult({ error: publicErrorCode(error),
+        ...(action === 'transfer_file' && error.diagnostic && { diagnostic: error.diagnostic }) }, true));
     }
   } else if (frame.type === 'receipt') {
     tool = 'ra_read';

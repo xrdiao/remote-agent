@@ -74,5 +74,5 @@ export function verifyRequestRejection(task, kind, native) {
     && ['sessionID','receipt','messageID','callID'].every(key => attempted[key] === native[key]);
   const prefix = 'native_' + kind + '_rejection';
   return { confirmed, completedAt: native.completed, error: 'native_' + kind + '_rejected',
-    reason: confirmed ? prefix + '_confirmed' : 'native_' + kind + '_rejected_without_terminal_reply' };
+    reason: confirmed ? prefix + '_confirmed' : prefix + '_observed' };
 }

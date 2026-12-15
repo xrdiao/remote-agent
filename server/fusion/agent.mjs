@@ -24,7 +24,7 @@ import { confirmedFusionClose, fusionRouteCapabilities } from './provider-contra
 import { acknowledgeCollaboration, collaborationInbox, workerCollaborationTools } from './collaboration.mjs';
 import { fusionWorkerPeerTools } from './hub-worker-tools.mjs';
 import { hubDigest } from '../hub/protocol.mjs';
-import { executeHubWorker, hubWorkerCommands, hubWorkerEffect, hubWorkerRequest, hubWorkerTarget, verifyHubWorkerProject } from './hub-worker.mjs';
+import { executeHubWorker, hubWorkerCommands, hubWorkerEffect, hubWorkerTarget, verifyHubWorkerProject } from './hub-worker.mjs';
 
 const executeFile = promisify(execFile);
 
@@ -337,6 +337,7 @@ export class FusionAgent {
       call, target, project: binding.project, attemptId, app: current().app,
       model: current().model, effort: current().effort, prompt: current().prompt || '',
       previousTaskId: binding.remote.taskId, expectedThreadId: binding.threadId, taskId: current().remoteTaskId,
+      expectedNative: current().native,
       access: task.access, paths: task.scope, mode: binding.remote.localCore ? 'core' : task.workerMode, recovering, signal: runtime.abort.signal,
       isolation: task.isolation, base: task.base, targetBranch: task.target_branch,
       onReceipt: async receipt => {
@@ -346,8 +347,15 @@ export class FusionAgent {
         await flushFusion(run);
       },
       onObservation: async observation => {
+        if (observation.terminal) runtime.verifiedRemoteTaskId = undefined;
         this.commit(run, next => {
-          next.attempts.find(row => row.id === attemptId).remoteObservation = { ...observation, at: Date.now() };
+          const row = next.attempts.find(value => value.id === attemptId);
+          row.remoteObservation = { ...observation, at: Date.now() };
+          if (observation.terminal) {
+            delete row.stopError;
+            delete row.stopOutcomeUnknown;
+            delete row.outcomeUnknown;
+          }
         });
         await flushFusion(run);
       },
@@ -360,7 +368,7 @@ export class FusionAgent {
         this.commit(run, next => {
           const row = next.attempts.find(row => row.id === attemptId);
           const currentTask = next.tasks.find(t => t.id === row.taskId);
-          if (currentTask && available) {
+          if (currentTask && available && !row.stopRequested && !currentTask.stopRequested) {
             currentTask.status = waiting ? 'awaiting_user' : 'running';
             const worker = next.agents.find(a => a.id === currentTask.workerId);
             if (worker) worker.status = currentTask.status;
@@ -377,7 +385,10 @@ export class FusionAgent {
           next.attempts.find(row => row.id === attemptId).remoteTaskId = taskId;
         });
         await flushFusion(run);
-        if (current().stopRequested || current().status === 'stopping' || run.stopRequested) {
+      },
+      onActive: async taskId => {
+        runtime.verifiedRemoteTaskId = taskId;
+        if ((current().stopRequested || run.stopRequested) && !run.effects.some(row => row.id === 'fusion-cancel:' + attemptId)) {
           try { await this.stop(attemptId); }
           catch (error) { stateOfFusionRun(run).report('stop', error, run); }
         }
@@ -398,7 +409,7 @@ export class FusionAgent {
           const nativeBinding = next.bindings.find(row => row.id === binding.id);
           nativeBinding.threadId = threadId;
           nativeBinding.remote.taskId = row.remoteTaskId;
-          Object.assign(row, { status: row.status === 'stopping' ? 'stopping' : 'running',
+          Object.assign(row, { status: row.stopRequested || row.status === 'stopping' ? 'stopping' : 'running',
             submission: 'accepted', acceptedAt: row.acceptedAt || Date.now(),
             native: { threadId, turnId, messageId } });
           const target = next.tasks.find(value => value.id === row.taskId);
@@ -842,15 +853,9 @@ export class FusionAgent {
     if (runtime?.remoteBinding) {
       if (runtime.stoppingJob) return runtime.stoppingJob;
       const { target, call } = this.workerCoreRoute(runtime.run, runtime.remoteBinding);
-      const attempt = runtime.run.attempts.find(row => row.id === attemptId);
+      const taskId = runtime.verifiedRemoteTaskId;
+      if (!taskId) return;
       runtime.stoppingJob = (async () => {
-        let taskId = attempt.remoteTaskId;
-        if (!taskId && attempt.submission !== 'not_submitted') {
-          const original = await call(target, 'operation_status', { action: 'submit_task', client_request_id: hubWorkerRequest(attemptId) });
-          taskId = original.current_task?.task_id ?? original.result?.task_id ?? original.task_id;
-          if (!taskId) throw Error(original.error || 'operation_receipt_unconfirmed');
-        }
-        if (!taskId) return;
         const id = 'fusion-cancel:' + attemptId;
         const params = { task_id: taskId, client_request_id: id };
         const effect = recovering => hubWorkerEffect(call, target, 'cancel_task', params, recovering);

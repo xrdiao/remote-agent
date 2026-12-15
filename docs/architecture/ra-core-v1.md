@@ -1,4 +1,6 @@
-# RA Core v1
+# RA Core v1（历史设计）
+
+当前实现见 [RD Agent 执行与协作架构](agent-first.md)。
 
 RA Core 是 relay 的确定性控制面。配对设备显式选择 A 上的原会话、B 的已登记工作区和允许的操作。RA Core 记录授权与操作回执，执行仍走 Peer Workspace v2。普通本地 Agent 会话默认获得零个 RA 远程工具和零条 RA 注入提示。RA Core API 不启动模型、不发送消息，也不触发后续 Agent turn。已有的互控入口、预设任务和专用手机会话继续使用各自的行为与权限。
 

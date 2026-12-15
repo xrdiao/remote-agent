@@ -7,7 +7,8 @@ import { peerWorkspaceRoot, withPeerWorkspace } from '../agent/task-workspace.mj
 import { readOwnedOperation } from '../core/receipts.mjs';
 import { toolPayload, toolResult, publicNames, publicTool, publicResult, wireToolName } from '../../lib/mcp-tool-result.mjs';
 import { hubLocalActor, validPeerInvocation } from '../hub/protocol.mjs';
-import { filterNodeViews, hubNativeParameterFailure, readOnlyNodeView, workerTargetSchema } from '../hub/action-registry.mjs';
+import { directoryResult, filterNodeViews, readOnlyNodeView } from '../hub/node-directory.mjs';
+import { hubNativeParameterFailure, workerTargetSchema } from '../hub/action-registry.mjs';
 import { dispatchCompact, forwardedToolDefinitions, describeActions } from '../integrations/ra-mcp/compact.mjs';
 
 const delegatedActions = new Set(['fusion_submit', 'fusion_update', 'submit_task', 'send_message', 'set_session_setting', 'manage_session', 'queue_action', 'cancel_task', 'approve_task', 'retry_task']);
@@ -165,10 +166,12 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
     const pathDenied = (id, field) => fail('fusion_peer_path_denied', {
       field, target: id, allowed_paths: permitted.get(id)?.paths,
     });
-    const discover = async (selected, detail) => {
+    const discover = async (selected, detail, {dispatchable, verified_only, model, app, capability, online} = {}) => {
       if (!selected.length) return { nodes: [] };
       const value = toolPayload(await invokeHubWorker(transport, device, clientId, {
-        tool: 'ra_read', action: 'list_nodes', params: { targets: selected.map(row => row.computer_id), detail },
+        tool: 'ra_read', action: 'list_nodes', params: { targets: selected.map(row => row.computer_id), detail,
+          ...(app && {app}), ...(capability && {capability}), ...(online !== undefined && {online}),
+          ...(dispatchable && {dispatchable}), ...(verified_only && {verified_only}), ...(model && {model}) },
       }, selected.some(row => mode(row.computer_id) === 'write') ? 'ra:read ra:control' : 'ra:read', signal, authorized, delegation));
       const nodes = (value?.nodes ?? []).filter(row => permitted.has(row.computer_id)).map(row => {
         const grant = permitted.get(row.computer_id);
@@ -188,12 +191,17 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
         if (invalid) return toolResult(invalid, true);
         const selected = targets.filter(row => (targetId === undefined || row.computer_id === targetId)
           && (!params.targets || params.targets.includes(row.computer_id) || params.targets.includes(row.name)));
-        const remote = await discover(selected, params.detail);
+        const strict = params.verified_only || params.model;
+        const eligible = strict ? selected.filter(row => mode(row.computer_id) === 'write') : selected;
+        const remote = await discover(eligible, params.detail, params);
+        const excluded = { ...remote.excluded };
+        if (eligible.length < selected.length) excluded.no_control = (excluded.no_control ?? 0) + selected.length - eligible.length;
         const nodes = remote.nodes;
         if (local && (targetId === undefined || targetId === localId) && (!params.targets || params.targets.includes(localId)))
           nodes.push({ computer_id: localId, local: true, online: true, effective_access: 'none', access: 'receive_only',
             root: local.root, scope: local.scope, receive_scope: local.receiveScope });
-        return toolResult({ nodes: filterNodeViews(nodes, params), ...(remote?.error && { partial: true }) });
+        return toolResult(directoryResult({ ...remote, nodes: filterNodeViews(nodes, params, excluded), excluded },
+          params.detail || Boolean(targetId || params.targets)));
       }
       if (tool==='ra_read' && invocation.action==='describe') {
         if(Object.keys(args).some(key=>!['action','computer_id','params'].includes(key)))return fail('invalid_peer_invocation');

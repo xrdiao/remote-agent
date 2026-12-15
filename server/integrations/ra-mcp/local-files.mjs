@@ -17,8 +17,15 @@ function resolve(root, input, create = false, list = false, createParents = fals
     result = path.join(result,parts[i]);
     if (create && i===parts.length-1) break;
     if (createParents && i < parts.length - 1) ensureDirectory(root, path.dirname(result), parts[i]);
-    const st = fs.lstatSync(result);
-    if (st.isSymbolicLink() || (i<parts.length-1 && !st.isDirectory())) throw fail('symlink_or_invalid_path',403);
+    const parent = i < parts.length - 1;
+    let st;
+    try { st = fs.lstatSync(result); }
+    catch (error) {
+      if (parent && error.code === 'ENOENT') throw fail('parent_not_found', 404);
+      throw error;
+    }
+    if (st.isSymbolicLink()) throw fail('symlink_or_invalid_path',403);
+    if (parent && !st.isDirectory()) throw fail('path_not_directory', 400);
   }
   if (!inside(root,result) || fs.realpathSync(path.dirname(result)) !== path.dirname(result)) throw fail('workspace_escape',403);
   return result;

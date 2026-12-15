@@ -1,5 +1,5 @@
 use crate::store::{Store, field, now};
-use crate::{Error, Result, policy};
+use crate::{Error, Result, crypto, policy};
 use rusqlite::params;
 use serde_json::{Value, json};
 
@@ -72,7 +72,7 @@ impl Store {
         if !matches!(actor["role"].as_str(), Some("agent" | "owner")) {
             return Err(Error::Code("authentication_required"));
         }
-        if matches!(action, "list_agent_sessions" | "read_inbox") {
+        if matches!(action, "list_agent_sessions" | "read_inbox" | "authorize_mailbox_events") {
             return self.read_agent_mailbox(principal, &actor, action, input);
         }
         if actor["scope"] != "control" {
@@ -96,6 +96,7 @@ impl Store {
             if !prior.is_null() {
                 return Ok(json!({"result": prior}));
             }
+            let mut event = Value::Null;
             let (result, changed) = if is_register {
                 self.register_mailbox(principal, &actor, digest, input, &session)?
             } else {
@@ -106,7 +107,8 @@ impl Store {
                         if session["retired_at"].is_number() {
                             return Err(Error::Code("agent_session_retired"));
                         }
-                        let result = self.send_agent_message(&actor, &session, input)?;
+                        let result;
+                        (result, event) = self.send_agent_message(&actor, &session, input)?;
                         self.touch_mailbox(id)?;
                         result
                     }
@@ -120,7 +122,7 @@ impl Store {
                 (result, true)
             };
             let result = self.mutation_save(&owner, request, action, input, &result)?;
-            Ok(json!({"result": result, "changed": changed}))
+            Ok(json!({"result": result, "changed": changed, "event": event}))
         })
     }
 
@@ -179,7 +181,7 @@ impl Store {
         Ok(agent_status(row, now()))
     }
 
-    fn send_agent_message(&self, actor: &Value, from: &Value, input: &Value) -> Result<Value> {
+    fn send_agent_message(&self, actor: &Value, from: &Value, input: &Value) -> Result<(Value, Value)> {
         let sender = field(from, "id")?;
         // Resolve replies inside the same transaction as the receipt and insertion.
         let reply = input["reply_to_message_id"].as_str();
@@ -205,7 +207,14 @@ impl Store {
         let id = uuid::Uuid::new_v4().to_string();
         self.run("INSERT INTO agent_messages (id, sender, recipient, reply_to, body, stored_at) VALUES (?, ?, ?, ?, ?, ?)",
             params![id, sender, recipient, reply, field(input, "body")?, now()])?;
-        self.message_receipt(&id)
+        let receipt = self.message_receipt(&id)?;
+        let key = crypto::digest(field(&to, "node_key")?);
+        // The reminder and write receipt commit with the message. The body stays in agent_messages.
+        let event = self.append(field(&to, "computer_id")?, "mailbox.message", &json!({
+            "recipient_owner": to["principal_id"], "agent_id": recipient, "message_id": id,
+            "mailbox_cursor": receipt["cursor"], "at": receipt["stored_at"],
+        }), Some(&format!("mailbox:{id}")), Some(&key))?;
+        Ok((receipt, event))
     }
 
     fn message_receipt(&self, id: &str) -> Result<Value> {
@@ -231,6 +240,9 @@ impl Store {
         let caller = self.mailbox_session(principal, id, field(input, "session_digest")?)?;
         if caller.is_null() || !self.mailbox_allows(actor, &caller)? {
             return Err(MISSING);
+        }
+        if action == "authorize_mailbox_events" {
+            return Ok(json!({"authorized": caller["computer_id"] == input["computer_id"]}));
         }
         let limit = input["limit"].as_u64().unwrap_or(10) as usize;
         if action == "list_agent_sessions" {

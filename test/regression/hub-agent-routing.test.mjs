@@ -233,22 +233,24 @@ test('long poll wakes for authorized events and hides events after a policy chan
   assert.equal(sub.callback_available, false);
   assert.equal(sub.callback_reason, 'pull_only');
   assert.deepEqual(sub.next_call.arguments, { action: 'pull_events', params: { id: sub.id, wait_ms: 25000 } });
+  const task_id = randomUUID();
   const job = (await store.reserve(target, id, 'submit_task', undefined, 'job-request', {}, true)).row;
-  await store.bindOperation(job, randomUUID(), 'job');
+  await store.bindOperation(job, randomUUID(), task_id);
   const pull = call('ra_read', 'pull_events', { id: sub.id, wait_ms: 1000 });
-  const sequence = await router.events.push(target, 'task_event', { task_id: 'job', name: 'task.completed', state: 'completed' });
+  const sequence = await router.events.push(target, 'task_event', { task_id, name: 'task.completed', state: 'completed' });
   const pulled = await pull;
   assert.equal(pulled.events[0].event_seq, sequence);
-  assert.deepEqual(pulled.next_call.arguments, { action: 'get_task', target, params: { task_id: 'job' } });
+  assert.deepEqual(pulled.next_call.arguments, { action: 'get_task', target, params: { task_id } });
   const quiet = await call('ra_read', 'pull_events', { id: sub.id, cursor: sequence });
   assert.deepEqual(quiet.next_call.arguments.params, { id: sub.id, cursor: sequence, wait_ms: 25000 });
   await router.events.push(target, 'task_event', { task_id: 'secret', state: 'COMPLETED' });
   assert.deepEqual((await call('ra_read', 'pull_events', { id: sub.id, cursor: sequence })).events, []);
   await store.setNode(target, { inbound: 'off' });
-  await router.events.push(target, 'task_event', { task_id: 'job', state: 'FAILED' });
+  await router.events.push(target, 'task_event', { task_id, state: 'FAILED' });
   assert.deepEqual((await call('ra_read', 'pull_events', { id: sub.id, cursor: sequence })).events, []);
   const mismatch = await router.dispatch(access, 'ra_read', { action: 'create_file', params: {} }, { authorized: () => true });
-  assert.equal(toolPayload(mismatch).next_call.name, 'ra_control');
+  assert.equal(toolPayload(mismatch).correct_tool, 'ra_control');
+  assert.deepEqual(toolPayload(mismatch).next_call, { name: 'ra_read', arguments: { action: 'describe', params: { action: 'create_file' } } });
 });
 
 test('node details project outbound targets through the caller and delegated visibility', async t => {
@@ -306,7 +308,10 @@ test('cluster capability and task queries preserve per-node readiness and caller
   const router = createHubRouter(store, id => id === target ? peer : undefined);
   const call = (action, params, target) => router.dispatch({ device: { id: principal.id }, scope }, 'ra_read',
     { action, params, ...(target && { target }) }, { authorized: () => true }).then(toolPayload);
-  const nodes = await call('list_nodes', {});
+  const brief = await call('list_nodes', {});
+  assert.equal(brief.hub_build, undefined);
+  assert.equal(brief.nodes.find(row => row.computer_id === target).build, undefined);
+  const nodes = await call('list_nodes', {detail:true});
   assert.match(nodes.hub_build.sha256, /^[a-f0-9]{64}$/);
   assert.equal(nodes.nodes.find(row => row.computer_id === target).build.release_commit, 'b'.repeat(40));
   assert.equal(nodes.nodes.find(row => row.computer_id === source).build, undefined);
@@ -318,6 +323,9 @@ test('cluster capability and task queries preserve per-node readiness and caller
   const worker = rows.nodes.find(row => row.computer_id === target);
   assert.equal(worker.scope, 'caller_only');
   assert.deepEqual(worker.capacity, [{ app: 'codex', ready: false, limit: 3, remaining_slots: null }]);
+  peer.snapshot.agents = [{app:'codex',ready:true,can_create_task:false}];
+  const blocked = await call('list_tasks', {app:'codex'});
+  assert.equal(blocked.nodes.find(row=>row.computer_id===target).capacity[0].remaining_slots, 0);
   assert.equal((await call('list_tasks', {}, 'worker')).scope, 'caller_only');
   assert.equal((await call('list_app_capabilities', { app: 'codex', include_models: true })).error, 'target_required');
 });
@@ -536,7 +544,9 @@ test('Hub native descriptions and subscription mutations have coherent replay an
     assert.deepEqual(detail.inputSchema.required,summary.required);
     assert.equal(detail.inputSchema.additionalProperties,false);
     if(action==='transfer_file') {
-      assert(!('create_parents' in detail.inputSchema.properties));
+      assert.equal(detail.inputSchema.properties.create_parents.type, 'boolean');
+      assert.equal(detail.inputSchema.properties.create_parents.default, true);
+      assert(summary.optional.includes('create_parents'));
       assert('expected_sha256' in detail.inputSchema.properties);
       assert('source_computer_id' in detail.inputSchema.properties);
       assert(!('from_target' in detail.inputSchema.properties));
@@ -774,4 +784,61 @@ test('idle mail groups resolve the authorized alias before reserving the origina
   assert.equal(sent.operation_id, operation_id, JSON.stringify(sent));
   assert.equal(sent.result.delivered, 2);
   assert.deepEqual(frames, ['call']);
+});
+
+test('cold selection probes only controllable nodes before app filtering, including delegated calls', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(source, { alias: 'origin', inbound: 'read', can_control_peers: true, peer_targets: ['worker'] });
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const scope = 'ra:read ra:control';
+  const agent = await enrollFixture(store,'agent','directory-agent',{scope:'control',targets:['*']},{label:'directory-agent',scope});
+  const access = { device: { id: agent.id }, scope };
+  const calls = [];
+  let failed = false, focus;
+  const peer = id => ({ busy: () => false, peerInvocation:true, capabilities:{ra_read:['get_host_resources'],ra_control:[]},
+    async request(frame) {
+      focus = frame.arguments.params.model;
+      calls.push([id,frame.arguments.action,frame.arguments.params.detail]);
+      return {result: hubPacket(failed ? {error:'probe_failed'} : {agents:[
+        { app:'opencode', ready:true, can_create_task:true, dispatchable:true, remaining_slots:2, limit:3,
+          recent_inference:[{state:'succeeded',model:'p/m',at:Date.now()}] },
+      ]})};
+    } });
+  const clients = new Map([source,target].map(id=>[id,peer(id)]));
+  const router = createHubRouter(store, id => clients.get(id));
+  const query = {dispatchable:true, app:'opencode'};
+  const call = (params, target) => router.dispatch(access,'ra_read',{action:'list_nodes',params,target},
+    {authorized:()=>true}).then(toolPayload);
+  const discovery = await call(query);
+  assert.deepEqual(discovery.nodes.map(n=>n.computer_id),[target]);
+  assert.equal(discovery.nodes[0].applications[0].available,2);
+  assert.deepEqual(calls,[[target,'get_host_resources',false]]);
+  const delegate = () => router.dispatchPeer({id:source,key:store.computer(source).public},{
+    tool:'ra_read',action:'list_nodes',params:query,task_scope:scope,
+    delegation:router.authority.issue({kind:'principal',id:agent.id,client:store.grant(agent.id).client,scope},source,scope),
+  },()=>true).then(toolPayload);
+  assert.equal((await delegate()).error,'authentication_required');
+  await store.setNode(source, {inbound:'control'});
+  const delegated = await delegate();
+  assert.equal(delegated.nodes?.[0]?.computer_id,target,JSON.stringify(delegated));
+  await store.setNode(source, {inbound:'read'});
+  clients.get(target).snapshot = { observed_at: Date.now(), agents: [{app:'codex',ready:true}] };
+  assert.equal((await call(query)).nodes.length,0);
+  assert.equal(calls.length,2);
+  const fresh = await call({...query, fresh:true},target);
+  assert.equal(fresh.nodes[0].applications[0].physical_slots,2);
+  assert.deepEqual(calls[2],[target,'get_host_resources',false]);
+  clients.get(target).snapshot.active_tasks = 1;
+  const verified = await call({ ...query, model:'p/m' });
+  assert.equal(verified.nodes[0].applications[0].inference.model,'p/m');
+  assert.equal(focus,'p/m');
+  assert.equal(verified.nodes[0].active_tasks,undefined);
+  assert.deepEqual(calls.slice(3),[[target,'get_host_resources',false]]);
+  assert.deepEqual((await call({ ...query, model:'p/other' })).nodes,[]);
+  failed=true;
+  clients.get(target).snapshot.observed_at -= 130000;
+  const partial = await call(query);
+  assert.deepEqual(partial.nodes,[]);
+  assert.equal(partial.partial,true);
+  assert.equal(partial.issues[0].computer_id,target);
 });

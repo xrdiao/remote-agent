@@ -19,6 +19,7 @@ import { getValidDevice, operationFence, operationMatches, operationReceipt, rea
 
 export { hostActions };
 const hasHostReceipt = action => hostActions.has(action) && acceptsClientRequestId(definitionForAction(action));
+const fileWrites = new Set(['create_file', 'save_file', 'patch_file', 'transfer_file', 'manage_transfer']);
 const filePath = process.platform === 'win32' ? windowsMcpPath : input => input;
 const publishFile = process.platform === 'win32' ? publishWindowsMcpFile : undefined;
 
@@ -92,17 +93,28 @@ export async function transferOperationSnapshot(device, row) {
 async function mutating(device, name, args, action, options) {
   getValidDevice(device.id);
   const { operation_id: id } = args;
-  const key = createHash('sha256').update(JSON.stringify([device.id, name, options?.operationInput ?? args])).digest('hex');
+  const hash = input => createHash('sha256').update(JSON.stringify([device.id, name, input])).digest('hex');
+  const input = options?.operationInput ?? args;
+  const transfer = options?.transferIntent;
+  const key = hash(transfer ? { ...input, source_path: transfer.source_path, destination_path: transfer.destination_path } : input);
+  const keys = transfer ? [key, hash(input), hash({ ...input, source_path: transfer.sourcePath,
+    destination_path: transfer.destinationPath ?? input.destination_path })] : [key];
   const previous = await record(id);
   if (previous) {
-    if (!operationMatches(previous, device, options, [key])) throw Error('operation_id_conflict');
+    if (!operationMatches(previous, device, options, keys)) throw Error('operation_id_conflict');
     archiveReceipt(previous);
     return operationReceipt(previous);
   }
   const row = operationFence(device, name, args, options, key,
     options?.transferIntent && { transfer_intent: options.transferIntent });
   // Both entry points share the exclusive fence before running the action.
-  await persist(id, row, true);
+  try { await persist(id, row, true); }
+  catch (error) {
+    if (!fileWrites.has(name) || !['EEXIST', 'operation_id_conflict'].includes(error.code) && error.message !== 'operation_id_conflict') throw error;
+    const winner = await record(id);
+    if (!winner || !operationMatches(winner, device, options, keys)) throw Error('operation_id_conflict');
+    return operationReceipt(winner);
+  }
   const audit = controlLogEntry({ source: options?.source ?? 'mcp', client: options?.controllerClient,
     device: device.id, id, action: name, at: row.at });
   let done;
@@ -111,7 +123,8 @@ async function mutating(device, name, args, action, options) {
     const result = await action({ operationId: id });
     done = { ...row, state: result?.state || 'SUCCEEDED', result, completedAt: Date.now() };
   } catch (error) {
-    done = { ...row, state: error.outcomeUnknown ? 'UNKNOWN' : 'FAILED', error: publicErrorCode(error), completedAt: Date.now() };
+    done = { ...row, state: error.outcomeUnknown ? 'UNKNOWN' : 'FAILED', error: publicErrorCode(error), completedAt: Date.now(),
+      ...(row.transfer_intent && error.diagnostic && { diagnostic: error.diagnostic }) };
   }
   done = await persistOperationOutcome(row, done);
   archiveReceipt(done);

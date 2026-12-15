@@ -103,7 +103,7 @@
       "enum": ["COMPLETED", "FAILED", "CANCELLED"]
     },
     "worker_task_status": {
-      "enum": ["succeeded", "retryable", "failed", "cancelled"]
+      "enum": ["succeeded", "awaiting_review", "retryable", "failed", "cancelled"]
     },
     "worker_abandoned_at": {
       "$ref": "common.json#/$defs/timestamp_ms"

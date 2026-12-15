@@ -172,7 +172,15 @@ impl Core {
             capacity.set_durable(occupied, shared);
             return match method {
                 "capacity_snapshot" if params["host_view"] == true =>
-                    Ok(capacity.host_snapshot(access.device_id, string(params, "app"))),
+                {
+                    let app = string(params, "app");
+                    let mut snapshot = capacity.host_snapshot(access.device_id, app);
+                    drop(capacity);
+                    if params["include_inference"] == true {
+                        snapshot["inference"] = ledger.recent_inference(access, app)?;
+                    }
+                    Ok(snapshot)
+                }
                 "capacity_snapshot" => Ok(capacity.snapshot(access.device_id,string(params, "app"))),
                 "capacity_report" => capacity.report(access, params),
                 "dispatch_claim" => capacity.claim(access, params),

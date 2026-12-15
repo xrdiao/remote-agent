@@ -15,7 +15,7 @@ const actions = new Set([
   'set_session_setting', 'queue_action', 'manage_session', 'create_task', 'submit_task',
   'start_task', 'cancel_task', 'approve_task', 'retry_task', 'send_message',
   'create_file', 'save_file', 'patch_file', 'open_terminal', 'send_terminal', 'close_terminal',
-  'phone_act', 'phone_release_lease', 'phone_disarm',
+  'computer_act', 'phone_act', 'phone_release_lease', 'phone_disarm',
   'send', 'stop', 'queue', 'pickMenu', 'question', 'codexRequest', 'opencodeQuestion',
   'click', 'subagent', 'sessionManage', 'sessionBatch', 'codexRename', 'codexArchive',
   'overviewManage', 'saveFile', 'saveComputerFile', 'computerFileAction',

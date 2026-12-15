@@ -8,7 +8,9 @@ import { windowsProjectPath } from '../../lib/platform/windows.mjs';
 import { configuredWorkspace, peerWorkspaceScope, workspaceAllowsSession, workspaceIsRestricted } from '../agent/task-workspace.mjs';
 import { insidePath } from '../../lib/platform.mjs';
 import { outputPreview, storedTaskOutput, storedTaskView, taskStatusView, unknownRecovery } from './task-projection.mjs';
+import { recentInference } from '../agents/executor-availability.mjs';
 import { publicDispatchSlots } from './dispatch-capacity.mjs';
+import { settled } from './task-state.mjs';
 
 const actions = new Set(['gate_create','gate_resolve','gate_status','submit_task','get_task','list_tasks','read_task_output','operation_status',
   'approve_task','cancel_task','retry_task','list_task_occupancy','settle_task_occupancy','worker_result','task_abandon','lease_file','release_file']);
@@ -24,7 +26,7 @@ function projectTask(row, preview = false, allowsProject = taskProjectAllowed) {
   const stored = storedTaskView(row);
   if (!preview) return stored;
   const task = taskStatusView(row, stored);
-  if (!['COMPLETED','FAILED','CANCELLED'].includes(task.state)) return task;
+  if (!settled.has(task.state)) return task;
   const output_preview = outputPreview(storedTaskOutput(row));
   const complete = output_preview.available && !output_preview.truncated && !output_preview.stored_at_limit;
   return { ...task, output_preview, ...(task.next_action === 'verify_task_output' &&
@@ -67,7 +69,7 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
     const params = { task_id: id, mcp_v3: true, observe: false };
     const { task } = await request(access, 'get_task', params, options);
     if (!workspaceAllowsSession({ workspace: task?.isolated_workspace?.source ?? task?.project })) throw Error('task_not_found');
-    if (!observe) return task;
+    if (!observe || task.archived || settled.has(task.state)) return task;
     const observed = await request(access, 'get_task', { ...params, observe: true }, options);
     return observed.task;
   };
@@ -111,8 +113,19 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
     },
     handles(action) { return actions.has(action) || mailReads.has(action) || mailWrites.has(action); },
     async dispatchSlots(access, app, options) {
-      const { capacity } = await request(access, 'capacity_snapshot', { app, host_view: true }, options);
-      return capacity.map(publicDispatchSlots);
+      const { capacity, inference = [] } = await request(access, 'capacity_snapshot', {
+        app, host_view: true, include_inference: access.client !== 'hub-node-snapshot',
+      }, options);
+      const byApp = new Map();
+      for (const {app, project, sample} of inference) {
+        if (!workspaceAllowsSession({workspace:project})) continue;
+        if (!byApp.has(app)) byApp.set(app, []);
+        byApp.get(app).push(sample);
+      }
+      return capacity.map(row => {
+        const samples = recentInference(byApp.get(row.app) ?? []);
+        return { ...publicDispatchSlots(row), ...(samples.length && {recent_inference:samples}) };
+      });
     },
     rejectPublicWrite(access, args, options) {
       return request(access, 'reject_public_write', args, options);
@@ -239,12 +252,11 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         if (!workspaceAllowsSession({ workspace: args.project_path })) throw Error('task_project_outside_paired_root');
         if ((args.native_scope || args.exact_project) && (!options.pairedAuthority || !insidePath(configuredWorkspace(), args.project_path)))
           throw Error('task_project_outside_paired_root');
-        prepareTaskInput({ ...args, window_id, thread_id, transport }, options);
-        args.session_policy = args.isolation && args.isolation !== 'current' ? 'new' : options.sessionPolicy;
+        const { args: normalized, forced } = prepareTaskInput({ ...args, window_id, thread_id, transport }, options);
+        args.session_policy = forced || args.isolation && args.isolation !== 'current' ? 'new' : options.sessionPolicy;
         if (options.continuation) args.continue_task_id = options.continuation;
-        if (thread_id) args.native_ref = { app: args.app, project_path: args.project_path,
-          window_id: window_id || '', thread_id, transport };
-        else if (window_id === 'backend') args.session_policy = 'new';
+        if (normalized.thread_id) args.native_ref = { app: args.app, project_path: args.project_path,
+          window_id: normalized.window_id || '', thread_id: normalized.thread_id, transport: normalized.transport };
       } else {
         await readRow(access, args.task_id, options, false);
       }

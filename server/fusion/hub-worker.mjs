@@ -131,8 +131,8 @@ export function verifiedHubTask(row, project, app, taskId, isolation, target = v
 }
 
 export async function executeHubWorker({ call, project, app, model, effort, attemptId, prompt, access, paths,
-  taskId, previousTaskId, expectedThreadId, recovering, signal, onSubmitting, onTaskId, onSubmitted, onWaiting,
-  onObservation = () => {}, onReceipt = () => {}, mode = 'scoped', isolation = 'current', base, targetBranch,
+  taskId, previousTaskId, expectedThreadId, expectedNative, recovering, signal, onSubmitting, onTaskId, onSubmitted, onWaiting,
+  onObservation = () => {}, onReceipt = () => {}, onActive = () => {}, mode = 'scoped', isolation = 'current', base, targetBranch,
   target = verifyHubWorkerProject(project) }) {
   const isolated = isolation !== 'current';
   if (isolated) {
@@ -222,6 +222,10 @@ export async function executeHubWorker({ call, project, app, model, effort, atte
     const turnId = row.native_ref?.native_turn_id ?? row.native_turn_id ?? messageId;
     if (threadId && (expectedThreadId || nativeThread) && threadId !== (expectedThreadId || nativeThread))
       throw Error('native_observation_identity_mismatch');
+    if (expectedNative && (threadId && threadId !== expectedNative.threadId
+        || messageId && messageId !== expectedNative.messageId
+        || turnId && turnId !== messageId && expectedNative.turnId !== expectedNative.messageId && turnId !== expectedNative.turnId))
+      throw Error('native_observation_identity_mismatch');
     if (!acknowledged && threadId && messageId) {
       await onSubmitted(threadId, messageId, turnId);
       nativeThread = threadId;
@@ -251,21 +255,25 @@ export async function executeHubWorker({ call, project, app, model, effort, atte
         }
       }
       knownTerminal = row;
+      const completed = row.state === 'COMPLETED' || !isolated && row.worker_native_state === 'COMPLETED'
+        && row.worker_result?.source === 'fallback';
       const output = await observe('read_task_output', { task_id: taskId });
-      if (output.task_id !== taskId) {
-        if (row.state !== 'COMPLETED') return { ...failedSubmission(row, submissionReceipt),
-          remote: { target, taskId, threadId: threadId ?? nativeThread } };
+      const validOutput = output.task_id === taskId && (!output.state || output.state === row.state)
+        && typeof (output.output ?? output.text) === 'string';
+      if (!validOutput && completed) {
         await reconcileObservation(output.error || 'native_observation_identity_mismatch');
         continue;
       }
       if (unavailable) await onObservation({ state: row.state, available: true, terminal: true, ...workerEvidence(row),
         ...(row.error && { error: row.error }) });
-      return { completed: row.state === 'COMPLETED', stopped: row.state === 'CANCELLED', text: output.output ?? output.text ?? '',
+      return { completed, stopped: row.state === 'CANCELLED' || row.worker_native_state === 'CANCELLED',
+        text: validOutput ? output.output ?? output.text : '',
         ...(row.worker_result && { workerReport: row.worker_result }),
-        ...(row.state === 'FAILED' && { error: row.error || 'native_task_failed' }), endedAt: Date.now(),
+        ...(!completed && row.state === 'FAILED' && { error: row.error || 'native_task_failed' }), endedAt: Date.now(),
         usage: { actualCost: 'unknown', basis: 'Core 未提供原生计费' }, remote: { target, taskId, threadId: threadId ?? nativeThread },
         ...(submissionReceipt && { operationReceipt: submissionReceipt }) };
     }
+    await onActive(taskId);
     if (row.state === 'UNKNOWN') throw Error(row.error || 'operation_receipt_unconfirmed');
     if (!version)
       await delay(timing('fusion_peer_observation_retry'), undefined, { signal });

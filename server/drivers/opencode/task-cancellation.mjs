@@ -1,4 +1,5 @@
-import { isAbortedOpenCodeRequest } from './requests.mjs';
+import { isAbortedOpenCodeRequest, openCodeMessageAborted, openCodeTurnErrorCode } from './requests.mjs';
+import { openCodeToolRejection } from './questions.mjs';
 
 const finished = new Set(['stop', 'end-turn', 'completed']);
 const terminalTool = new Set(['completed', 'error']);
@@ -48,14 +49,23 @@ export async function readOpenCodeTaskCancellation(client, row, args, signal, sa
     return { available: true, busy: true, dispatchOccupancy: 'occupied' };
 
   const { info, parts } = replies.at(-1);
-  const cancelled = info.error?.name === 'MessageAbortedError' && info.error?.data?.message === 'Aborted';
+  // 1.19.6 can close a retry without an error or finish marker. Require the
+  // exact empty reply to have closed *during* this acknowledged interrupt.
+  const window = args.retryCancelWindow;
+  const stoppedRetry = args.opencode_cancel_acknowledged && timestamp(window?.start) && timestamp(window.end)
+    && info.time.created <= window.start && info.time.completed >= window.start && info.time.completed <= window.end
+    && !info.finish && !info.error && parts.length === 0 && !!info.id;
+  const cancelled = openCodeMessageAborted(info) || stoppedRetry;
   const completed = !info.error && finished.has(info.finish);
-  const failed = !!info.error && !cancelled;
-  const clear = args.opencode_cancel_acknowledged && (!info.finish || completed || !!info.error);
+  const rejection = openCodeToolRejection(user, replies.at(-1), threadId);
+  const failed = !!info.error && info.error.name !== 'MessageAbortedError' || !!rejection;
+  const clear = args.opencode_cancel_acknowledged && (!info.finish || completed || cancelled || failed);
   return { available: true, statusKnown: true, currentTurn: true, assistantAfter: true,
     lastUserMessageId: user.info.id, resultId: info.id, last: parts.filter(part => part.type === 'text' && !part.synthetic)
       .map(part => part.text || '').join('\n'),
     completed, exactCompletion: completed, cancelled, exactCancellation: cancelled,
-    ...(failed ? { run: { id: user.info.id, status: 'error' }, error: info.error.data?.message || info.error.name } : {}),
+    exactFailure: failed, ...(failed ? { error: rejection?.error || info.error.data?.message || info.error.name,
+      errorCode: openCodeTurnErrorCode(info.error) } : {}),
+    ...(rejection ? { toolRejection: rejection, reason: 'native_' + rejection.kind + '_rejected' } : {}),
     ...(clear ? { dispatchOccupancy: 'clear' } : {}) };
 }

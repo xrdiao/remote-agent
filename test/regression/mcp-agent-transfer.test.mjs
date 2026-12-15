@@ -860,12 +860,30 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     readBack('hub-native.dat', small);
   });
 
-  await t.test('Hub transfer contract rejects create_parents and forwards the overwrite precondition', async () => {
+  await t.test('Hub parent creation respects source availability, preconditions and replay', async () => {
     const old = Buffer.from('old destination');
     fs.writeFileSync(targetFile('hub-overwrite.dat'), old);
     const params = intent('binary.dat', 'hub-overwrite.dat');
-    const rejected = await invoke(control('transfer_file', { ...params, create_parents: true, client_request_id: randomUUID() }));
-    assert.equal(rejected.error, 'invalid_args', JSON.stringify(rejected));
+    const copy = args => invoke(control('transfer_file', { client_request_id: randomUUID(), ...args }));
+    const nested = intent('binary.dat','hub-new/sub/file.dat');
+    for (const extra of [{create_parents:false},{expected_sha256:sha(old)},{source_path:'no-such-file.dat'}]) {
+      const failed = await copy({...nested,...extra});
+      assert.ok(failed.error, JSON.stringify(failed));
+      assert.equal(fs.existsSync(targetFile('hub-new')),false);
+    }
+    const request = {...nested, client_request_id:randomUUID()};
+    const created = await copy(request);
+    assert.ok(created.operation_id,JSON.stringify(created));
+    await readStatus(invoke,created.operation_id,'COMPLETED');
+    readBack(nested.destination_path,small);
+    fs.renameSync(targetFile('hub-new'),targetFile('hub-moved'));
+    assert.equal((await copy(request)).operation_id,created.operation_id);
+    assert.equal(fs.existsSync(targetFile('hub-new')),false);
+    const explicit = await copy({...nested, create_parents:true});
+    await readStatus(invoke,explicit.operation_id,'COMPLETED');
+    readBack(nested.destination_path,small);
+    const rejected = await copy({ ...params, create_parents:true });
+    assert.equal(rejected.error, 'file_already_exists', JSON.stringify(rejected));
     readBack('hub-overwrite.dat', old);
     const accepted = await invoke(control('transfer_file', { ...params, expected_sha256: sha(old), client_request_id: randomUUID() }));
     assert(accepted.operation_id, JSON.stringify(accepted));

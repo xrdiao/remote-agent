@@ -13,11 +13,13 @@ import { hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, match
 import { randomUUID } from 'node:crypto';
 import { accessView, evaluateAccess } from './access.mjs';
 import { createHubEventBus } from './events.mjs';
-import { createAgentMailboxDispatch, mailboxContracts, mailboxEvent } from './agent-mailbox.mjs';
+import { createAgentMailboxDispatch, mailboxContracts, isPrivateMailboxEvent } from './agent-mailbox.mjs';
 import { observeMcpServerBuild } from '../integrations/ra-mcp/protocol.mjs';
 import { channelNoticeContracts, channelNoticeEvent, dispatchChannelNotice } from './channel-notices.mjs';
 import { createHubAuthorityPolicy, capScope } from './authority.mjs';
-import { filterNodeViews, hubNativeAction, hubNativeReads as nativeReads, hubNativeWrites as nativeWrites, hubNativeParameterFailure, readOnlyNodeView } from './action-registry.mjs';
+import { dispatchAvailability } from '../agents/executor-availability.mjs';
+import { directoryResult, matchesNode, needsInference, filterNodeViews, readOnlyNodeView, resourceDirectory } from './node-directory.mjs';
+import { hubNativeAction, hubNativeReads as nativeReads, hubNativeWrites as nativeWrites, hubNativeParameterFailure } from './action-registry.mjs';
 
 const INLINE_RECEIPT_LOOKUP_MS = 1000;
 
@@ -52,21 +54,40 @@ function boundedObservation(action, params) {
   return { ...params, wait_ms: FUSION_STATUS_WAIT_MS };
 }
 
-function withRecoveryTarget(result, computer_id) {
+function withRecoveryTarget(result, computer_id, describe = false) {
   const payload = toolPayload(result);
-  const body = payload?.next_call ? payload : payload?.result;
-  const request = body?.next_call?.arguments;
-  if (!request) return result;
-  const params = boundedObservation(request.action, request.params);
-  const next = { ...body, next_call: { ...body.next_call,
-    arguments: { ...request, ...(params !== request.params && { params }), target: computer_id } } };
-  return packet(body === payload ? next : { ...payload, result: next });
+  let changed = false;
+  function route(row) {
+    if (Array.isArray(row)) return row.forEach(route);
+    const { next_call: next } = row ?? {};
+    if (next?.arguments) {
+      const { computer_id: wireTarget, target, ...request } = next.arguments;
+      const params = boundedObservation(request.action, request.params);
+      next.arguments = { ...request, ...(params !== request.params && { params }), target: target ?? wireTarget ?? computer_id };
+      changed = true;
+    }
+    for (const key of ['result', 'current_task', 'tasks', 'works', 'attention', 'choices', 'pending', 'recovery'])
+      if (hubObject(row?.[key]) || Array.isArray(row?.[key])) route(row[key]);
+  }
+  route(payload);
+  if (describe) {
+    for (const recipes of [payload?.quick_start, payload?.examples]) {
+      if (!Array.isArray(recipes)) continue;
+      for (const recipe of recipes) {
+        if (recipe.target !== '<target from list_nodes>') continue;
+        recipe.target = computer_id;
+        changed = true;
+      }
+    }
+  }
+  return changed ? { ...result, content:[{ ...result.content[0], text:JSON.stringify(payload) },
+    ...result.content.slice(1)] } : result;
 }
 export function createHubRouter(store, connection, changed = () => {}, authorityOptions = {}) {
   const authority = createHubAuthorityPolicy(store,connection,authorityOptions);
   const control=store.controlState;
   const events = createHubEventBus({journal:control});
-  const dispatchAgentMailbox = createAgentMailboxDispatch(store, authorityOptions.mailboxChanged);
+  const dispatchAgentMailbox = createAgentMailboxDispatch(store, events, authorityOptions.mailboxChanged);
   const liveNode = (node, peer = connection(node?.id)) => node && ({ ...node, online: Boolean(peer) });
   const indexTasks = (tasks, computer) => {
     const ids = [...new Set(tasks.filter(id => typeof id === 'string' && id && id.length <= 256))];
@@ -102,13 +123,14 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         platform: node.platform, ...(access.effective_access !== 'none' && {
           root: node.root, ...(peer?.build && { build: peer.build }),
         }),
-        tags: node.tags, ready_apps: snapshot.agents?.filter(agent => agent.ready !== false).map(agent => agent.app) ?? [],
+        tags: node.tags,
         ...(sample?.observed_at && { observed_at: sample.observed_at }),
         capability_state: snapshot.observed_at ? 'observed' : 'unknown',
         ...(snapshot.agents && { applications: snapshot.agents }),
         active_tasks: snapshot.active_tasks ?? 0, waiting_approvals: snapshot.waiting_approvals ?? 0,
         ...(access.effective_access === 'control' && peer?.capabilities.feedback_maintainer && { feedback_maintainer: true }),
-        ...(detail && { hardware: snapshot.hardware, agents: snapshot.agents, inbound: node.inbound,
+        ...(snapshot.hardware && { hardware: snapshot.hardware }),
+        ...(detail && { inbound: node.inbound,
           can_control_peers: node.can_control_peers,
           peer_targets: visibleNodes ? visibleNodes.filter(candidate => !evaluateAccess(nodePrincipal,
             { ...candidate, online: true, inbound: 'read' }, 'read', { ...node, can_control_peers: true }))
@@ -165,7 +187,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     const actorPolicy = accessFor(access);
     if (!actorPolicy) return packet({ error: 'authentication_required' });
     const describesWrite = action === 'describe' && actionSets.get('ra_control').has(params.action);
-    const required = reading && !describesWrite ? 'read' : 'control';
+    const desktopPixels = action === 'computer_observe' && params.view !== 'status';
+    const required = reading && !describesWrite && !desktopPixels ? 'read' : 'control';
     const targetNode = store.computer(computer);
     const subject = peerSubject ?? authority.subjectFor(access);
     const policyOptions = fromPeer ? { source: fromComputer, sourceKey: fromKey, live: true } : {};
@@ -176,8 +199,10 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     const currentDenial = () => !originalAuthorization() || signal?.aborted ? 'authentication_required'
       : authority.check(subject, computer, required, policyOptions);
     authorized = () => !currentDenial();
-    if (!reading && !validHubRequestId(params.client_request_id))
-      return packet({ error: 'invalid_args', fields: ['client_request_id'], hint: 'Supply a stable client_request_id in params.' });
+    if (!reading && !validHubRequestId(params.client_request_id)) {
+      const problem = toolPayload(forwardedParameterFailure(action, params));
+      return withRecoveryTarget(packet({ ...problem, error: 'invalid_args', hint: 'Supply a stable client_request_id in params.' }), computer);
+    }
 
     // A delegated OAuth subject keeps the direct-call namespace. Only a
     // node-local actor uses a separate peer principal. Route is not identity.
@@ -454,8 +479,35 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (action === 'run_command' && params.detail === true && result?.result) projected = packet({ ...result,
       hub_timing: { dispatch_ms: Math.round(performance.now() - started), initial_forwarding_ms: forwardingMs },
     });
-    return withRecoveryTarget(projected, computer) ?? packet({ error: response.error || 'device_request_rejected',
+    return withRecoveryTarget(projected, computer, action === 'describe') ?? packet({ error: response.error || 'device_request_rejected',
       hint: 'Check the selected node’s availability and supported actions.' });
+  };
+  const resolveDirectory = async (views, params, access, options) => {
+    const issues = [];
+    // A new connection may not yet have published its first snapshot.
+    const candidates = views.filter(row => matchesNode(row, params));
+    const observed = await Promise.all(candidates.map(async row => {
+      const cold = params.dispatchable === true && row.effective_access === 'control' && row.capability_state !== 'observed';
+      // Positive evidence is caller-scoped. Never trust or publish it via the shared snapshot.
+      const scoped = needsInference(params) && row.effective_access === 'control';
+      if (row.effective_access === 'none' || !params.fresh && !cold && !scoped) return row;
+      const reply = await dispatch(access, 'ra_read', { computer_id: row.computer_id, action: 'get_host_resources',
+        params: { detail: false, ...(params.model && {model:params.model}) } }, options);
+      const probe = toolPayload(reply);
+      if (probe?.error || !Array.isArray(probe?.agents)) {
+        issues.push({ computer_id:row.computer_id, error:probe?.error || 'capability_unobserved' });
+        return { ...row, applications: [], capability_state:'unknown' };
+      }
+      // Do not attach snapshot task counters to a newer live observation.
+      const {active_tasks, waiting_approvals, ...identity} = row;
+      const {agents, hardware} = resourceDirectory(probe, true);
+      const updated = { ...identity, applications: agents, hardware,
+        capability_state:'observed', observed_at:probe.observed_at ?? Date.now() };
+      return row.effective_access === 'read' ? readOnlyNodeView(updated) : updated;
+    }));
+    const excluded = {};
+    const nodes = filterNodeViews(observed, params, excluded);
+    return { nodes, ...(Object.keys(excluded).length && {excluded}), ...(issues.length && { partial: true, issues }) };
   };
   const peerScope = (source, target, snapshot) => {
     const actor = { ...nodePrincipal, source };
@@ -472,6 +524,9 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     const subject=delegation ? authority.delegated(delegation,source,scope) : authority.nodeSubject(source,scope,local_actor);
     if(!subject)return packet({error:'authentication_required',hint:'The delegated Hub authority is invalid or revoked.'});
     const client=hubDigest(JSON.stringify(['ra-hub-peer-v3',source.id,source.key,subject.id,subject.client??local_actor??null])).slice(0,32);
+    const access = { device: { id: client }, scope: capScope(scope, subject.scope), source: source.id };
+    const options = { authorized: connected, signal, fromPeer: true, fromComputer: source.id,
+      fromKey: hubDigest(source.key), peerSubject: subject };
     if (action === 'list_nodes' && tool === 'ra_read') {
       if (!connected()) return packet({ error: 'authentication_required' });
       const query = params ?? {};
@@ -487,50 +542,59 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         if (!reason || row.effective_access !== 'control') return row;
         return readOnlyNodeView(row, reason);
       });
-      return packet({ nodes: filterNodeViews(views, query) });
+      const directory = await resolveDirectory(views, query, access, options);
+      return connected() ? packet(directory) : packet({ error: 'authentication_required' });
     }
-    return dispatch({device:{id:client},scope:capScope(scope,subject.scope),source:source.id},tool,
-      {computer_id,action,params},{authorized:connected,signal,fromPeer:true,fromComputer:source.id,fromKey:hubDigest(source.key),peerSubject:subject});
-
+    return dispatch(access, tool, { computer_id, action, params }, options);
   };
   const invoke = async (access, name, envelope, options) => {
     const actor = accessFor(access);
     if (!actor || !options.authorized()) return packet({ error: 'authentication_required' });
+    if (!hubObject(envelope)) return packet({ error: 'invalid_args', fields: ['arguments'], field_scope: 'arguments' });
     const { action, target } = envelope;
     let { params = {} } = envelope;
     const fields = unexpectedFields(envelope, { action: true, target: true, params: true });
     if (fields.length || !hubObject(params)) return packet({ error: 'invalid_args',
       ...fieldFeedback(fields.length ? fields : ['params'], 'arguments') });
+    const describeCall = selectedAction => ({ name: 'ra_read', arguments: { action: 'describe',
+      ...(selectedAction !== undefined && { params: { action: selectedAction } }) } });
+    const listNodesCall = { name: 'ra_read', arguments: { action: 'list_nodes' } };
+    if (!Object.hasOwn(envelope, 'action')) return packet({ error: 'missing_required_argument', fields: ['action'],
+      missing_fields: ['action'], field_scope: 'arguments', next_call: describeCall() });
+    if (target !== undefined && (typeof target !== 'string' || !target.length || target.length > 80 || target.includes('\0')))
+      return packet({ error: 'invalid_args', fields: ['target'], field_scope: 'arguments', next_call: listNodesCall });
     const retired = retiredAction(action === 'describe' ? params.action : action, params);
-    if (retired && actionSets.has(name)) return packet(retired);
+    if (retired && actionSets.has(name)) {
+      const node = target === undefined ? undefined : store.resolve(target);
+      return node ? withRecoveryTarget(packet(retired), node.id) : packet(retired);
+    }
     if (!actionSets.get(name)?.has(action)) {
       const correct_tool = [...actionSets].find(([, actions]) => actions.has(action))?.[0];
       const required_scope = correct_tool === 'ra_control' && actor.scope !== 'control' ? 'ra:control' : undefined;
-      return packet({ error: 'unsupported_tool_action', hint: 'Use describe to inspect tool actions.',
-        ...(correct_tool && { correct_tool, ...(required_scope ? { required_scope }
-          : { next_call: { name: correct_tool, arguments: envelope } }) }) });
+      return packet({ error: 'unsupported_tool_action', hint: 'Use describe to inspect tool actions and required parameters.',
+        ...(correct_tool && { correct_tool }), ...(required_scope && { required_scope }),
+        next_call: describeCall(required_scope ? undefined : correct_tool && action) });
     }
-    if (name === 'ra_read' && action === 'describe' && hubNativeAction(params.action)
-        && (target === undefined || params.action === 'transfer_file' || params.action === 'list_nodes')) {
-      if (params.detail !== undefined && typeof params.detail !== 'boolean' || Object.keys(params).some(key => !['action','detail'].includes(key)))
-        return packet({ error: 'invalid_args', hint: 'Use action and optional detail=true.' });
-      if (!nativeReads.includes(params.action) && (!hasControl(access.scope) || actor.scope === 'read'))
-        return packet({ error: 'scope_required', required_scope: 'ra:control',
-          hint: 'Use an existing control authorization or ask the owner to grant ra:control.' });
-      const selected = target !== undefined && store.resolve(target);
-      if (target !== undefined && !selected) return targetFailure(actor, 'unknown_target');
-      if (selected && params.action === 'transfer_file') {
+    if (name === 'ra_read' && action === 'describe' && target !== undefined && ['transfer_file', 'list_nodes'].includes(params.action)) {
+      const selected = store.resolve(target);
+      if (!selected) return targetFailure(actor, 'unknown_target');
+      if (params.action === 'transfer_file') {
         const denied = nodeAccess(actor, selected, 'control');
         if (denied) return targetFailure(actor, denied, selected.id);
-        const peer = connection(selected.id);
-        if (!peer?.capabilities.ra_control.includes('transfer_file'))
+        if (!connection(selected.id)?.capabilities.ra_control.includes('transfer_file'))
           return packet({ error: 'unsupported_tool_action', hint: 'The selected Relay does not support receiving files.' });
-      }
-      return describeActions(params, hubToolDefinitions, action => hasControl(access.scope) && actor.scope !== 'read' || actionSets.get('ra_read').has(action));
+      } else if (!nodeVisible(actor, selected)) return targetFailure(actor, 'principal_target_not_allowed');
+      return withRecoveryTarget(describeActions(params, hubToolDefinitions, () => true), selected.id, true);
     }
-    if (name === 'ra_read' && action === 'describe' && !target)
+    if (name === 'ra_read' && action === 'describe' && target === undefined) {
+      if (actionSets.get('ra_control').has(params.action) && actor.scope !== 'control')
+        return packet({ error: 'scope_required', required_scope: 'ra:control', next_call: describeCall() });
       return describeActions(params, hubToolDefinitions, action => actor.scope === 'control' || actionSets.get('ra_read').has(action),
         { hub_wide_actions: [...nativeReads, ...(actor.scope === 'control' ? nativeWrites : [])] });
+    }
+    if (nativeWrites.includes(action) && actor.scope !== 'control')
+      return packet({ error: 'scope_required', required_scope: 'ra:control',
+        hint: 'Use an existing control authorization or ask the owner to grant ra:control.' });
     const nativeFailure = hubNativeParameterFailure(action, params);
     if (nativeFailure) {
       if (['list_agent_sessions', 'pull_channel_notices'].includes(action) && params.agent_id === undefined
@@ -550,7 +614,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         return packet({ ...nativeFailure, hint: 'Put the subscription target beside action and params.',
           ...(next_call && { next_call }) });
       }
-      return packet(nativeFailure);
+      return packet({ ...nativeFailure, next_call: describeCall(action) });
     }
     if (Object.hasOwn(channelNoticeContracts, action)) {
       if (target !== undefined) return packet({ error: 'invalid_args', fields: ['target'], field_scope: 'arguments' });
@@ -563,7 +627,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       return dispatchAgentMailbox(actor, action, params, options);
     }
     const session = expandSessionId(action, params);
-    if (session.error) return packet({ error: session.error, fields: ['session_id'] });
+    if (session.error) return packet({ error: session.error, fields: ['session_id'], field_scope: 'params', next_call: describeCall(action) });
     const idleAlias = action === 'mail_send' && typeof params.to === 'string'
       ? /^node:(.+)@idle$/.exec(params.to)?.[1] : undefined;
     const selected = target === undefined && !session.computer && !idleAlias ? undefined : store.resolve(target ?? session.computer ?? idleAlias);
@@ -573,7 +637,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
           next_call: { name: 'ra_read', arguments: { action: 'list_nodes' } } });
       session.params = { ...session.params, to: 'node:' + selected.id + '@idle' };
     }
-    if ((target !== undefined || session.computer) && !selected) return targetFailure(actor, 'unknown_target');
+    if ((target !== undefined || session.computer) && !selected && action !== 'transfer_file') return targetFailure(actor, 'unknown_target');
     if (session.computer && selected.id !== session.computer) return packet({ error: 'target_mismatch' });
     if (session.computer && action === 'read_session') {
       const failure = forwardedParameterFailure(action, session.params, params);
@@ -586,23 +650,17 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       const views = nodeViews(actor, params.detail === true || Boolean(subset), subset);
       if (selected && !views.length)
         return targetFailure(actor, 'principal_target_not_allowed');
-      let nodes = filterNodeViews(views, params);
-      if (params.fresh === true) {
-        if (!subset) return packet({ error: 'target_required', hint: 'Select nodes with target or params.targets for a live probe.' });
-        nodes = await Promise.all(nodes.map(async row => {
-          if (row.effective_access === 'none') return row;
-          const result = await dispatch(access, 'ra_read', { computer_id: row.computer_id, action: 'get_host_resources',
-            params: { detail: true } }, options);
-          return { ...row, probe: toolPayload(result) };
-        }));
-      }
-      const hubBuild = await observeMcpServerBuild();
-      return packet({ nodes, hub_build: hubBuild });
+      const detailed = params.detail === true || Boolean(subset);
+      if (params.fresh && !subset)
+        return packet({ error: 'target_required', hint: 'Select nodes with target or params.targets for a live probe.', next_call: listNodesCall });
+      const directory = await resolveDirectory(views, params, access, options);
+      if (!options.authorized()) return packet({ error: 'authentication_required' });
+      return packet({ ...directoryResult(directory, detailed),
+        ...(detailed && { hub_build: await observeMcpServerBuild() }) });
     }
-    if (nativeWrites.includes(action) && (!hasControl(access.scope) || actor.scope === 'read'))
-      return packet({ error: 'scope_required', required_scope: 'ra:control',
-        hint: 'Use an existing control authorization or ask the owner to grant ra:control.' });
     if (action === 'hub_manage') {
+      if (params.op !== 'open_enrollment' && !selected && params.target === undefined)
+        return packet({ error: 'target_required', hint: 'Select the node with target or params.target.', next_call: listNodesCall });
       try {
         const reply=await control.manage(actor.id,params.client_request_id,stableOrder({target:selected?.id,params}));
         changed();return reply;
@@ -615,10 +673,6 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         return packet({ subscriptions: (await control.subscriptions(actor.id)).map(({ owner, ...row }) => ({ ...row, ...callbackDelivery(true, row.id) })) });
       if (action === 'update_event_subscription') {
         const op = params.op, request = params.client_request_id;
-        const allowed = op === 'subscribe' ? ['op','task_id','task_ids','replay','client_request_id']
-          : op === 'ack' ? ['op','id','cursor','event_id','client_request_id'] : ['op','id','client_request_id'];
-        if (Object.keys(params).some(key => !allowed.includes(key)))
-          return packet({ error: 'invalid_args', fields: Object.keys(params).filter(key => !allowed.includes(key)) });
         const node = op === 'subscribe' ? selected : undefined;
         const denied = node && nodeAccess(actor, node, 'read', { historical: true });
         if (denied) return targetFailure(actor, denied);
@@ -643,12 +697,13 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         }catch(error){return packet({error:/^[a-z_]+$/.test(error.message)?error.message:'hub_control_state_unavailable'});}
       }
       const row = await control.subscription(params.id);
-      if (!owns(row)) return packet({ error: 'subscription_not_found', hint: 'Call list_event_subscriptions.' });
+      if (!owns(row)) return packet({ error: 'subscription_not_found', hint: 'Call list_event_subscriptions.',
+        next_call: { name: 'ra_read', arguments: { action: 'list_event_subscriptions' } } });
       const wait_ms = params.wait_ms ?? 0, cursor = normalizeCursor(params.cursor ?? row.cursor);
       if (!Number.isSafeInteger(cursor)) return packet({ error: 'invalid_args', fields: ['cursor'] });
       const currentPolicy = event => {
         const current = accessFor(access);
-        return event.type !== mailboxEvent && event.type !== channelNoticeEvent && Boolean(current) && !nodeAccess(current, store.computer(event.computer_id), 'read',
+        return !isPrivateMailboxEvent(event) && event.type !== channelNoticeEvent && Boolean(current) && !nodeAccess(current, store.computer(event.computer_id), 'read',
           { historical: true, sourceKey: event.source_key });
       };
       const page = await events.pull({ cursor, wait_ms, signal: options.signal,
@@ -667,24 +722,25 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (page.error) return packet(page);
       if (page.truncated) return packet({ ...page, hint: 'Event history gap. Check tracked IDs with get_task or fusion_status before ACK.' });
       const last = page.events.at(-1);
-      if (last && TASK_TERMINALS.includes(last.data.name) && !last.data.run_id
+      if (last && TASK_TERMINALS.includes(last.data.name) && !last.data.run_id && validOperationId(last.data.task_id)
         && page.events.every(e => e.computer_id === last.computer_id && e.data.task_id === last.data.task_id))
         return packet({ ...page, next_call: { name: 'ra_read', arguments: {
           action: 'get_task', target: last.computer_id, params: { task_id: last.data.task_id },
         } } });
-      return packet(page.events.length ? page : { ...page, next_call: { name: 'ra_read', arguments: {
+      return packet({ ...page, next_call: { name: 'ra_read', arguments: {
         action: 'pull_events', params: { id: row.id, cursor: page.cursor, wait_ms: 25000 },
       } } });
     }
     if (!selected && ['list_tasks', 'list_sessions', 'list_app_capabilities'].includes(action)) {
       const capabilities = action === 'list_app_capabilities';
-      if (!capabilities && !(typeof params.app === 'string' && params.app || action === 'list_tasks' && typeof params.state === 'string' && params.state))
-        return packet({ error: 'target_required', hint: 'Supply target, or filter the cluster by app or state.' });
+      if (action === 'list_sessions' && !params.app)
+        return packet({ error: 'target_required', hint: 'Supply target, or filter the cluster by app.', next_call: listNodesCall });
+      const attention = action === 'list_tasks' && !params.app && !params.state && params.order !== 'ledger' && !params.include_capacity;
       const invalid = forwardedParameterFailure(action, params);
       if (invalid) return invalid;
       if (params.cursor || params.if_version || params.project_path || params.workspace || params.detail === true || params.limit > 10
           || capabilities && (params.include_sessions || params.include_models || params.settings_check))
-        return packet({ error: 'target_required', hint: 'Supply target for cursor, version, path, details, models, sessions or settings.' });
+        return packet({ error: 'target_required', hint: 'Supply target for cursor, version, path, details, models, sessions or settings.', next_call: listNodesCall });
       const limit = capabilities ? undefined : params.limit ?? 5;
       const filter = capabilities ? params : { ...params, limit };
       const nodes = await Promise.all(nodeViews(actor).map(async row => {
@@ -697,17 +753,25 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         if (action === 'list_tasks' && !data.error) {
           data.scope = 'caller_only';
           if (Array.isArray(data.capacity)) data.capacity = data.capacity.map(capacity => {
-            const ready = row.capability_state === 'observed' ? row.ready_apps.includes(capacity.app) : null;
+            const app = row.applications?.find(item => item.app === capacity.app);
+            const ready = row.capability_state === 'observed' ? (app ? app.ready ?? null : false) : null;
+            const dispatchable = ready === true ? dispatchAvailability(app, capacity) : null;
             return { app: capacity.app, ready, limit: capacity.limit,
-              remaining_slots: ready === true && capacity.caller_complete !== false ? capacity.remaining_slots : null };
+              remaining_slots: row.effective_access !== 'control' || dispatchable === false ? 0
+                : dispatchable ? capacity.remaining_slots : null };
           });
         }
         return { computer_id, alias, online, ...data, ...(timeout.aborted && { error: 'timeout' }),
-          ...(next_cursor && { next_call: { name, arguments: { action, target: alias, params: { ...filter, cursor: next_cursor } } } }) };
+          ...(next_cursor && { next_call: { name, arguments: { action, target: computer_id, params: { ...filter, cursor: next_cursor } } } }) };
       }));
-      return options.authorized() ? packet({ nodes, ...(limit !== undefined && { limit_per_target: limit }),
-        partial: nodes.some(row => !row.online || row.error || row.state || row.next_call || row.partial) })
-        : packet({ error: 'authentication_required' });
+      if (!options.authorized()) return packet({ error: 'authentication_required' });
+      const incomplete = row => !row.online || row.error || row.state || row.next_call || row.partial || row.complete === false;
+      const summary = { ...(limit !== undefined && { limit_per_target: limit }), partial: nodes.some(incomplete) };
+      if (!attention) return packet({ nodes, ...summary });
+      const visible = nodes.filter(row => incomplete(row) || row.invalid_record_count || row.matched || row.active
+        || !Array.isArray(row.tasks) || row.tasks.length);
+      return packet({ scope: 'caller_only', nodes: visible, nodes_checked: nodes.length,
+        empty_nodes: nodes.length - visible.length, ...summary });
     }
     let routed = [];
     const mailTask = action.startsWith('mail_') && [params.to, params.mailbox]
@@ -747,10 +811,15 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       const input = { ...params, source_computer_id: source?.id ?? params.source_computer_id };
       const failure = forwardedParameterFailure(action, input);
       if (failure && (source || validComputerId(input.source_computer_id))) return failure;
-      if (!selected) return packet({ error: 'target_required', hint: 'Select the receiving node using target.' });
-      if (!source) return targetFailure(actor, 'unknown_target');
+      const endpointFailure = (endpoint, error, computer) => packet({ ...toolPayload(targetFailure(actor, error, computer)),
+        diagnostic: { endpoint } });
+      if (target !== undefined && !selected) return endpointFailure('destination', 'unknown_target');
+      if (!selected) return packet({ error: 'target_required', hint: 'Select the receiving node using target.',
+        diagnostic: { endpoint: 'destination' } });
+      if (!source) return endpointFailure('source', 'unknown_target');
       const sourceDenied = nodeAccess(actor, source, 'read'), destDenied = nodeAccess(actor, selected, 'control');
-      if (sourceDenied || destDenied) return targetFailure(actor, sourceDenied ?? destDenied, sourceDenied ? source?.id : selected.id);
+      if (sourceDenied) return endpointFailure('source', sourceDenied, source.id);
+      if (destDenied) return endpointFailure('destination', destDenied, selected.id);
       if (source.id === selected.id) return packet({ error: 'invalid_transfer_targets', hint: 'Select distinct source and destination nodes.' });
       return dispatch(access, name, { action, computer_id: selected.id, params: input }, options);
     }
@@ -763,10 +832,14 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       feedbackTarget = candidates[0].id;
     }
     const computer_id = selected?.id ?? eligible[0] ?? feedbackTarget;
+    if (!computer_id && action === 'operation_status') {
+      const invalid = forwardedParameterFailure(action, params);
+      if (invalid) return invalid;
+    }
     if (!computer_id && (action === 'operation_status' || taskId || fusionRef))
-      return packet({ error: 'target_required', hint: 'Supply the original target. This reference could not be routed by the Hub.' });
+      return packet({ error: 'target_required', hint: 'Supply the original target. This reference could not be routed by the Hub.', next_call: listNodesCall });
     if (!computer_id) return packet({ error: 'target_required', hint: 'Select a target from list_nodes.',
-      next_call: { name: 'ra_read', arguments: { action: 'list_nodes' } } });
+      next_call: listNodesCall });
     const result = await dispatch(access, name, { action, computer_id, params }, options);
     const body = toolPayload(result);
     rememberFeedbackContext(access.device.id, receiptOwner(actor), action, {

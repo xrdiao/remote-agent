@@ -3,6 +3,7 @@ import { codexTaskLedger } from './task-ledger.mjs';
 import { readDesktopSession } from '../../shared/read-native-session.mjs';
 import { codexSignals } from './task-signals.mjs';
 import { evidence, TASK_ADAPTER_VERSION, TaskAdapterError, taskBinding } from '../../../agent/task-adapter.mjs';
+import { codexTaskOutput, codexTaskReply } from './task-progress-wire.mjs';
 
 const protocol = () => import('./task-transport.mjs');
 const directory = () => import('../../shared/native-task-runtime.mjs');
@@ -160,10 +161,10 @@ export function createCodexTaskAdapter(definition) {
       const user = turn.items.find(item => item.type === 'userMessage' && item.clientId === task.native_request_id);
       if (!user || task.native_message_id !== `${binding.threadId}:user-message:${user.clientId}`)
         return { exact: false, occupancy: 'archived' };
-      const reply = turn.items.findLast(item => item.type === 'agentMessage' && typeof item.text === 'string');
+      const reply = codexTaskReply(turn, user);
       return { occupancy: 'archived', exact: true, state: terminal.get(turn.status),
         native_turn_id: turn.id, native_message_id: task.native_message_id,
-        ...(reply && { output: reply.text.slice(0, 16000), native_result_id: reply.id }) };
+        ...(reply && { output: codexTaskOutput(reply.text, turn.status === 'completed'), native_result_id: reply.id }) };
     },
     reconcile(binding, input, context) {
       return input.task ? observe(binding, input, context) : null;

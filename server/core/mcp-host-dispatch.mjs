@@ -1,4 +1,6 @@
+import { computerUse } from '../visual/computer.mjs';
 import { agentDefinitions, taskAddressCapability } from '../agents/definitions.mjs';
+import { dispatchAvailability, modelAvailability } from '../agents/executor-availability.mjs';
 import { agentReadiness } from '../integrations/ra-mcp/capability-query.mjs';
 import { publicErrorCode } from '../integrations/ra-mcp/errors.mjs';
 import { settingFailureDetails } from '../agent/setting-feedback.mjs';
@@ -33,8 +35,8 @@ async function mutating(device,name,args,action,semantics,options) {
   getValidDevice(device.id);
   const id=args.operation_id,input=[device.id,name,options?.operationInput ?? args,...(semantics ? [semantics] : [])];
   const legacyKey=sha(JSON.stringify(input));
-  // Phone steps contain nested JSON objects. Member order does not change their meaning.
-  const key=phoneNames.has(name) ? sha(JSON.stringify(input, (_key, value) =>
+  // Desktop and phone steps contain nested JSON objects. Member order does not change their meaning.
+  const key=(name === 'computer_act' || phoneNames.has(name)) ? sha(JSON.stringify(input, (_key, value) =>
     value && typeof value==='object' && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(field=>[field,value[field]])) : value)) : legacyKey;
   const previous=await record(id);
@@ -86,6 +88,7 @@ async function mutating(device,name,args,action,semantics,options) {
         ...(error === 'native_setting_not_available' && (e.setting_feedback || name === 'set_session_setting')
           && { setting_feedback: e.setting_feedback || settingFailureDetails(args.kind) }),
         ...(sessionMutations.has(name) && Number.isSafeInteger(rpcCode) && Math.abs(rpcCode) <= 0x7fffffff && { rpc_code: rpcCode }),
+        ...(name === 'computer_act' && e.computer && { result:e.computer }),
         ...(e?.outcomeUnknown && nativeSend ? { result: nativeSend } : {}),
         ...(['fusion_submit', 'fusion_update'].includes(name) && e?.fusionReceipt && { result: e.fusionReceipt }),
         ...(e?.code==='ambiguous_reusable_session' ? { candidates:e.candidates } : {}),
@@ -123,6 +126,8 @@ const eventOperationOwner = client => client && 'event-client:' + client;
 
 async function exec(device,name,args,options) {
   const mutate = (action, semantics) => mutating(device,name,args,action,semantics,options);
+  if (name === 'computer_observe') return computerUse(device,args,options);
+  if (name === 'computer_act') return mutate(() => computerUse(device,args,options));
   if (name === 'feedback') return mutate(() => submitFeedback(device, args, options));
   if (name === 'feedback_batch') return mutate(() => handleFeedbackBatch(args, options));
   if (eventActions.has(name)) {
@@ -182,14 +187,12 @@ async function exec(device,name,args,options) {
     for (const slots of capacity) {
       const entry = catalog.apps[slots.app];
       if (!entry) continue;
-      const { ready, can_create_task: supported } = agentReadiness(entry);
-      const dispatchable = ready === false || supported === false ? false
-        : ready === true && supported === true && (slots.caller_complete ?? slots.complete) && Number.isInteger(slots.remaining_slots)
-          ? slots.remaining_slots > 0 : null;
-      const { app: _app, ...counts } = slots;
-      entry.dispatch = { ...counts, dispatchable };
+      const { app: _app, recent_inference = [], ...counts } = slots;
+      entry.dispatch = { ...counts, dispatchable: dispatchAvailability(agentReadiness(entry), counts) };
+      if (app || detail || recent_inference.length) entry.inference = recent_inference[0] ?? {state:'unobserved'};
     }
-    const models = include_models ? await nativeModelCatalog(app) : undefined;
+    const models = include_models ? modelAvailability(await nativeModelCatalog(app),
+      capacity.find(row => row.app === app)?.recent_inference) : undefined;
     const settings = settings_check && await checkNativeTaskSettings({
       ...settings_check, app, project: options?.selectedProject?.root,
     });
@@ -246,7 +249,7 @@ export async function runTool(device, scope, name, args, options) {
   if (!definition) throw Error('tool_not_found');
   checkArgs(definition, args);
   const scopes = String(scope || '').split(/\s+/);
-  if (!scopes.includes('ra:control') && !definition.annotations.readOnlyHint) throw Error('write_scope_required');
+  if (!scopes.includes('ra:control') && (!definition.annotations.readOnlyHint || (name === 'computer_observe' && args.view !== 'status'))) throw Error('write_scope_required');
   if ((observe || eventActions.has(name) || name === 'read_task_diagnostics' || phoneNames.has(name))
       && !scopes.includes('ra:read') && !scopes.includes('ra:control')) throw Error('scope_required');
   getValidDevice(device.id);

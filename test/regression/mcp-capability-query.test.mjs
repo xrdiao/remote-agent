@@ -205,7 +205,9 @@ test('MCP HTTP returns command presentation data and original output as JSON and
     assert.equal(summary.isError, false);
     assert.equal(Object.hasOwn(summary, 'structuredContent'), false);
     assert(!Object.hasOwn(toolPayload(summary), 'sessions'));
-    assert.deepEqual(Object.keys(toolPayload(summary).apps), taskCatalogAgentIds);
+    const brief = toolPayload(summary);
+    assert.equal(Object.keys(brief.apps).length + (brief.unavailable_agent_count ?? 0), taskCatalogAgentIds.length);
+    assert(Object.values(brief.apps).every(row => row.available !== false || row.session_count > 0));
     const detailed = await call('ra_read', 'list_app_capabilities', { detail: true, include_sessions: true }, 'read');
     const single = await call('ra_read', 'list_app_capabilities', { app: 'opencode', detail: true }, 'read');
     assert.equal(single.isError, false);
@@ -213,6 +215,9 @@ test('MCP HTTP returns command presentation data and original output as JSON and
     assert(!Object.hasOwn(toolPayload(single).apps.opencode, 'sessions'));
     const wireBytes = packet => Buffer.byteLength(JSON.stringify(packet));
     const before = toolPayload(detailed);
+    assert.deepEqual(Object.keys(before.apps), taskCatalogAgentIds);
+    const selected = toolPayload(await call('ra_read', 'list_app_capabilities', { app: 'opencode' }, 'read'));
+    assert.deepEqual(Object.keys(selected.apps), ['opencode']);
     const { apps, partial, ...base } = before;
     const old = { ...base, apps: Object.fromEntries(Object.entries(apps).map(([app, row]) => {
       const { session_count, sendable_session_count, effective_actions, ...legacy } = row;

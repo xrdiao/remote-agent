@@ -11,7 +11,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch("
         CREATE TABLE IF NOT EXISTS workspace_file_leases (
             path TEXT PRIMARY KEY, lease_id TEXT NOT NULL,
-            owner TEXT NOT NULL, expires INTEGER NOT NULL
+            owner TEXT NOT NULL, expires INTEGER NOT NULL, requested_path TEXT
         );
         CREATE TABLE IF NOT EXISTS isolation_merge_queue (
             task_id TEXT PRIMARY KEY, state TEXT NOT NULL,
@@ -22,7 +22,31 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
           WHERE id IN (SELECT task_id FROM isolation_merge_queue WHERE state='RUNNING');
         UPDATE isolation_merge_queue SET state='UNKNOWN' WHERE state='RUNNING';
     ")?;
+    let has_requested_path: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspace_file_leases') WHERE name='requested_path')",
+        [], |row| row.get(0))?;
+    if !has_requested_path {
+        db.execute_batch("ALTER TABLE workspace_file_leases ADD COLUMN requested_path TEXT")?;
+    }
     Ok(())
+}
+
+fn canonical_lease_file(root: &Path, requested: &Path) -> Result<std::path::PathBuf> {
+    let parent = requested.parent().ok_or(Error::invalid("invalid_lease_file_path"))?;
+    let parent = parent.canonicalize().map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Error::invalid("parent_not_found"),
+        std::io::ErrorKind::NotADirectory => Error::invalid("path_not_directory"),
+        _ => Error::invalid("invalid_lease_file_path"),
+    })?;
+    if !parent.starts_with(root) { return Err(Error::invalid("invalid_lease_file_path")); }
+    if !parent.is_dir() { return Err(Error::invalid("path_not_directory")); }
+    let file = parent.join(requested.file_name().ok_or(Error::invalid("invalid_lease_file_path"))?);
+    match std::fs::symlink_metadata(&file) {
+        Ok(_) => file.canonicalize().ok().filter(|path| path.starts_with(root) && path.is_file())
+            .ok_or(Error::invalid("invalid_lease_file_path")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(file),
+        Err(_) => Err(Error::invalid("invalid_lease_file_path")),
+    }
 }
 
 pub(super) fn offer_merge(db: &Connection, task: &Value) -> Result<bool> {
@@ -43,7 +67,7 @@ impl Ledger {
         let scope = auth.workspace_scope.ok_or(Error::invalid("invalid_authority"))?;
         let project = Path::new(required(args, "project_path")?);
         let relative = Path::new(required(args, "path")?);
-        if relative.components().any(|component| !matches!(component, Component::Normal(_))) {
+        if relative.as_os_str().is_empty() || relative.components().any(|component| !matches!(component, Component::Normal(_))) {
             return Err(Error::invalid("invalid_lease_file_path"));
         }
         let project_input = project.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
@@ -59,16 +83,7 @@ impl Ledger {
             if operation["lease_scope"] != scope { return Err(Error::invalid("operation_not_found")); }
             return Ok(json!({"operation_id":operation["id"]}));
         }
-        let parent = requested.parent().and_then(|parent| parent.canonicalize().ok())
-            .filter(|parent| parent.starts_with(root)).ok_or(Error::invalid("invalid_lease_file_path"))?;
-        let file = parent.join(requested.file_name().ok_or(Error::invalid("invalid_lease_file_path"))?);
-        let file = match std::fs::symlink_metadata(&file) {
-            Ok(_) => file.canonicalize().ok().filter(|path| path.starts_with(root) && path.is_file())
-                .ok_or(Error::invalid("invalid_lease_file_path"))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => file,
-            Err(_) => return Err(Error::invalid("invalid_lease_file_path")),
-        };
-        let path = file.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
+        let requested_path = requested.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
         let now = timestamp();
         let id = Uuid::new_v4().to_string();
         let (state, result, error) = if auth.action == "lease_file" {
@@ -77,21 +92,30 @@ impl Ledger {
                 None => 120000,
             };
             if !(1000..=3600000).contains(&ttl) { return Err(Error::invalid("invalid_file_lease_ttl")); }
-            let expires = now + ttl;
-            tx.execute("DELETE FROM workspace_file_leases WHERE expires<=?1", [now])?;
-            let lease = Uuid::new_v4().to_string();
-            let leased = tx.execute("INSERT OR IGNORE INTO workspace_file_leases VALUES (?1,?2,?3,?4)",
-                params![path,lease,owner,expires])? > 0;
-            if leased {
-                ("COMPLETED", json!({"lease_id":lease,"expires_at":expires}), None)
-            } else {
-                let expires: u64 = tx.query_row("SELECT expires FROM workspace_file_leases WHERE path=?1", [path], |row| row.get(0))?;
-                ("FAILED", json!({"expires_at":expires}), Some("file_lease_held"))
+            match canonical_lease_file(root, &requested) {
+                Err(error) => ("FAILED", json!({}), Some(error.code)),
+                Ok(file) => {
+                    let path = file.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
+                    let expires = now + ttl;
+                    tx.execute("DELETE FROM workspace_file_leases WHERE expires<=?1", [now])?;
+                    let lease = Uuid::new_v4().to_string();
+                    let leased = tx.execute("INSERT OR IGNORE INTO workspace_file_leases(path,lease_id,owner,expires,requested_path) VALUES (?1,?2,?3,?4,?5)",
+                        params![path,lease,owner,expires,requested_path])? > 0;
+                    if leased {
+                        ("COMPLETED", json!({"lease_id":lease,"expires_at":expires}), None)
+                    } else {
+                        let expires: u64 = tx.query_row("SELECT expires FROM workspace_file_leases WHERE path=?1", [path], |row| row.get(0))?;
+                        ("FAILED", json!({"expires_at":expires}), Some("file_lease_held"))
+                    }
+                }
             }
         } else {
             let lease = required(args,"lease_id")?;
-            let released = tx.execute("DELETE FROM workspace_file_leases WHERE path=?1 AND lease_id=?2 AND owner=?3 AND expires>?4",
-                params![path,lease,owner,now])? > 0;
+            let canonical = canonical_lease_file(root, &requested).ok();
+            let canonical_path = canonical.as_deref().and_then(Path::to_str);
+            let released = tx.execute("DELETE FROM workspace_file_leases WHERE lease_id=?1 AND owner=?2 AND expires>?3
+                AND (requested_path=?4 OR path=?5 OR (requested_path IS NULL AND path=?4))",
+                params![lease,owner,now,requested_path,canonical_path])? > 0;
             if released { ("COMPLETED", json!({"released":true,"lease_id":lease}), None) }
             else { ("FAILED", json!({"released":false}), Some("file_lease_not_found")) }
         };

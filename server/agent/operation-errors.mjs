@@ -33,6 +33,7 @@ const codes = new Set([
   'native_session_claimed', 'task_occupancy_unavailable', 'task_continuation_mismatch',
   'tuple_mismatch', 'tuple_unconfirmed', 'target_busy', 'invalid_dispatch_concurrency', 'durable_dispatch_not_authorized', 'dispatch_capacity_full', 'transfer_not_found', 'transfer_authorization_lost', 'transfer_distinct_peer_required', 'transfer_hub_required',
   'transfer_platform_unsupported', 'transfer_source_unavailable', 'transfer_ticket_unavailable', 'transfer_source_changed',
+  'transfer_source_not_found', 'transfer_destination_parent_not_found', 'transfer_checkpoint_unavailable',
   'transfer_file_changed', 'transfer_invalid_range', 'transfer_block_digest_mismatch', 'transfer_offset_unconfirmed',
   'transfer_busy', 'transfer_io_failed', 'invalid_transfer_id', 'transfer_destination_changed', 'transfer_digest_mismatch',
   'transfer_cancelled', 'target_contract_refresh_required',

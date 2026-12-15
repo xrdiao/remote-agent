@@ -137,15 +137,21 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch, w
       terminalOnly: false, occupancy: occupancyCheck || task.rust_recovery_pending === true,
       ...(occupancyCheck && { recoverWriter: params.automatic === true && !device.offline && task.rust_recovery_pending !== true }),
     });
-    const exact = progress.lastUserMessageId === task.native_message_id && (progress.confirmedCompletion || progress.confirmedFailure
+    const exact = progress.lastUserMessageId === task.native_message_id
+      && (task.native_turn_id == null || progress.nativeTurnId == null || task.native_turn_id === progress.nativeTurnId)
+      && (progress.confirmedCompletion || progress.confirmedFailure
       || progress.confirmedCancellation || progress.exactActive || !!progress.pending?.native);
     if (exact && (progress.confirmedCompletion || progress.confirmedFailure || progress.confirmedCancellation))
       workerMail?.release(taskId);
     return { ...identity, exact, thread_id: task.thread_id, native_message_id: progress.lastUserMessageId,
       native_request_id: task.native_request_id, native_turn_id: progress.nativeTurnId,
+      ...(exact && progress.confirmedCompletion && progress.adapterResultId && progress.modelEvidence?.actual_model
+        && { actual_model: progress.modelEvidence.actual_model }),
       native_result_id: progress.adapterResultId, native_generation_id: progress.nativeGenerationId,
       state: !exact ? 'UNKNOWN' : progress.confirmedCompletion ? 'COMPLETED' : progress.confirmedFailure ? 'FAILED'
         : progress.confirmedCancellation ? 'CANCELLED' : progress.pending ? 'WAITING' : 'RUNNING',
+      ...(exact && progress.exactActive && ['native_model_unavailable_retry','native_provider_retry'].includes(progress.note)
+        && { retry_reason: progress.note }),
       pending: progress.pending, output: progress.text, error: progress.errorCode,
       ...((occupancyCheck || task.rust_recovery_pending === true) && {
         occupancy: progress.busy || progress.waiting || progress.exactActive || progress.dispatchOccupancy === 'occupied' ? 'active'
@@ -206,7 +212,6 @@ async function rustDriverAction(method, params, checkpoint, authorizeDispatch, w
     } };
   if (params.action === 'cancel_task' || params.action === 'approve_task') {
     const reply = await runNativeControl(adapter, device, task, params, auth, checkpoint);
-    if (params.action === 'cancel_task' && reply.acknowledged === true) workerMail?.release(taskId);
     return { ...identity, ...reply, thread_id: task.thread_id, native_message_id: task.native_message_id };
   }
   const input = params.arguments;

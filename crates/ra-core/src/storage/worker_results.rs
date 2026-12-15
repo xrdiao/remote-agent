@@ -83,17 +83,23 @@ pub(super) fn ordinary_terminal<'a>(
     let id = required(task, "task_id")?;
     let dispatch = required(operation, "dispatch_attempt_id")?;
     let owner = json!({"principal_id":operation["controller_client"], "device_id":task["device"], "task_id":id});
-    let result = publish(db, &owner, id, dispatch, "failed",
-        "Native execution ended before a worker result was reported.", "fallback")?;
+    let summary = if native_state == "COMPLETED" && task["isolated_workspace"].is_null() {
+        "Native execution completed. The worker report is missing. Verify the task output."
+    } else { "Native execution ended before a worker result was reported." };
+    let result = publish(db, &owner, id, dispatch, "failed", summary, "fallback")?;
     task["worker_result"] = result;
     task["worker_native_state"] = json!(native_state);
     let task_status = ordinary_task_status(db, auth, task)?;
     task["worker_task_status"] = json!(task_status);
     Ok(match task_status {
         "cancelled" => "CANCELLED",
-        "succeeded" => "COMPLETED",
+        "succeeded" | "awaiting_review" => "COMPLETED",
         _ => "FAILED",
     })
+}
+
+pub(super) fn missing_report_after_completion(task: &Value) -> bool {
+    task["worker_native_state"] == "COMPLETED" && task["worker_result"]["source"] == "fallback"
 }
 
 pub(super) fn receipt(db: &Connection, auth: Authority<'_>, args: &Value, fingerprint: &str, value: Value) -> Result<Value> {
@@ -261,7 +267,7 @@ impl Ledger {
                     string(terminal, "text").and_then(|text| super::worker_fallback::parse_report(text, task, dispatch))
                 } else { None };
                 let report = &observation["worker_result"];
-                if remote_terminal && report["task_id"] == attempt["remoteTaskId"] && string(report,"dispatch_id").is_some()
+                if saved.is_none() && remote_terminal && report["task_id"] == attempt["remoteTaskId"] && string(report,"dispatch_id").is_some()
                     && matches!(string(report,"source"), Some("worker" | "native_report" | "fallback"))
                 {
                     let (status, summary) = report_fields(report)?;
@@ -287,11 +293,15 @@ impl Ledger {
         let mut failures = 0;
         if let Some(attempts) = attempts {
             for prior in attempts.iter().rev().filter_map(Value::as_str) {
-                if fusion_user_cancelled(fusion_attempt(&run, task, prior)?) { break; }
-                match result(&tx,task,prior)?.as_ref().and_then(|row| string(row,"status")) {
-                    Some("failed") => failures += 1,
-                    _ => break,
-                }
+                let prior_attempt = fusion_attempt(&run, task, prior)?;
+                let prior_result = result(&tx,task,prior)?;
+                if fusion_user_cancelled(prior_attempt) || !prior_result.as_ref().is_some_and(|row|
+                    row["status"] == "failed" && (row["source"] != "fallback"
+                        || prior_attempt["nativeTerminal"]["completed"] != true
+                            && prior_attempt["remoteObservation"]["native_state"] != "COMPLETED"
+                            && prior_attempt["remoteObservation"]["state"] != "COMPLETED"))
+                { break; }
+                failures += 1;
             }
         }
         tx.commit()?;
@@ -306,15 +316,20 @@ pub(super) fn ordinary_task_status(db: &Connection, auth: Authority<'_>, task: &
         || task["approval_response"]["decision"] == "reject") {
         return Ok("cancelled");
     }
-    if task["worker_result"]["status"] == "succeeded" {
-        return Ok("succeeded");
+    if task["worker_native_state"] == "COMPLETED" {
+        if task["worker_result"]["status"] == "succeeded" { return Ok("succeeded"); }
+        if task["isolated_workspace"].is_null() && missing_report_after_completion(task) {
+            return Ok("awaiting_review");
+        }
     }
     let Some(parent) = string(task, "retry_of") else { return Ok("retryable"); };
     let (previous, _) = row_task(db, auth, parent)?;
-    if previous["worker_task_status"] != "cancelled" && previous["worker_result"]["status"] == "failed" {
+    if previous["worker_task_status"] != "cancelled" && !missing_report_after_completion(&previous)
+        && previous["worker_result"]["status"] == "failed" {
         if let Some(grandparent) = string(&previous, "retry_of") {
             let (prior, _) = row_task(db, auth, grandparent)?;
-            if prior["worker_task_status"] != "cancelled" && prior["worker_result"]["status"] == "failed" {
+            if prior["worker_task_status"] != "cancelled" && !missing_report_after_completion(&prior)
+                && prior["worker_result"]["status"] == "failed" {
                 return Ok("failed");
             }
         }
@@ -419,7 +434,7 @@ mod tests {
 
         let run = json!({"id":"run","deviceId":"device","externalAuthority":{"principal_id":"owner"},
             "attempts":[
-                {"id":"one","taskId":"task","kind":"task","nativeTerminal":{"completed":true}},
+                {"id":"one","taskId":"task","kind":"task","nativeTerminal":{"completed":false}},
                 {"id":"two","taskId":"task","kind":"task","nativeTerminal":{"completed":false}},
                 {"id":"cancelled","taskId":"task","kind":"task","stopRequested":true,"nativeTerminal":{"confirmedCancellation":true}},
             ],"tasks":[{"id":"task","attemptIds":["one","two","cancelled"]}]});

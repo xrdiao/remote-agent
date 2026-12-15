@@ -1,7 +1,8 @@
 import { appApprovalModes } from '../../agent/new-task-approval.mjs';
+import { inferenceSummary, serviceReady } from '../../agents/executor-availability.mjs';
 import { resolveAgentCapabilities } from '../../agents/capabilities.mjs';
 
-function effectiveActions(capabilities, actions) {
+function effectiveActions(capabilities, actions, ready) {
   const staticSupport = {
     create_task: capabilities.createSession || capabilities.send,
     create_session: capabilities.createSession,
@@ -22,7 +23,7 @@ function effectiveActions(capabilities, actions) {
   // An app-level declaration may differ from an observed alternate transport.
   const transport = Object.fromEntries(Object.entries(actions || {}).filter(([, state]) => state.available === true)
     .map(([action]) => [action, true]));
-  return resolveAgentCapabilities(staticSupport, { transport, observed: actions });
+  return resolveAgentCapabilities(staticSupport, { transport, observed: actions, ready });
 }
 
 const knownSetup = [
@@ -63,22 +64,30 @@ export function agentReadiness(row) {
     ...(row.transport_status?.length && { transport_status: row.transport_status }) };
 }
 
-export function hostAgentsView({ agents, unavailable_agent_count = 0 }, detail) {
+export function hostAgentsView({ agents, unavailable_agent_count = 0 }, detail, {model} = {}) {
   if (!Array.isArray(agents)) return {};
+  if (detail && model) agents = agents.map(({recent_inference = [], ...agent}) => {
+    const matches = inferenceSummary(recent_inference, model);
+    return matches.length ? { ...agent, recent_inference:matches } : agent;
+  });
   if (detail) return { agents };
-  const ready = agents.filter(agent => agent.ready === true || agent.runtime_availability?.state === 'ready'
-    || agent.state === 'ready');
+  const ready = agents.filter(serviceReady);
   const omitted = unavailable_agent_count + agents.length - ready.length;
-  return { agents: ready.map(agent => ({
-    app: agent.app, state: 'ready', dispatchable: agent.dispatchable,
-    can_create_task: agent.can_create_task, ...(agent.scoped_execution && { scoped_execution: true }),
-    in_use: agent.in_use, available: agent.remaining_slots ?? agent.available,
-    limit: agent.limit, caller_in_use: agent.caller_in_use,
-    capacity_scope: agent.capacity_scope, limit_scope: agent.limit_scope,
-    ...(agent.fusion_workers && { fusion_workers: agent.fusion_workers }),
-    ...(agent.caller_complete === false || agent.complete === false || agent.capacity_unconfirmed === true
-      ? { capacity_unconfirmed: true } : {}),
-  })), ...(omitted > 0 && { unavailable_agent_count: omitted }) };
+  return { agents: ready.map(agent => {
+    const evidence = inferenceSummary(agent.recent_inference ?? [], model);
+    return {
+      app: agent.app, state: 'ready', dispatchable: agent.dispatchable,
+      can_create_task: agent.can_create_task, ...(agent.scoped_execution && { scoped_execution: true }),
+      in_use: agent.in_use, available: 'remaining_slots' in agent ? agent.remaining_slots : agent.available,
+      ...(agent.physical_slots !== undefined && {physical_slots:agent.physical_slots}),
+      ...(evidence.length && {recent_inference:evidence}),
+      limit: agent.limit, caller_in_use: agent.caller_in_use,
+      capacity_scope: agent.capacity_scope, limit_scope: agent.limit_scope,
+      ...(agent.fusion_workers && { fusion_workers: agent.fusion_workers }),
+      ...((agent.caller_complete ?? agent.complete) === false || agent.capacity_unconfirmed === true
+        ? { capacity_unconfirmed: true } : {}),
+    };
+  }), ...(omitted > 0 && { unavailable_agent_count: omitted }) };
 }
 
 export function hostSessionsView(sessions, detail) {
@@ -99,6 +108,7 @@ export function appDecisionView(row) {
   const slots = dispatch && omitObservationDetails(dispatch);
   return { app, name, available, ...(row.execution_access !== 'read' && { task_submission_modes, approval_modes: appApprovalModes(app) }),
     ...(state && { runtime_availability: { state, authentication, next_action } }),
+    ...(row.inference && { inference:row.inference }),
     ...(row.execution_access && { execution_access: row.execution_access }),
     ...(row.scoped_execution === true && { scoped_execution: true }),
     session_count, sendable_session_count, ...(slots && { dispatch: slots }),
@@ -135,7 +145,7 @@ export function capabilityRow({ definition, name }, report, { view, includeSessi
     : ref => Boolean(actions.send?.available && !ref.session?.busy && !ref.session?.waiting);
   return {
     ...(view === 'detail' && {
-      ...extra, actions, static_capabilities: capabilities, effective_actions: effectiveActions(capabilities, actions),
+      ...extra, actions, static_capabilities: capabilities, effective_actions: effectiveActions(capabilities, actions, service_available),
       compatibility,
     }),
     app, name: name ?? definition.name, approval_modes: appApprovalModes(app), available, service_available, can_create_session, can_create_task, task_submission_modes,

@@ -112,7 +112,7 @@ test('Relay HTTP initialize, tools/list and describe expose compatible discovery
   assert.deepEqual(tools.map(t => t.name), ['rd_read', 'rd_control']);
   assert.doesNotMatch(init.instructions + tools.map(t => t.description).join(' '), /\bra_(read|control)\b/);
   const legacy = await client('tools/call', { name: 'ra_read', arguments: { action: 'describe', params: { action: 'submit_task' } } });
-  assert.equal(toolPayload(legacy).next_call.name, 'ra_control');
+  assert.deepEqual(toolPayload(legacy).next_call, { name: 'ra_read', arguments: { action: 'list_app_capabilities' } });
   const catalog = { api_version: metadata.api_version, action_catalog_sha256: metadata.action_catalog_sha256 };
   assert.equal(metadata.api_version, 3);
   assert.match(metadata.action_catalog_sha256, /^[a-f0-9]{64}$/);

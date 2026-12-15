@@ -29,6 +29,8 @@ function fixture(access, local, bothWrite = false, select = grants => grants) {
       calls.push({ input, scope });
       if (input.action === 'list_nodes') return toolResult({ nodes: devices.filter(row => input.params.targets.includes(row.computer_id))
         .map(row => ({ computer_id: row.computer_id, alias: row.name, online: true,
+          ...(input.params.model && {capability_state:'observed',applications:[{app:'opencode',ready:true,
+            can_create_task:true, available:1, inference:{state:'succeeded', model:'p/verified', at:Date.now()}}]}),
           effective_access: scope === 'ra:read' ? 'read' : row.peer_access, peer_targets: [hub, other] })) });
       if (input.tool === 'ra_control') return hubUnknown(undefined, input);
       return toolResult({ state: 'SUCCEEDED', operation_id: 'original-receipt' });
@@ -143,7 +145,7 @@ test('Worker discovery uses the same two tools and target-independent request na
   const listed=await f.invoke('rd_read',{action:'list_nodes',params:{effective_access:'control'}});
   assert.deepEqual(listed.nodes.map(row=>row.computer_id),[direct,hub]);
   const guide=await f.invoke('rd_read',{action:'describe',params:{action:'list_nodes',detail:true}});
-  assert.deepEqual(Object.keys(guide.inputSchema.properties).sort(),['app','capability','detail','effective_access','online','targets']);
+  assert.deepEqual(Object.keys(guide.inputSchema.properties).sort(),['app','capability','detail','dispatchable','effective_access','model','online','targets','verified_only']);
   assert.equal((await f.invoke('rd_read',{action:'list_nodes',params:{targets:['x'.repeat(81)]}})).error,'invalid_args');
   assert.equal((await f.invoke('rd_read',{action:'list_nodes',params:{fresh:true}})).error,'invalid_args');
   const transfer=await f.invoke('rd_read',{action:'describe',params:{action:'transfer_file',detail:true}});
@@ -204,4 +206,14 @@ test('peer validation identifies the tool envelope or missing target without dis
   }
   assert.equal(f.calls.length, 0);
   assert.equal((await f.invoke('rd_read', { action: 'list_files', target: 'direct', params: { path: '.' } })).state, 'SUCCEEDED');
+});
+
+test('Fusion preserves strict model selection through the last work grant', async () => {
+  const worker = fixture('write');
+  const select = (f,model) => f.invoke('rd_read',{action:'list_nodes',params:{app:'opencode',model,verified_only:true}});
+  assert.deepEqual((await select(worker,'p/verified')).nodes.map(row=>row.computer_id),[direct]);
+  assert.equal(worker.calls[0].input.params.verified_only, true);
+  assert.equal(worker.calls[0].input.params.model, 'p/verified');
+  assert.deepEqual((await select(worker,'p/other')).nodes,[]);
+  assert.deepEqual((await select(fixture('read'),'p/verified')).nodes,[]);
 });

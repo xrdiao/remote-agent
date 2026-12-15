@@ -254,11 +254,13 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       expected_opencode_prompt: boundary?.method === 'prompt_async' || query.expected_opencode_prompt,
       expected_opencode_cancel: task && isOpenCodeTaskCancellation(task),
       opencode_cancel_acknowledged: task?.cancel_acknowledged === true,
+      retryCancelWindow: task?.retry_reason && task.cancel_native_turn_id === messageId
+        && task.native_turn_id === messageId ? task.cancel_ack_window : undefined,
       expected_opencode_creation: task?.state === 'UNKNOWN' && task.native_creation && !messageId
         && ['created','submit_preflight'].includes(boundary?.phase) };
     let native, historyRead = false;
     try {
-      native = await readOpenCodeTaskProgress(state, row, args, async () => {
+      native = await readOpenCodeTaskProgress(state, driver, exact, row, args, async () => {
         await driver.session.readHistory(exact, opts(exact));
         historyRead = true;
         const chat = state.chat(exact.threadId, { rows: [], tools: new Set(), children: false });
@@ -273,7 +275,7 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         dispatchLiveness = 'idle';
         native = { ...native, available: true, busy: false, waiting: '', statusKnown: true };
       }
-      if (phase === 'active' && !native.exactCompletion && !native.exactFailure) native.busy = true;
+      if (phase === 'active' && !native.exactCompletion && !native.exactFailure && !native.exactCancellation) native.busy = true;
     }
     const nativeError = native.available && historyRead && exactBoundary && boundary.method === 'prompt_async'
       && !task.native_message_id && !task.submitted && !native.busy && !native.waiting
@@ -283,9 +285,9 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         submissionMessageId: messageId }) };
     const precise = !!messageId && native.lastUserMessageId === messageId;
     const finished = precise && native.statusKnown && !native.busy && !native.waiting && !native.waitingRequest;
-    const cancellation = finished && native.cancelled === true && native.exactCancellation === true && args.expected_opencode_cancel;
+    const cancellation = finished && native.cancelled === true && native.exactCancellation === true;
     const completion = finished && native.completed === true && native.exactCompletion === true;
-    const failure = finished && (native.exactFailure || native.currentTurn && native.run?.status === 'error') && !native.cancelled;
+    const failure = finished && native.exactFailure && !native.cancelled;
     const pending = precise && native.currentTurn && native.approvalEvidence?.messageId === messageId ? native.waitingRequest : undefined;
     let safePending;
     if (pending && requestIdSyntax.test(pending.id || '')) {
@@ -295,8 +297,8 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
             patterns: pending.patterns.slice(0, 20).map(value => String(value).slice(0, 1024)) };
       } catch { /* Invalid native question shapes are never actionable. */ }
     }
-    const rejection = finished && task && (verifyRequestRejection(task, 'question', native.questionRejection)
-      || verifyRequestRejection(task, 'permission', native.permissionRejection));
+    const rejected = failure && native.toolRejection;
+    const rejection = rejected && task && verifyRequestRejection(task, rejected.kind, rejected);
     const currentState = !native.available ? 'unknown' : cancellation ? 'cancelled' : completion ? 'completed' : failure ? 'failed'
       : native.waiting ? 'waiting' : native.busy ? 'running' : 'idle';
     const nativeRequestId = task?.native_request_id ?? query.operation_id;
@@ -306,10 +308,14 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
       ...(safePending ? { pendingRequest: { kind: safePending.kind, requestId: safePending.id, native: safePending,
         nativeToolUseId: native.approvalEvidence.toolUseId } } : {}),
       ...(rejection ? { rejection } : {}), waiting: native.waiting, output: native.last, error: native.error, accepted: precise && native.available === true,
+      ...(completion && native.modelEvidence && modelName.test(native.modelEvidence.actual_model)
+        && { modelEvidence: native.modelEvidence }),
+      ...(failure ? { errorCode: rejected ? 'native_' + rejected.kind + '_rejected' : native.errorCode || 'native_turn_failed' } : {}),
       notSubmitted: native.notSubmitted === true, dispatchOccupancy: native.dispatchOccupancy, dispatchLiveness,
       reason: native.reason || (!native.available ? 'native_info_unavailable' : ''),
       proof: evidence('observation', exact, { nativeMessageId: precise ? messageId : undefined,
-        nativeTurnId, nativeRequestId, requestId: safePending?.id, toolUseId: safePending && native.approvalEvidence.toolUseId,
+        nativeTurnId, nativeRequestId, requestId: safePending?.id,
+        toolUseId: rejected ? rejected.callID : safePending && native.approvalEvidence.toolUseId,
         resultId: native.resultId }) };
   }
 
@@ -361,6 +367,8 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
     scopedExecution: !IS_WIN,
     async probeRuntime(context) {
       const ready = await connect().then(() => true, () => false);
+      const serviceAvailable = ready || await driver.runtime.probe(context.signal
+        || AbortSignal.timeout(timing('opencode_health'))).catch(() => false);
       const entries = ready ? rows(context) : [];
       const actions = {
         create_task: reportAction(ready, 'create_task_no_native_session'),
@@ -374,11 +382,11 @@ export function createOpenCodeTaskAdapter(definition, { state = openCode, ackTim
         workspace: row.workspace, native: true, backend: false, sendable: !row.busy && !row.waiting, busy: !!row.busy, waiting: row.waiting || '' }));
       return { app, state: ready ? 'ready' : 'unavailable', sessions: entries.map(row => asBinding(context, row)), operations: actions, observedAt: Date.now(),
         compatibility: [state.client.compatibilityProbe?.snapshot()],
-        legacy: { app, name: definition.name, available: ready, native: entries.length > 0, service_available: ready,
+        legacy: { app, name: definition.name, available: ready, native: entries.length > 0, service_available: serviceAvailable,
           can_create_session: ready, can_create_task: ready, sessions: list, limited: [], actions,
           task_submission_modes: ['idle'], limitations: ready ? [] : ['native_api_unavailable'],
           unavailable: Object.keys(actions).filter(key => key !== 'create_task' && key !== 'pause' && !actions[key].available)
-            .map(key => key + '_unavailable').concat(ready ? [] : ['native_service_unavailable']),
+            .map(key => key + '_unavailable').concat(serviceAvailable ? [] : ['native_service_unavailable']),
           capabilities: { ...definition.ui.capabilities, model: entries.length > 0, effort: entries.length > 0, fast: false,
             read: entries.length > 0, progress: entries.length > 0, send: entries.length > 0,
             create_task: ready, create_session: ready, cancel: ready, approve: ready, approvals: ready, questions: ready, queue: false, steer: false },

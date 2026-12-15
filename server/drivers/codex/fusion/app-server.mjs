@@ -3,6 +3,8 @@ import { timing } from '../../../task-timing.mjs';
 import { answerCodexNative, cancelCodexNative, submitCodexNative } from '../operations.mjs';
 import { readCodexRoutingSettings } from '../task/task-settings.mjs';
 import { codexApprovalSignal } from '../task/task-signals.mjs';
+import { codexBackendInterrupted } from '../task/task-native.mjs';
+import { codexTaskReply } from '../task/task-progress-wire.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { IS_WIN, localFilePath, samePath } from '../../../../lib/platform.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -252,12 +254,13 @@ export const backgroundCodex = {
     const matched = candidate && (!generationId || candidate.turn.id === generationId) ? candidate : undefined;
     const turn = receipt ? matched?.turn : generationId ? turns.find(row => row.id === generationId) : turns.at(-1);
     const user = receipt ? matched?.user : turn?.items.find(item => message(item));
-    const ended = ['completed', 'failed', 'interrupted'].includes(turn?.status);
-    const text = turn?.items.findLast(item => item.type === 'agentMessage' && item.text?.trim())?.text || '';
+    const stopped = codexBackendInterrupted(turn);
+    const ended = stopped || ['completed', 'failed'].includes(turn?.status);
+    const text = codexTaskReply(turn, user)?.text || '';
     return { threadId, requestId: user?.clientId, id: user && message(user), ids: turns.flatMap(row => row.items.map(message).filter(Boolean)),
       user: user?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n'),
       turnId: turn?.id, generationId: turn?.id, accepted: !!user, current: turn === turns.at(-1),
-      ended, completed: turn?.status === 'completed', stopped: turn?.status === 'interrupted', text, error: turn?.error?.message };
+      ended, completed: turn?.status === 'completed', stopped, text, error: turn?.error?.message };
   },
   observeNativeAgents(binding, turnIds, { cachedOnly } = {}) {
     const { threadId } = binding;

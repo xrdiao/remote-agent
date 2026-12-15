@@ -6,7 +6,7 @@ import { fusionProject } from '../../../fusion/state.mjs';
 import { leaseWindow } from '../../../window-use.mjs';
 import { workspaceAllowsSession } from '../../../agent/task-workspace.mjs';
 import { nativeTaskTransport as transport } from '../../shared/native-task-runtime.mjs';
-import { normalizeLegacyProgress } from './task-progress-wire.mjs';
+import { codexTaskOutput, normalizeLegacyProgress } from './task-progress-wire.mjs';
 import { codexBackendSubmission } from './task-native.mjs';
 export { normalizeLegacyProgress } from './task-progress-wire.mjs';
 import { canInspectInterruptedRouting, codexLegacySubmitBoundary } from './task-ledger.mjs';
@@ -282,7 +282,8 @@ async function readSelectedNativeProgress(id, sel, args, env, selected, reselect
     available,
     busy,
     waiting,
-    last_reply: available && correlated ? str(info.last).slice(0, 16000) : '',
+    last_reply: available && correlated ? taskProof ? codexTaskOutput(str(info.last), exactCompletion)
+      : str(info.last).slice(0, 16000) : '',
     status_known: statusKnown,
     assistant_after: correlated && !!info.assistantAfter,
     current_turn: available && info.currentTurn === true,

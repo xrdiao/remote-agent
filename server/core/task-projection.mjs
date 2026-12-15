@@ -17,6 +17,7 @@ const pendingCancel = row => row?.state === 'RUNNING' && row.cancel_requested ==
 const idleQueueWait = 'session_busy_or_waiting';
 const limit = (x, n) => String(x || '').slice(0, n);
 export const taskOutputLimit = 16000;
+const missingWorkerReport = row => row.worker_native_state === 'COMPLETED' && row.worker_result?.source === 'fallback';
 
 export function taskModel(value) {
   if (value === undefined || value === null || value === '') return '';
@@ -92,7 +93,7 @@ export function canReconcileNativeSubmission(row) {
 
 export function canVerifyUnknownTerminal(row) {
   return row.state === 'UNKNOWN' && !!row.thread_id && row.native_request_id === row.task_id
-    && (Boolean(row.native_message_id) || canReconcileNativeSubmission(row));
+    && (Boolean(row.native_message_id) || row.rust_native_checkpoint === true || canReconcileNativeSubmission(row));
 }
 
 export const canTrackTaskQueue = app => agentDefinitions[app]?.task?.capabilities?.taskQueue === true;
@@ -142,7 +143,7 @@ export function taskNextAction(row, waitingReason, nativeObservedAt) {
       ? 'native_session_isolated' : 'native_outcome_unconfirmed'), recovery,
       next_action: recovery.status === 'native_check_possible' ? 'get_task' : 'review_unconfirmed_task' };
   }
-  if (row.state === 'FAILED' && row.worker_native_state === 'COMPLETED' && row.worker_result?.source === 'fallback')
+  if (missingWorkerReport(row))
     return { result_evidence: 'worker_report_missing', next_action: 'verify_task_output' };
   if (row.worker_task_status === 'retryable') return { next_action: 'retry_task' };
   if (row.gate_pending) return { waiting_reason: 'gate_pending', next_action: 'gate_status' };
@@ -159,6 +160,8 @@ export function taskNextAction(row, waitingReason, nativeObservedAt) {
   }
   if (row.state === 'ACKNOWLEDGED' && row.native_queued)
     return { waiting_reason: 'native_queue', next_action: 'get_task' };
+  if (row.state === 'RUNNING' && row.retry_reason)
+    return { waiting_reason: row.retry_reason, next_action: 'await_task_update' };
   if (row.state === 'COMPLETED') return { next_action: 'verify_task_output' };
   if (row.state === 'FAILED') return { next_action: 'review_failure' };
   if (row.state === 'CANCELLED') return { next_action: 'review_cancellation' };
@@ -204,10 +207,13 @@ export function storedTaskOutput(row, if_version, archived = Boolean(row.archive
   const { task_id } = row;
   const { app, state, updated, native_error } = row;
   const progress = row.progress || '', output = row.output || '';
-  const version = crypto.createHash('sha256').update(JSON.stringify([task_id, progress, output])).digest('hex');
+  const next = taskNextAction(row);
+  const version = crypto.createHash('sha256').update(JSON.stringify(
+    [task_id, state, row.error, native_error, next.result_evidence, progress, output],
+  )).digest('hex');
   return { task_id, app, state, error: row.error || '', ...(native_error && { native_error }),
     ...(archived && { archived: true }), updated, state_source: archived ? 'task_archive' : 'task_ledger', fresh: false,
-    ...taskNextAction(row), ...(archived && { recovery: unknownRecovery(row, true), next_action: 'review_archived_task' }),
+    ...next, ...(archived && { recovery: unknownRecovery(row, true), next_action: 'review_archived_task' }),
     version, stored_char_limit: taskOutputLimit,
     ...(progress.length >= taskOutputLimit && { progress_at_limit: true }),
     ...(output.length >= taskOutputLimit && { output_at_limit: true }),

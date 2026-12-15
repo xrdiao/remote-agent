@@ -87,10 +87,11 @@ test('phone catalog follows boolean mcp.phones and stays out of an unconfigured 
   const events = enums(relayToolDefinitions(true, false));
   const phones = enums(relayToolDefinitions(false, true));
   const both = enums(relayToolDefinitions(true, true));
-  assert.deepEqual([plain.ra_read.length, plain.ra_control.length], [23, 31]);
-  assert.deepEqual([events.ra_read.length, events.ra_control.length], [25, 32]);
-  assert.deepEqual([phones.ra_read.length, phones.ra_control.length], [27, 35]);
-  assert.deepEqual([both.ra_read.length, both.ra_control.length], [29, 36]);
+  assert.ok(plain.ra_read.includes('computer_observe') && plain.ra_control.includes('computer_act'));
+  assert.deepEqual([plain.ra_read.length, plain.ra_control.length], [24, 32]);
+  assert.deepEqual([events.ra_read.length, events.ra_control.length], [26, 33]);
+  assert.deepEqual([phones.ra_read.length, phones.ra_control.length], [28, 36]);
+  assert.deepEqual([both.ra_read.length, both.ra_control.length], [30, 37]);
   for (const catalog of [plain, events, phones, both]) {
     assert(catalog.ra_read.includes('list_nodes'));
     assert(catalog.ra_control.includes('patch_file'));
@@ -156,7 +157,7 @@ async function assertHiddenPhoneCatalog(t, options) {
     name: 'rd_read', arguments: { action: 'describe', params: {} },
   }));
   assert.equal(phoneCount(fromList), 0);
-  assert.deepEqual([fromList.rd_read.length, fromList.rd_control.length], [23, 31]);
+  assert.deepEqual([fromList.rd_read.length, fromList.rd_control.length], [24, 32]);
   assert(fromList.rd_read.includes('list_nodes'));
   assert(fromList.rd_control.includes('patch_file'));
   assert.equal(guide.catalog.action_catalog_sha256, listed._meta[DISCOVERY_META].action_catalog_sha256);

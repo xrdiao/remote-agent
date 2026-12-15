@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { computerId, listDevices, needsTotp } from '../../../lib/auth.mjs';
 import { validComputerId, validOperationId } from '../../hub/protocol.mjs';
 import { agentPath, openAgentParent, statOptional, transferError, validTransferPath } from './agent-path.mjs';
-import { discardAgentPartial, inspectAgentDestination } from './agent-upload.mjs';
+import { inspectAgentDestination, openAgentDestination } from './agent-upload.mjs';
 import { readPeerBlocks, runningPeerTransfer, runPeerTransfer } from './peer.mjs';
 import { receiveUploadChunk, reserveAgentUpload, updateAgentUpload, uploadBinding, uploadChunkStatus } from './resumable.mjs';
 
@@ -19,6 +19,16 @@ const transferCauses = new Set(['source_offline', 'source_transfer_unsupported',
   'authentication_required', 'scope_required', 'unknown_target', 'node_peer_control_disabled',
   'principal_target_not_allowed', 'node_inbound_disabled', 'node_inbound_read_only', 'principal_scope_read_only']);
 
+function diagnostic(error, stage, offset) {
+  return { stage, endpoint: stage.startsWith('source_') ? 'source' : 'destination',
+    ...(Number.isSafeInteger(offset) && { source_offset: offset }),
+    ...(transferCauses.has(error.transferCause) && { cause: error.transferCause }) };
+}
+
+function transferFailure(error, stage) {
+  return Object.assign(error, { diagnostic: diagnostic(error, stage) });
+}
+
 function checkAccess(device, authorized, signal) {
   signal?.throwIfAborted();
   if (authorized?.() !== true || !listDevices().some(row => row.id === device?.id && !needsTotp(row)))
@@ -30,23 +40,30 @@ export async function prepareAgentTransfer({ device, pairedHub, args, authorized
     expected_sha256: expected } = args;
   checkAccess(device, authorized, signal);
   if (!validComputerId(source) || source === computerId()) throw transferError('transfer_distinct_peer_required');
-  if (!validTransferPath(sourcePath)) throw transferError('relative_path_required');
+  if (!validTransferPath(sourcePath)) throw transferFailure(transferError('relative_path_required'), 'source_probe');
   if (expected !== undefined && (typeof expected !== 'string' || !shaPattern.test(expected)))
-    throw transferError('invalid_expected_sha256');
+    throw transferFailure(transferError('invalid_expected_sha256'), 'receiver_preflight');
   if (!pairedHub?.readAgentTransfer) throw transferError('transfer_hub_required');
-  const location = agentPath(destinationPath);
-  const directory = openAgentParent(location);
-  let parent;
+  let location, directory, parent;
   try {
+    location = agentPath(destinationPath);
+    directory = openAgentDestination(location);
     const stat = statOptional(directory.file());
     if (stat && (!stat.isFile() || stat.nlink !== 1n)) throw transferError('regular_single_link_file_required');
     parent = directory.identity;
-  } finally { directory.close(); }
-  const info = await pairedHub.readAgentTransfer(device, source, { agent: 'probe', path: sourcePath }, { signal });
+  } catch (error) {
+    // Canonicalization and source probing must never create receiver paths.
+    if (error.message !== 'transfer_destination_parent_not_found' || expected !== undefined || args.create_parents === false)
+      throw transferFailure(error, 'receiver_preflight');
+    parent = null;
+  } finally { directory?.close(); }
+  let info;
+  try { info = await pairedHub.readAgentTransfer(device, source, { agent: 'probe', path: sourcePath }, { signal }); }
+  catch (error) { throw transferFailure(error, 'source_probe'); }
   checkAccess(device, authorized, signal);
   if (!Number.isSafeInteger(info?.size) || info.size < 0 || !etagPattern.test(info.etag) || !validTransferPath(info.path))
-    throw transferError('transfer_source_unavailable');
-  return Object.freeze({ source, sourcePath, location: Object.freeze(location), parent, expected,
+    throw transferFailure(transferError('transfer_source_unavailable'), 'source_probe');
+  return Object.freeze({ source, sourcePath, destinationPath, location: Object.freeze(location), parent, expected,
     etag: info.etag, size: info.size, source_path: info.path, destination_path: path.join(location.root, location.relative) });
 }
 
@@ -68,7 +85,7 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
     await pairedHub?.refreshTransferAuthority?.();
     checkAccess(device, authorized);
   };
-  await check();
+  checkAccess(device, authorized);
   if (!validOperationId(id)) throw transferError('invalid_transfer_id');
   let upload = uploadBinding(device.id, id);
   if (upload && !upload.agent || runningPeerTransfer(device, id) && !upload?.agent)
@@ -82,13 +99,24 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
   if (previous && (terminal(previous.state) || previous.state === 'RUNNING')) return previous;
   if (!pairedHub?.readAgentTransfer) throw transferError('transfer_hub_required');
   if (!upload) {
-    const confirmed = await inspectAgentDestination(location, expected, check);
-    await check();
-    if (confirmed !== parent) throw transferError('workspace_path_changed');
+    let identity = parent;
+    try {
+      // Only after the operation fence and a successful source probe. Resumes
+      // must match the original directory, even after a restart.
+      if (parent === null && expected === undefined) {
+        await check();
+        const directory = openAgentParent(location, undefined, true);
+        identity = directory.identity;
+        directory.close();
+      }
+      const confirmed = await inspectAgentDestination(location, expected, check);
+      await check();
+      if (confirmed !== identity) throw transferError('workspace_path_changed');
+    } catch (error) { throw transferFailure(error, 'receiver_preflight'); }
     if (runningPeerTransfer(device, id) && !uploadBinding(device.id, id)?.agent)
       throw transferError('operation_id_conflict');
     upload = reserveAgentUpload(device.id, id, { destination, total: size, sourceKey, agent: {
-      source, sourcePath, location, parent, expected, etag, ticket: randomUUID(),
+      source, sourcePath, location, parent: identity, expected, etag, ticket: randomUUID(),
     } });
     const current = agentTransferStatus({ device, id });
     if (terminal(current.state) || current.state === 'RUNNING') return current;
@@ -103,23 +131,21 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
   };
   const { ticket } = upload.agent;
   const read = async read => {
+    await checkRunning();
+    let value;
     try {
-      await checkRunning();
-      const value = await pairedHub.readAgentTransfer(device, source, { ticket, ...read }, { signal });
-      await checkRunning();
-      return value;
+      value = await pairedHub.readAgentTransfer(device, source, { ticket, ...read }, { signal });
     } catch (error) {
       const stage = read.agent === 'open' ? 'source_open' : Number.isSafeInteger(read.offset) ? 'source_block' : 'source_verify';
-      throw Object.assign(Error(safeError(error)), { diagnostic: {
-        stage, ...(Number.isSafeInteger(read.offset) && { source_offset: read.offset }),
-        ...(transferCauses.has(error.transferCause) && { cause: error.transferCause }),
-      } });
+      throw Object.assign(Error(safeError(error)), { diagnostic: diagnostic(error, stage, read.offset) });
     }
+    await checkRunning();
+    return value;
   };
   const work = async () => {
     try {
       await checkRunning();
-      openAgentParent(location, upload.agent.parent).close();
+      openAgentDestination(location, upload.agent.parent).close();
       const receive = (offset, source, sha256, checkSource) => receiveUploadChunk({
         deviceId: device.id, id, destination, mode: 'replace', total: size, offset, sourceKey, source,
         agent: { sha256, check: checkRunning, signal, checkSource },
@@ -130,12 +156,13 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
       }
       const info = await read({ agent: 'open', path: sourcePath, etag });
       const sha256 = info?.sha256;
-      const verifyInfo = value => {
+      const verifyInfo = (value, stage) => {
         if (value?.etag !== etag || value.size !== size || typeof sha256 !== 'string'
-            || !shaPattern.test(sha256) || value.sha256 !== sha256) throw transferError('transfer_source_changed');
+            || !shaPattern.test(sha256) || value.sha256 !== sha256)
+          throw transferFailure(transferError('transfer_source_changed'), stage);
       };
-      verifyInfo(info);
-      const checkSource = async () => verifyInfo(await read({ agent: 'data' }));
+      verifyInfo(info, 'source_open');
+      const checkSource = async () => verifyInfo(await read({ agent: 'data' }), 'source_verify');
       let { offset, chunkSize } = uploadChunkStatus(device.id, id, { agent: true });
       const window = { parallel: 2, limit: upload.agent.error === 'transfer_source_unavailable' ? 256 * 1024 : undefined };
       do {
@@ -151,8 +178,9 @@ export async function startAgentTransfer({ device, pairedHub, id, prepared, auth
       const reason = safeError(error);
       const state = upload.agent.phase === 'publishing' ? 'UNKNOWN'
         : signal.aborted ? 'CANCELLED' : reason === 'transfer_source_unavailable' || reason === 'transfer_cancelled' ? 'PAUSED' : 'FAILED';
+      const at = Math.max(Date.now(), (upload.agent.diagnostic?.at ?? 0) + 1);
       await updateAgentUpload(device.id, id, { state, error: reason,
-        diagnostic: { stage: 'receiver_checkpoint', ...error.diagnostic, at: Date.now() } });
+        diagnostic: { ...diagnostic(error, 'receiver_checkpoint'), ...error.diagnostic, at } });
     }
   };
   if (!runPeerTransfer(device, { id, agent: controller }, () => work().catch(error =>
@@ -171,7 +199,5 @@ export async function cancelAgentTransfer({ device, id }) {
   }
   if (!upload.result && !terminal(upload.agent.state) && upload.agent.phase !== 'publishing')
     await updateAgentUpload(device.id, id, { state: 'CANCELLED' });
-  if (upload.agent.phase === 'publishing' && !upload.result)
-    await discardAgentPartial(upload).catch(error => console.warn('[transfer] temporary cleanup', safeError(error)));
   return agentTransferStatus({ device, id });
 }

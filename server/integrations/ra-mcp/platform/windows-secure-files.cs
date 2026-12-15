@@ -125,7 +125,11 @@ internal static class WindowsSecureFiles {
         public Walk(string[] parts, bool list, bool createParents = false) {
             Parent = Root;
             try { for (int i = 0; i < parts.Length - (list ? 0 : 1); i++) {
-                Parent = Relative(Parent, parts[i], true, ensureDirectory: createParents);
+                try { Parent = Relative(Parent, parts[i], true, ensureDirectory: createParents); }
+                catch (ToolError error) {
+                    if (i < parts.Length - 1 && error.Code == "path_not_found") throw new ToolError("parent_not_found");
+                    throw;
+                }
                 handles.Add(Parent); WithinRoot(Parent);
             } } catch { Dispose(); throw; }
         }

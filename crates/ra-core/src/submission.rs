@@ -101,6 +101,9 @@ impl Ledger {
         if !matches!(string(&row,"state"),Some("FAILED"|"CANCELLED")) && !row["worker_abandoned_at"].is_number() {
             return Err(Error::invalid("task_retry_not_safe"));
         }
+        if super::worker_results::missing_report_after_completion(&row) {
+            return Err(Error::invalid("task_retry_not_safe"));
+        }
         if !driver_available { return Err(Error::unavailable()); }
         let explicit = !row["worker_abandoned_at"].is_number() && (row["mode"] == "existing_session" && row["automatic_route"] != true
             || row["reason"] == "explicit_continuation") && string(&row,"thread_id").is_some();
@@ -203,6 +206,16 @@ impl Ledger {
         let at = timestamp();
         if let Some(id) = previous.or(retry_of) {
             if super::gates::pending(&tx,"task",id)? { return Err(Error::invalid("gate_pending")); }
+        }
+        if let Some(prior) = &inherited {
+            if string(prior,"thread_id").is_none() || prior["state"] == "UNKNOWN" {
+                return Err(Error::invalid("task_continuation_mismatch"));
+            }
+            if reference.is_some_and(|address| address["thread_id"] != prior["thread_id"]
+                || string(address,"window_id").unwrap_or_default() != string(prior,"window_id").unwrap_or_default()
+                || string(address,"transport").zip(string(prior,"transport")).is_some_and(|(a,b)| a != b)) {
+                return Err(Error::invalid("task_continuation_mismatch"));
+            }
         }
         if let Some(previous) = retry_of {
             super::worker_results::check_retry(&tx, auth, previous)?;
@@ -335,6 +348,9 @@ impl Ledger {
         let at = timestamp();
         let state = if rejected_preflight.is_none() && rejected_before_send.is_none()
             && matches!(state, "COMPLETED" | "FAILED" | "CANCELLED") {
+            if let Some(completed) = evidence.filter(|reply| state == "COMPLETED" && string(reply,"native_message_id").is_some()) {
+                super::worker_fallback::record_report(&tx, &task, &operation, completed)?;
+            }
             super::worker_results::ordinary_terminal(&tx, auth, &mut task, &operation, state)?
         } else { state };
         if let Some(authority) = task.pointer("/rust_dispatch/authority").cloned() {
@@ -606,6 +622,8 @@ impl Ledger {
             || observed["operation_id"] != operation["id"] || observed["thread_id"] != task["thread_id"]
             || !recovering_send && !queued_delivered && observed["native_message_id"] != task["native_message_id"]
             || observed["native_request_id"] != task["native_request_id"]
+            || !task["native_turn_id"].is_null() && !observed["native_turn_id"].is_null()
+                && task["native_turn_id"] != observed["native_turn_id"]
         {
             return Err(Error::invalid("native_observation_identity_mismatch"));
         }
@@ -628,24 +646,28 @@ impl Ledger {
                     return Err(Error::invalid("native_observation_identity_mismatch"));
                 }
             }
+        }
+        let terminal = matches!(native_state, "COMPLETED" | "FAILED" | "CANCELLED");
+        let state = if terminal {
+            if native_state == "COMPLETED" && string(observed, "native_message_id").is_some() {
+                super::worker_fallback::record_report(tx, &task, &operation, observed)?;
+            }
             if let Some(row) = task.as_object_mut() {
                 row.remove("cancel_requested");
                 row.remove("cancel_waiting");
             }
-        }
-        let state = if matches!(native_state, "COMPLETED" | "FAILED" | "CANCELLED") {
-            if native_state == "COMPLETED" && string(observed, "native_message_id").is_some()
-                && (task["native_turn_id"].is_null() || observed["native_turn_id"].is_null()
-                    || observed["native_turn_id"] == task["native_turn_id"])
-            {
-                super::worker_fallback::record_report(tx, &task, &operation, observed)?;
+            if matches!(string(&task, "note"), Some("native_cancel_requested_unconfirmed" | "native_cancel_confirmation_timeout")) {
+                task["note"] = json!("");
             }
+            task["error"] = json!(string(observed, "error").unwrap_or_default());
             super::worker_results::ordinary_terminal(tx, auth, &mut task, &operation, native_state)?
         } else { native_state };
         let at = timestamp();
         crate::contract::set_task_state(&mut task, state)?;
         for field in ["native_result_id", "native_turn_id", "native_submission", "output", "error"] {
-            if let Some(value) = observed.get(field) { task[field] = value.clone(); }
+            if let Some(value) = observed.get(field).filter(|value| !value.is_null()) {
+                task[field] = value.clone();
+            }
         }
         if recovering_send || queued_delivered {
             task["native_queued"] = json!(false);
@@ -653,7 +675,41 @@ impl Ledger {
             task["dispatch_boundary"]["message_id"] = observed["native_message_id"].clone();
             if task["note"] == "native_submit_unconfirmed" { task["note"] = json!(""); }
         }
-        task["pending"] = observed.get("pending").cloned().unwrap_or(Value::Null);
+        // Record only a matched native turn. A request, ACK, local tool error,
+        // cancellation or missing result alone cannot prove model availability.
+        let retry = string(observed, "retry_reason");
+        let failure = string(observed, "error");
+        let reason = match native_state {
+            "RUNNING" if matches!(retry, Some("native_provider_retry" | "native_model_unavailable_retry")) => retry,
+            "FAILED" if failure.is_some_and(|code| code.strip_prefix("native_provider_http_")
+                .and_then(|status| status.parse::<u16>().ok()).is_some_and(|status| matches!(status, 401 | 403 | 404 | 408 | 426 | 429 | 500..=599))) => failure,
+            _ => None,
+        };
+        let success = native_state == "COMPLETED" && string(observed,"native_result_id").is_some();
+        if success || reason.is_some() {
+            let mut sample = json!({"state": if success { "succeeded" } else { "temporarily_unavailable" }});
+            if let Some(code) = reason { sample["reason"] = json!(code); }
+            if let Some(model) = string(observed,"actual_model").filter(|_| success) {
+                sample["model"] = json!(model);
+            } else if let Some(requested) = string(&task,"model") {
+                sample["requested_model"] = json!(requested);
+            }
+            // Re-reading the same retry must not churn the ledger or extend its lifetime.
+            if success || task["inference"]["reason"] != sample["reason"] || task["retry_reason"].is_null() {
+                sample["at"] = json!(at);
+                task["inference"] = sample;
+            }
+        } else if native_state == "RUNNING" && task["retry_reason"].is_string() {
+            if let Some(row) = task.as_object_mut() { row.remove("inference"); }
+        }
+        // Transient provider backoff belongs only to this exact, still-running turn.
+        if state == "RUNNING" && matches!(string(observed, "retry_reason"),
+            Some("native_provider_retry" | "native_model_unavailable_retry")) {
+            task["retry_reason"] = observed["retry_reason"].clone();
+        } else if let Some(row) = task.as_object_mut() {
+            row.remove("retry_reason");
+        }
+        task["pending"] = if terminal { Value::Null } else { observed["pending"].clone() };
         if let Some(row) = task.as_object_mut() { row.remove("rust_recovery_pending"); }
         if &task == expected { return Ok(()); }
         task["updated"] = json!(at);
@@ -692,10 +748,8 @@ impl Ledger {
             }
         }
         tx.execute("DELETE FROM interactions WHERE task_id=?1",[id])?;
-        if let Some(pending) = observed.get("pending") {
-            if let Some(request) = string(pending,"id") {
-                tx.execute("INSERT INTO interactions VALUES (?1,?2,?3)",params![id,request,pending.to_string()])?;
-            }
+        if let Some(request) = string(&task["pending"],"id") {
+            tx.execute("INSERT INTO interactions VALUES (?1,?2,?3)",params![id,request,task["pending"].to_string()])?;
         }
         tx.execute("UPDATE tasks SET state=?2,payload=?3 WHERE id=?1",params![id,state,task.to_string()])?;
         if recovering_send {

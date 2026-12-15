@@ -67,7 +67,7 @@ for (const [reason, expected] of [
 test('Codex Fusion exposes an exact native interrupted terminal as stopped', async t => {
   const ids = { threadId: 'audit-codex-thread', id: 'audit-codex-message', turnId: 'audit-codex-turn' };
   codexBackend.threads.set(ids.threadId, { id: ids.threadId, cwd,
-    turns: [{ id: ids.turnId, status: 'interrupted', items: [{ type: 'userMessage', id: ids.id }] }] });
+    turns: [{ id: ids.turnId, status: 'interrupted', completedAt: 1730000000, items: [{ type: 'userMessage', id: ids.id }] }] });
   try {
     const observed = await backgroundCodex.readTurn(null, { native: { threadId: ids.threadId } },
       { id: ids.id, generationId: ids.turnId });
@@ -77,6 +77,11 @@ test('Codex Fusion exposes an exact native interrupted terminal as stopped', asy
     assert.equal(observed.ended, true);
     assert.equal(observed.completed, false);
     assert.equal(observed.stopped, true);
+    delete codexBackend.threads.get(ids.threadId).turns[0].completedAt;
+    const cold = await backgroundCodex.readTurn(null, { native: { threadId: ids.threadId } },
+      { id: ids.id, generationId: ids.turnId });
+    assert.equal(cold.stopped, false);
+    assert.equal(cold.ended, false);
   } finally { codexBackend.threads.delete(ids.threadId); }
 });
 

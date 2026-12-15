@@ -1,3 +1,4 @@
+import { resourceDirectory } from './node-directory.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
@@ -175,11 +176,7 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         const [resources, page] = await Promise.all([read('get_host_resources', {}), read('list_tasks', { limit: 50 })]);
         if (!resources || abort.signal.aborted) return;
         const tasks = (page?.tasks ?? []).map(({ task_id, state }) => ({ task_id, state }));
-        const agents = (resources.agents ?? []).filter(agent => agent.ready === true || agent.state === 'ready')
-          .map(({ app, available, limit, scoped_execution, can_create_task }) =>
-            ({ app, ready: true, available, limit, scoped_execution, can_create_task }));
-        const payload = { hardware: { memory: resources.hardware?.memory, gpus: resources.hardware?.gpu },
-          tasks, agents, active_tasks: page?.active ?? resources.sessions?.active ?? 0,
+        const payload = { ...resourceDirectory(resources), tasks, active_tasks: page?.active ?? resources.sessions?.active ?? 0,
           waiting_approvals: page?.counts?.WAITING ?? resources.sessions?.waiting ?? 0 };
         const encoded = JSON.stringify(payload);
         if (encoded !== lastSnapshot || Date.now() - lastSnapshotAt >= 60000) {

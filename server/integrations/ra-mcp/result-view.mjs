@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { nativeSettingValue } from '../../agent/setting-feedback.mjs';
 import { publicErrorCode } from './errors.mjs';
 import { appDecisionView, hostAgentsView, hostSessionsView, omitObservationDetails } from './capability-query.mjs';
+import { settled } from '../../core/protocol.mjs';
 
 import { actionPolicy, taskReceiptActions } from './schemas.mjs';
 
@@ -38,7 +39,7 @@ function taskView(task, keys, { summary = false, detail = false } = {}) {
 
 const taskDecisionDetails = [...statusKeys, 'thread_id', 'window_id', 'transport', 'native_turn_id', 'native_message_id',
   'native_request_id', 'native_generation_id', 'native_queue_id', 'native_queued', 'dispatch_operation_id', 'sessionRoute', 'native_route_reason',
-  'model', 'effort', 'fast', 'approval_initialization', 'model_evidence', 'mode', 'archived', 'cancel_operation_id',
+  'model', 'effort', 'fast', 'approval_initialization', 'inference', 'model_evidence', 'mode', 'archived', 'cancel_operation_id',
   'cancel_acknowledged', 'cancel_native_turn_id', 'cancel_deadline_at', 'cancelled', 'native_result_id'];
 
 function taskDetails(task) {
@@ -109,6 +110,7 @@ export function presentReceipt(row, detail) {
       client_request_id: 'resume-transfer-' + current_transfer.transfer_id + '-' + current_transfer.diagnostic.at,
     } } } : undefined;
   return { ...base,
+    ...(!detail && operation === 'transfer_file' && displayed.diagnostic && { diagnostic: displayed.diagnostic }),
     ...(operation === 'update_event_subscription' && result?.id && result.refresh_before && callbackDelivery(true, result.id)),
     ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
     ...(resume && { next_call: resume }),
@@ -127,22 +129,24 @@ export function presentReceipt(row, detail) {
           ? 'operation_status' : 'review_unconfirmed_operation' }) };
 }
 
-export function presentResult(action, data, detail) {
+export function presentResult(action, data, detail, selection = {}) {
   const { projection } = actionPolicy(action);
   if (projection === 'session' && data.kind === 'fast') data = settingsView(data);
-  if (detail && projection === 'task') {
-    return taskDetails(data);
-  }
+  if (projection === 'task') return taskObservationView(data, detail);
   if (projection === 'taskPage' && detail) return { ...data, tasks: data.tasks.map(taskDetails) };
-  if (detail) return data;
-  if (projection === 'task') return taskView(data, taskSummaryKeys);
   if (projection === 'hostResources') {
+    if (detail) return { ...data, ...hostAgentsView(data, true, selection) };
     const { agents, observed_at, sessions, ...host } = data;
-    return { ...host, ...hostAgentsView(data, false), sessions: hostSessionsView(sessions, false) };
+    return { ...host, ...hostAgentsView(data, false, selection), sessions: hostSessionsView(sessions, false) };
   }
+  if (detail) return data;
   if (projection === 'appCapabilities') {
     const { apps, pending_windows, sessions, ...catalog } = data;
-    return { ...catalog, apps: Object.fromEntries(Object.entries(apps).map(([app, row]) => [app, appDecisionView(row)])),
+    const entries = Object.entries(apps);
+    const visible = selection.app || selection.include_sessions ? entries : entries.filter(([, row]) =>
+      row.available !== false || row.session_count > 0 || row.service_available === true);
+    const omitted = entries.length - visible.length;
+    return { ...catalog, ...(omitted && { unavailable_agent_count: omitted }), apps: Object.fromEntries(visible.map(([app, row]) => [app, appDecisionView(row)])),
       ...(sessions && { sessions: sessions.map(omitObservationDetails) }) };
   }
   if (projection === 'sessionPage') return { ...data, sessions: data.sessions.map(omitObservationDetails) };
@@ -168,10 +172,34 @@ export function presentResult(action, data, detail) {
   return data;
 }
 
+function taskObservationView(task, detail) {
+  const view = detail ? taskDetails(task) : taskView(task, taskSummaryKeys);
+  if (!settled.has(task.state)) {
+    delete view.output_preview;
+    if (!detail && canObserveTask(task)) {
+      delete view.updated;
+      if (view.worker_health?.phase === 'watching') delete view.worker_health;
+      if (view.worker_result) view.worker_result = pick(view.worker_result, ['status', 'source']);
+    }
+    return view;
+  }
+  const preview = view.output_preview;
+  if (!preview) return view;
+  if (preview.truncated || preview.stored_at_limit || view.next_action === 'read_task_output' ||
+      !preview.available && task.progress) {
+    view.next_call ??= { name: 'ra_read', arguments: { action: 'read_task_output', params: { task_id: view.task_id } } };
+  }
+  if (!detail && preview.truncated) {
+    const { preview: text, ...reference } = preview;
+    view.output_preview = reference;
+  }
+  return view;
+}
+
 const observations = new Set(['if_version', 'wait_ms', 'observed_at', 'state_observed_at', 'index_loaded_at', 'timed_out']);
 const liveTaskStates = new Set(['RUNNING', 'ACKNOWLEDGED', 'STARTING', 'CREATED', 'SUBMITTING', 'QUEUED', 'WAITING']);
 
-export const canObserveTask = task => liveTaskStates.has(task?.state) && !task?.pending;
+export const canObserveTask = task => liveTaskStates.has(task?.state) && !task.pending && !task.gate_pending && !task.archived;
 export const canObserveReceipt = receipt => receipt?.current_transfer
   ? receipt.current_transfer.state === 'RUNNING'
   : receipt?.name === 'feedback' && receipt.result?.feedback_id
@@ -183,11 +211,27 @@ export function observationCall(action, reference, wait_ms, version, detail) {
     ...(version && { if_version: version }), ...(detail && { detail: true }) } } };
 }
 
+function taskDecision(data) {
+  const { updated, fresh, freshness_reason, state_source, worker_health, worker_result, cancel_waiting, suggested_wait_ms,
+    next_action, next_call, ...decision } = data;
+  return { ...decision,
+    ...(!['get_task', 'await_task_update'].includes(next_action) && { next_action }),
+    ...(next_call && { next_call }),
+    ...(worker_health && worker_health.phase !== 'watching' && {
+      worker_health: pick(worker_health, ['phase', 'reason', 'nudges', 'delivery']),
+    }),
+    ...(worker_result && {
+      worker_result: settled.has(data.state) ? worker_result : pick(worker_result, ['status', 'source']),
+    }),
+    ...(cancel_waiting && { cancel_waiting: pick(cancel_waiting, ['reason', 'state']) }),
+  };
+}
 
 export function conditionalResult(action, data, params) {
   if (!actionPolicy(action).versioned) return data;
   const receipt = action === 'operation_status';
-  const version = createHash('sha256').update(JSON.stringify([action, receipt ? null : params, data],
+  const versionedData = action === 'get_task' ? taskDecision(data) : data;
+  const version = createHash('sha256').update(JSON.stringify([action, receipt ? null : params, versionedData],
     (key, value) => observations.has(key) ? undefined : value)).digest('hex');
   if (params.if_version !== version || data.partial ||
       (!receipt && action !== 'get_task' && data.timed_out) || data.history_status === 'unavailable')

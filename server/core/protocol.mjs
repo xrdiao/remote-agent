@@ -1,1 +1,1 @@
-export { taskStates } from './task-state.mjs';
+export { taskStates, settled } from './task-state.mjs';

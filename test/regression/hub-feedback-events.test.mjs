@@ -73,7 +73,8 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
     arguments: { target, ...args }, delivery: { mode: 'webhook', url: 'https://work.example.org/' + route,
       secret: 'whsec_' + Buffer.alloc(32, 1).toString('base64') } });
   const names = (await invoke(maintainer, 'events/list', {})).events.map(row => row.name);
-  assert.deepEqual(names.sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'task.cancelled', 'task.completed', 'task.failed']);
+  assert.deepEqual(names.sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'mailbox.message',
+    'task.cancelled', 'task.completed', 'task.failed']);
   const outcome = await subscribe(reporter, 'feedback.resolved', { task_id: reportId });
   const work = await subscribe(maintainer, 'feedback.batch_ready', { project_path: project });
   await assert.rejects(subscribe(other, 'feedback.resolved', { task_id: reportId }), /denied/);

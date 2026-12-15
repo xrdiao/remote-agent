@@ -208,8 +208,9 @@ export async function readAgentTransferSource(deviceId, peer, actor, read, autho
   const input = phase === 'data' ? grant.agent.location : agentPath(read.path);
   if (grant && (input.root !== grant.agent.location.root || input.relative !== grant.agent.location.relative))
     throw transferError('transfer_source_changed');
-  const parent = openAgentParent(input, grant?.agent.parent);
+  let parent;
   try {
+    parent = openAgentParent(input, grant?.agent.parent);
     const { handle, stat } = await openRegular(parent.file());
     try {
       const size = Number(stat.size), stamp = fileStamp(stat), etag = identityEtag({ stamp });
@@ -254,9 +255,12 @@ export async function readAgentTransferSource(deviceId, peer, actor, read, autho
       return { size, etag, sha256 };
     } finally { await handle.close(); }
   } catch (error) {
-    if (['ENOENT', 'ELOOP'].includes(error.code)) throw transferError('transfer_source_changed');
+    if (error.code === 'ENOENT' || error.message === 'path_not_found')
+      throw transferError(phase === 'probe' ? 'transfer_source_not_found' : 'transfer_source_changed');
+    if (error.code === 'ELOOP') throw transferError(phase === 'probe' ? 'symlink_or_invalid_path' : 'transfer_source_changed');
+    if (['EACCES', 'EPERM'].includes(error.code)) throw transferError('permission_denied');
     throw error;
-  } finally { parent.close(); }
+  } finally { parent?.close(); }
 }
 
 export async function transferApi(req, res, route, device) {

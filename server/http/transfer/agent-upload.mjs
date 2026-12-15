@@ -2,8 +2,16 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileKey, fileStamp, hashTransferFile, openAgentParent, openRegular, statOptional, transferError } from './agent-path.mjs';
 
+export function openAgentDestination(location, expectedParent) {
+  try { return openAgentParent(location, expectedParent); }
+  catch (error) {
+    if (error.message === 'path_not_found') throw transferError('transfer_destination_parent_not_found');
+    throw error;
+  }
+}
+
 export async function inspectAgentDestination(location, expected, check, signal) {
-  const parent = openAgentParent(location);
+  const parent = openAgentDestination(location);
   try {
     const stat = statOptional(parent.file());
     if (expected === undefined) {
@@ -21,7 +29,7 @@ export async function inspectAgentDestination(location, expected, check, signal)
   } finally { parent.close(); }
 }
 
-const openParent = upload => openAgentParent(upload.agent.location, upload.agent.parent);
+const openParent = upload => openAgentDestination(upload.agent.location, upload.agent.parent);
 const sameNode = (stat, key) => stat?.isFile() && fileKey(stat) === key;
 
 export async function discardAgentPartial(upload) {

@@ -24,8 +24,9 @@ const buildView = value => value && typeof value.package_version === 'string'
       && { release_commit: value.release_commit }),
   } : undefined;
 const validLabel = value => typeof value === 'string' && value.length >= 1 && value.length <= 80 && !/[\x00-\x1f\x7f]/.test(value);
-const snapshotEvent = ({ agents = [], active_tasks, waiting_approvals } = {}) => ({
-  ready_apps: agents.filter(agent => agent.ready !== false).map(agent => agent.app).sort(),
+const readyApps = (agents = []) => agents.filter(agent => agent.ready === true).map(agent => agent.app).sort();
+const snapshotEvent = ({ agents, active_tasks, waiting_approvals } = {}) => ({
+  ready_apps: readyApps(agents),
   active_tasks, waiting_approvals,
 });
 function discoveredCapabilities(capabilities) {
@@ -47,7 +48,7 @@ const json = (res, status, body, headers) => res.writeHead(status, {
 }).end(JSON.stringify(body));
 
 export function createSelfHostedHub({ issuer, dataDir, store, tls,
-  requestTimeout = HUB_REQUEST_TIMEOUT, heartbeatInterval = 10000 }) {
+  requestTimeout = HUB_REQUEST_TIMEOUT, heartbeatInterval = 10000, eventDelivery }) {
   const open = new Map();
   let auth, announcedPolicyEpoch = store.policyEpoch(), closing=false;
   const connection = id => {
@@ -115,13 +116,16 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
   const oauthDir = path.join(dataDir, 'oauth');
   hubPrivateDirectory(oauthDir);
   auth = createMcpAuthorization(issuer, { storeDir: oauthDir, pairing });
-  const feedbackEvents = createHubFeedbackEvents({ auth, store, router, dataDir });
+  const feedbackEvents = createHubFeedbackEvents({ auth, store, router, dataDir, delivery: eventDelivery });
   const mcp = createRemoteMcpServer(issuer, {
     auth, events: feedbackEvents, definitions: hubToolDefinitions, dispatch: router.dispatch, diagnostics: false,
   });
   const command = mcp.command;
   const mobile = createMobileGateway({ issuer: new URL(issuer).origin, store, connection,
-    deviceList: () => router.nodeViews(store.cli, true), changed, authorizeNode: router.nodeAccess, allowPair,
+    deviceList: () => router.nodeViews(store.cli, true).map(({applications, ...node}) => ({
+      ...node, ready_apps: readyApps(applications),
+    })),
+    changed, authorizeNode: router.nodeAccess, allowPair,
     events: router.events, command });
   const handle = async (req, res) => {
     try {
@@ -270,8 +274,11 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
             const { payload, proof } = frame;
             if (!verifyHubFrame('node_snapshot', nonce, payload, proof, peer.key) || !payload ||
                 !Array.isArray(payload.tasks) || payload.tasks.length > 100 ||
-                !Array.isArray(payload.agents) || payload.agents.length > 32) return;
-            const { tasks, agents, hardware } = payload;
+                !Array.isArray(payload.agents) || payload.agents.length > 32 ||
+                !payload.agents.every(row => typeof row?.app === 'string')) return;
+            const { tasks, hardware } = payload;
+            // Only a caller-authorized live query can supply model evidence.
+            const agents = payload.agents.map(({recent_inference, inference, ...agent}) => agent);
             const taskKeys=JSON.stringify(tasks.map(task=>task?.task_id));
             const now=performance.now();
             if(peer.indexedTaskKeys!==taskKeys || now-(peer.indexedTaskAt??-Infinity)>=60000){

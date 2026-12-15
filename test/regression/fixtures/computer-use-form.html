@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>RD Form</title>
+<input aria-label="Note" value="Replace me">
+<button>Save draft</button>
+<span role="status">Ready</span>
+<script>
+  const button = document.querySelector('button');
+  const note = document.querySelector('input');
+  const result = document.querySelector('span');
+  button.onclick = () => {
+    if (button.textContent === 'Save draft') {
+      setTimeout(() => {
+        button.textContent = 'Open draft';
+        result.textContent = 'Saved';
+      }, 380);
+    } else {
+      button.textContent = 'Close draft';
+      result.textContent = 'Opened ' + note.value;
+      note.maxLength = 3;
+    }
+  };
+</script>

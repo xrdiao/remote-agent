@@ -26,7 +26,10 @@ test('Orca isolation and leases have Relay and Hub action descriptions', () => {
       assert.ok(Array.isArray(data.optional));
       assert.ok(data.examples.length > 0);
       assert.ok(data.hint);
-      assert.equal(data.next_call.arguments.action, action);
+      // Samples with placeholder paths must never be offered as live writes.
+      if (action === 'submit_task') assert.deepEqual(data.next_call,
+        { name:'ra_read', arguments:{ action:'list_app_capabilities' } });
+      else assert.equal(data.next_call, undefined);
     }
   }
 });

@@ -103,6 +103,7 @@ export const fusionClaude = {
     const { models } = await claudeDriver.runtime.metadata(directory);
     return models.map(row => ({ id: row.value, label: row.displayName || row.value, efforts: row.supportedEffortLevels || [] }));
   },
+  explicitResourceModels() { return this.models(process.cwd()); },
   resourceModels(allowSession) {
     return claudeCode.cachedResourceModels(allowSession).map(row => ({ id: row.value, label: row.displayName }));
   },

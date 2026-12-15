@@ -24,7 +24,7 @@ pub(super) fn parse_report(output: &str, task_id: &str, dispatch_id: &str) -> Op
 }
 
 pub(super) fn record_report(db: &Connection, task: &Value, operation: &Value, observed: &Value) -> Result<()> {
-    if task["worker_fallback"] != true || observed["exact"] != true || observed["state"] != "COMPLETED" {
+    if task["worker_fallback"] != true || observed["state"] != "COMPLETED" {
         return Ok(());
     }
     let task_id = required(task, "task_id")?;
@@ -114,11 +114,8 @@ mod tests {
         let operation = json!({"dispatch_attempt_id":"dispatch","mail_authority":{
             "principal_id":"owner","device_id":"device","computer_id":"relay","authorization_ref":"mcp-oauth","action":"submit_task"
         }});
-        let mut observed = json!({"state":"COMPLETED","exact":false,"output":
+        let observed = json!({"state":"COMPLETED","output":
             r#"RA_WORKER_RESULT {"task_id":"task","dispatch_id":"dispatch","status":"succeeded","client_request_id":"real-result","summary":"done"}"#});
-        record_report(&db,&task,&operation,&observed)?;
-        assert!(worker_results::result(&db,"task","dispatch")?.is_none());
-        observed["exact"] = json!(true);
         record_report(&db,&json!({"task_id":"task"}),&operation,&observed)?;
         assert!(worker_results::result(&db,"task","dispatch")?.is_none());
         record_report(&db,&task,&operation,&observed)?;

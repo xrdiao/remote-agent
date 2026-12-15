@@ -17,7 +17,7 @@ console.log('Rust Core:', JSON.stringify({ binary, build_commit: actual,
   sha256: createHash('sha256').update(readFileSync(binary)).digest('hex') }));
 const env = { ...process.env, RA_RUST_CORE_BIN: binary };
 const suites = [
-  'core', 'rust-fusion-mail', 'rust-health', 'rust-entry-journals', 'rust-mcp', 'rust-provenance', 'rust-queue', 'rust-recovery', 'rust-runtime',
+  'af627-life', 'core', 'rust-fusion-mail', 'rust-health', 'rust-entry-journals', 'rust-mcp', 'rust-provenance', 'rust-queue', 'rust-recovery', 'rust-runtime',
 ];
 for (const suite of suites) {
   const test = fileURLToPath(new URL('./' + suite + '.test.mjs', import.meta.url));

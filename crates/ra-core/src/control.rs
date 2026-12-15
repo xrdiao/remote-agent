@@ -203,6 +203,9 @@ impl Ledger {
             } else if !terminal && task["state"] != "UNKNOWN" && task["cancel_operation_id"] == id {
                 task["cancel_requested"] = json!(true);
                 task["cancel_acknowledged"] = json!(proof.is_some());
+                if proof.is_some() {
+                    task["cancel_ack_window"] = json!({"start":operation["at"],"end":at});
+                }
                 task["cancel_native_turn_id"] = work["task"]["native_turn_id"].clone();
                 task["cancel_native_generation_id"] = work["task"]["native_generation_id"].clone();
                 task["note"] = json!("native_cancel_requested_unconfirmed");

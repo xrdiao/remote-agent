@@ -1,3 +1,4 @@
+import { observeFields, actFields, validateSteps } from '../../visual/computer-contract.mjs';
 import { FUSION_STATUS_WAIT_MS, workerPlacement, workerPeerGrants } from '../../fusion/contract.mjs';
 import path from 'node:path';
 import { timing } from '../../task-timing.mjs';
@@ -133,17 +134,19 @@ export const eventActions = new Set(pullActions.map(def => def.name));
 
 export const definitions=[
   ...pullActions,
+  withPolicy(taskTool('computer_observe', 'Get desktop JPEG and view_id. view=active crops to the foreground window. image=auto prefers accessible controls and falls back to JPEG. elements=true includes controls. image=false skips JPEG. wait_for matches a visible name. Requires control except view=status. if_frame suppresses unchanged images.', observeFields), { observe:true }),
+  taskTool('computer_act', 'Apply 1–16 steps to the observed desktop and return a fresh image. Use view_id from computer_observe and optional if_frame for a strict visual match. Use image pixels, activate(ref), activate(name,role?,timeout_ms?) or fill(name,text,role?,timeout_ms?) to replace a field. Named targets must be unique and resolve at the step. image=auto prefers controls. wait_for waits for a control name, wait_ms alone for visual change. Max 5 seconds of waits and drags, 2048 text characters. Retry only with the original request ID.', {...actFields,...operation}, ['view_id','steps','operation_id'],mutation),
   ...phoneDefinitions,
   withPolicy(tool('list_devices','List the paired RD computer represented by this server.'), { host: true }),
-  withPolicy(taskTool('list_nodes', 'Discover this computer and currently authorized Hub nodes. Filter by app, capability, targets, online or access.',
+  withPolicy(taskTool('list_nodes', 'Discover this computer and currently authorized Hub nodes. Use dispatchable=true to request confirmed free executors. verified_only=true requires recent successful inference and free slots. model requires the exact native model ID.',
     workerNativeActions[0].inputSchema.properties, []), { linuxLite: true }),
   withPolicy(tool('list_agents','Discover native agents available on this paired computer.'), { internal: true }),
-  withPolicy(taskTool('get_host_resources', 'Read host hardware, ready Agents and local ordinary, Fusion main and Worker activity. Historical task occupancy is evidence to verify. Set detail=true for installed models and skills.', { detail }), { linuxLite: true, observe: true, projection: 'hostResources' }),
+  withPolicy(taskTool('get_host_resources', 'Read host hardware, ready Agents and local ordinary, Fusion main and Worker activity. Historical task occupancy is evidence to verify. Set detail=true for installed models and skills. Optional model focuses recent_inference on matching evidence. Only model confirms an actual ID, requested_model alone is unverified.', { detail, model:text(180) }), { linuxLite: true, observe: true, projection: 'hostResources' }),
   withPolicy(taskTool('list_cluster_overview', 'Collect cross-node resource diagnostics with explicit live probes. Use list_nodes for target selection and get_host_resources for one computer.', { detail }), { linuxLite: true, observe: true }),
   withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or select a work item by work_id. The Hub routes indexed IDs and requires target when no route is known. Use wait_ms to wait for delivery or a blocker. The view separates work status and phase from the run status. Set detail=true for native evidence.',
     { run_id: operation.operation_id, project_path: text(1024), work_id: operation.operation_id, detail,
       wait_ms: integer(0, FUSION_STATUS_WAIT_MS) }), { observe: true }),
-  taskTool('fusion_submit', 'Submit a goal to Fusion. Supply project_path to find or create a workbench, or run_id to use its main session. Pass work_id alone to resume the same work. The receipt links to fusion_status for results.', {
+  taskTool('fusion_submit', 'Submit a prompt to Fusion. Supply project_path to find or create a workbench, run_id to use its main session, or work_id to continue the same work. The receipt links to fusion_status for results.', {
     run_id: operation.operation_id, work_id: operation.operation_id, project_path: text(1024),
     prompt: text(), title: text(80), app: { ...text(50), description: 'Require this main controller. Omit to resume a matching bound session or automatically select a ready controller with matching settings.' },
     preferred_app: { ...text(50), description: 'Soft controller preference without app. A matching bound session takes precedence.' },
@@ -220,9 +223,9 @@ export const definitions=[
   withPolicy(tool('patch_file','Replace one exact text occurrence in an existing UTF-8 file up to 8 MiB. Read the relevant lines with read_file and pass its whole-file SHA-256. old_text must appear exactly once, including whitespace and line endings. Pass an empty new_text to delete the match.', {
     ...file, old_text: text(131072), new_text: taskOptional(131072), expected_sha256: sha256, ...operation,
   },mutation), { host: true, workspaceFile: true }),
-  withPolicy(taskTool('transfer_file','Copy a binary file through the existing authorized Hub connection. Call on the receiving Relay. Supply source_computer_id, source_path and destination_path; The destination parent directory must already exist; For replacement, expected_sha256 is the SHA-256 of the current destination file. The source digest is verified separately. Check progress with operation_status.',
+  withPolicy(taskTool('transfer_file','Copy a binary file through the existing authorized Hub connection. Call on the receiving Relay. Supply source_computer_id, source_path and destination_path. New files create missing destination parents unless create_parents=false. For replacement, expected_sha256 is the SHA-256 of the current destination file. The source digest is verified separately. Check progress with operation_status.',
     { source_computer_id: { type: 'string', pattern: '^[a-f0-9]{16}$' },
-      source_path: text(2048), destination_path: text(2048), expected_sha256: { ...sha256,
+      source_path: text(2048), destination_path: text(2048), create_parents: {type:'boolean',default:true}, expected_sha256: { ...sha256,
         description: 'SHA-256 of the current destination file for conditional replacement. Omit for a new destination. The transfer separately verifies the source digest.' }, ...operation },
     ['source_computer_id', 'source_path', 'destination_path', 'operation_id'], mutation), { host: true, transfer: true, transferIdentity: true }),
   withPolicy(taskTool('manage_transfer','Resume or cancel the original receive operation using its returned operation_id as transfer_id. Resuming reuses verified progress.',
@@ -248,7 +251,7 @@ export const definitions=[
   taskTool('read_terminal','Read an owned RD terminal. since_seq returns output appended after that sequence; tail_lines limits either the snapshot or the update.',
     { ...terminal, since_seq: integer(0, Number.MAX_SAFE_INTEGER), tail_lines: integer(1, 1000) }, ['terminal_id']),
   tool('close_terminal','Close a previously opened RD terminal.',{...terminal,...operation},mutation),
-  withPolicy(taskTool('list_app_capabilities', 'Read native readiness and task modes. Select app to inspect one driver. Supply project_path to resolve an authorized workspace on this target. Set detail=true for native action evidence.',
+  withPolicy(taskTool('list_app_capabilities', 'Read native readiness and task modes. Select app to see recent inference. include_models distinguishes observed results from catalog entries. Supply project_path to resolve an authorized workspace on this target. Set detail=true for native action evidence.',
     { detail, app: sess.app, if_version: versionCondition,
       project_path: taskInput.project_path, include_models: { type: 'boolean', description: 'Read the selected app’s native model catalog. Requires app.' },
       settings_check: { type: 'object', additionalProperties: false, minProperties: 1,
@@ -420,7 +423,16 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
     const value=args[name];
     if(value===undefined&&!def.inputSchema.required.includes(name))continue;
     if (phoneNames.has(def.name) && (schema.type === 'array' || schema.type === 'object')) continue;
+    if ((def.name === 'computer_act' || def.name === 'computer_observe') && name === 'image') {
+      if (typeof value !== 'boolean' && value !== 'auto') throw Error('invalid_image');
+      continue;
+    }
     if (schema.type === 'object') {
+      if (def.name === 'computer_observe' && name === 'region') {
+        try { checkArgs({name:'desktop_region',inputSchema:schema}, value); }
+        catch { throw Error('invalid_region'); }
+        continue;
+      }
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid_'+name);
       if (name === 'settings_check' && (!args.app || !Object.keys(value).length || Object.entries(value).some(([key, setting]) => {
         const field = schema.properties[key];
@@ -430,6 +442,13 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
       continue;
     }
     if (schema.type === 'array') {
+      if (def.name === 'computer_act' && name === 'steps') { validateSteps(value,checkArgs); continue; }
+      if (def.name === 'list_nodes' && name === 'targets') {
+        if (!Array.isArray(value) || value.length > schema.maxItems || value.some(target =>
+          typeof target !== 'string' || target.length < schema.items.minLength || target.length > schema.items.maxLength || target.includes('\0')))
+          throw Error('invalid_targets');
+        continue;
+      }
       if (def.name === 'gate_create' && name === 'options') {
         if (!Array.isArray(value) || !value.length || value.length > schema.maxItems
             || value.some(choice => typeof choice !== 'string' || !choice.trim() || choice.length > schema.items.maxLength

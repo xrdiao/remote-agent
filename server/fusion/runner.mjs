@@ -28,6 +28,7 @@ import { fusionState, stateOfFusionRun, fusionEvent, fusionEffect, commitFusion,
 function recordAttemptResult(attempt, result, fields, startedAt) {
   Object.assign(attempt, fields, { result: { text: result.text, completed: result.completed, error: result.error || '' },
     ...(result.workerReport && { workerReport: result.workerReport }),
+    ...(result.resultEvidence && { resultEvidence: result.resultEvidence }),
     ...(result.operationReceipt && { operationReceipt: result.operationReceipt }),
     durationMs: (fields.endedAt || Date.now()) - (startedAt || attempt.created) });
   if (attempt.nativeTerminal) delete attempt.nativeTerminal.text;
@@ -50,6 +51,7 @@ function compactWorkerResult(run, attempt) {
     changes: attempt.changes?.status?.slice(0, 400),
     error: attempt.result?.error || attempt.error,
     ...(attempt.workerReport && { worker_result: attempt.workerReport }),
+    ...(attempt.resultEvidence && { result_evidence: attempt.resultEvidence }),
     ...(task && { goal: task.goal }), ...(text.length > 3500 && { read: { action: 'read_task', taskId: attempt.taskId, attemptId: attempt.id } }),
   };
 }
@@ -638,14 +640,16 @@ export class FusionRunner {
       endedAt: result.endedAt || Date.now(), usage: result.usage || null, changes: result.changes || null }, attempt.acceptedAt);
     const task = run.tasks.find(row => row.id === attempt.taskId);
     if (task?.attemptIds.at(-1) === attempt.id) {
-      task.status = (result.integrationFailed || result.workerReport?.status === 'failed' && !result.stopped && !result.circuitOpen)
+      task.status = (result.integrationFailed || !result.completed && result.workerReport
+        && !result.stopped && !result.circuitOpen)
         ? 'retryable' : attempt.status;
     }
     const agent = task && run.agents.find(row => row.id === task.workerId);
     if (agent) agent.status = 'idle';
     fusionEvent(run, result.workerReport || !result.error || run.projectScoped && result.stopped ? 'task_result' : 'native_error',
       { workId: attempt.workId, taskId: attempt.taskId, attemptId: attempt.id,
-        ...(result.workerReport && { worker_result: result.workerReport }) }, `result:${attempt.id}`);
+        ...(result.workerReport && { worker_result: result.workerReport }),
+        ...(result.resultEvidence && { result_evidence: result.resultEvidence }) }, `result:${attempt.id}`);
     this.settleExecution(run, attempt, 'done');
     saveFusionTerminalEvent(run, attempt);
   }
@@ -661,11 +665,15 @@ export class FusionRunner {
       }
       if (outcome) {
         const report = outcome.result;
-        const success = report.status === 'succeeded' && !outcome.user_cancelled && !result.integrationFailed;
+        const missing = report.source === 'fallback' && result.completed && !result.error && !result.stopped
+          && !active.remoteObservation?.isolated_workspace;
+        const success = result.completed && !result.error && !result.stopped && !outcome.user_cancelled
+          && !result.integrationFailed && (report.status === 'succeeded' || missing && Boolean(result.text?.trim()));
         result = { ...result, workerReport: report, circuitOpen: outcome.circuit_open,
+          ...(missing && { resultEvidence: 'worker_report_missing' }),
           completed: success, stopped: outcome.user_cancelled,
-          error: success || outcome.user_cancelled ? '' : result.integrationFailed ? result.error : report.summary || 'worker_failed',
-          text: result.text || report.summary };
+          error: success || outcome.user_cancelled ? '' : result.error || (missing ? 'native_output_unavailable' : report.summary || 'worker_failed'),
+          text: result.text || (missing ? '' : report.summary) };
       }
     }
     if (!this.closed && !attempt()?.endedAt) {
@@ -954,7 +962,7 @@ export class FusionRunner {
     for (const row of unresolved) {
       if (row.kind !== 'main' || row.origin === 'events') this.schedule(row.id, true);
     }
-    if (unresolved.some(row => row.kind === 'main' && row.origin !== 'events') && !run.stopRequested) {
+    if (unresolved.some(row => row.kind === 'main' && row.origin !== 'events')) {
       await this.controller.start();
       for (const row of unresolved.filter(row => row.kind === 'main' && row.origin !== 'events'))
         await this.controller.reconcile(row);

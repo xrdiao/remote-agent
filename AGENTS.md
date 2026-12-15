@@ -2,7 +2,7 @@
 
 RallyDeck 简称 RD，原名 Remote Agent（RA）。历史资料中的 RA 与 RD 指同一项目，公开 MCP 使用 RD 名称。旧 HTTP 调用、持久目录和内部服务标识兼容已有部署。
 
-RD 为 Agent 提供跨软件、跨设备执行能力。全局执行原则以 `lib/agent-execution-principles.mjs` 为准；本文件仅记录 RD 特有约束及架构契约。
+RD 是面向 Agent 的计算与协作基础设施，提供跨软件、跨设备执行能力。以 Agent 能否可靠完成真实任务为准，在相同结果下减少调用、上下文消耗与试错。其他产品的交互方式只作参考。全局执行原则以 `lib/agent-execution-principles.mjs` 为准；本文件仅记录 RD 特有约束及架构契约。
 
 ## 工作区与授权
 

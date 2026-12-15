@@ -1,3 +1,5 @@
+import { mcpOperationUuid } from './schemas.mjs';
+
 // Retired names are advisory only. Never translate a legacy write into an execution.
 const replacements = new Map([
   ['list_agents', 'list_app_capabilities'],
@@ -20,7 +22,7 @@ export function retiredAction(action, params = {}) {
   const original = params?.operation_id ?? params?.target_operation_id;
   // Never replay caller-controlled arguments, secrets, or a former mutation.
   const task = params?.task_id;
-  const valid = value => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value);
+  const valid = value => typeof value === 'string' && mcpOperationUuid.test(value);
   const next = valid(original) ? { action: 'operation_status', params: { operation_id: original } }
     : valid(task) && replacement === 'get_task' ? { action: 'get_task', params: { task_id: task } }
     : { action: 'describe', params: { action: replacement } };

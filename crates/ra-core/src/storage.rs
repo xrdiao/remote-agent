@@ -194,6 +194,9 @@ impl Ledger {
             let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
             tx.execute_batch(
                 "CREATE INDEX IF NOT EXISTS operations_by_source ON operations(source);
+                 CREATE INDEX IF NOT EXISTS tasks_recent_inference
+                     ON tasks(device, json_extract(payload,'$.hub_event_owner'), json_extract(payload,'$.inference.at') DESC)
+                     WHERE archived=0 AND json_extract(payload,'$.inference.at') IS NOT NULL;
                  CREATE INDEX IF NOT EXISTS tasks_dispatch_active ON tasks(app, device) WHERE archived=0
                      AND state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING');"
             )?;
@@ -234,6 +237,41 @@ impl Ledger {
             return Ok(json!({"task":mcp_task_row(&row,archived)}));
         }
         Ok(json!({"task": task_view(&row, archived, auth)?}))
+    }
+
+    // Keep recent observations on their original task. Never export a task,
+    // message or provider response to the node directory.
+    pub fn recent_inference(&self, auth: Authority<'_>, app: Option<&str>) -> Result<Value> {
+        let now = timestamp();
+        let mut query = self.db.prepare_cached(
+            // Collapse repeats before transport, never before scope checks. The
+            // host still has to filter individual projects against its workspace.
+            "WITH recent AS (
+                SELECT app, id, json_extract(payload,'$.inference') AS sample,
+                       coalesce(json_extract(payload,'$.isolated_workspace.source'),json_extract(payload,'$.project')) AS project,
+                       json_extract(payload,'$.inference.at') AS observed
+                FROM tasks WHERE archived=0 AND device=?1 AND json_extract(payload,'$.hub_event_owner') IS ?2
+                  AND json_extract(payload,'$.inference.at') IS NOT NULL
+                  AND json_extract(payload,'$.inference.at') BETWEEN ?3 AND ?4
+                  AND (?5 IS NULL OR app=?5)
+                  AND (?6 IS NULL OR coalesce(json_extract(payload,'$.project_scope'),json_extract(payload,'$.project'))=?6)
+             ), ranked AS (
+                SELECT app, sample, project, observed, id, row_number() OVER (
+                    PARTITION BY app, project, coalesce(json_extract(sample,'$.model'),json_extract(sample,'$.requested_model')),
+                        (json_extract(sample,'$.model') IS NULL AND json_extract(sample,'$.state')='succeeded')
+                    ORDER BY observed DESC, json_extract(sample,'$.state')='temporarily_unavailable' DESC, id DESC
+                ) AS position FROM recent
+             )
+             SELECT app, sample, project FROM ranked WHERE position=1
+             ORDER BY observed DESC, json_extract(sample,'$.state')='temporarily_unavailable' DESC, id DESC")?;
+        let mut rows = query.query(params![auth.device_id, auth.hub_event_owner, now.saturating_sub(1_800_000),
+            now, app, auth.workspace_scope])?;
+        let mut samples = Vec::new();
+        while let Some(row) = rows.next()? {
+            let sample = parse(row.get(1)?)?;
+            samples.push(json!({"app":row.get::<_,String>(0)?, "project":row.get::<_,String>(2)?, "sample":sample}));
+        }
+        Ok(Value::Array(samples))
     }
 
     pub fn list_tasks(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
@@ -356,7 +394,23 @@ impl Ledger {
 
     pub fn operation_status(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
         let request = string(args, "client_request_id");
-        let row = self.operation_status_row(auth, args)?;
+        let mut row = self.operation_status_row(auth, args)?;
+        // A lost stop reply cannot prove the command was acknowledged. The exact
+        // bound task can still prove cancellation. Preserve the transport receipt.
+        if row["name"] == "cancel_task" && row["state"] == "UNKNOWN" && row["error"] == "stop_unknown" {
+            if let Some(id) = string(&row, "task_id") {
+                if let Ok((task, _)) = row_task(&self.db, auth, id) {
+                    if task["state"] == "CANCELLED" && task["worker_native_state"] == "CANCELLED"
+                        && row["id"].is_string() && task["cancel_operation_id"] == row["id"]
+                        && task["task_id"] == row["task_id"] {
+                        row["original_receipt"] = json!({"state":"UNKNOWN","error":"stop_unknown"});
+                        row["state"] = json!("CANCELLED");
+                        row["result"] = mcp_task_row(&task, false);
+                        row.as_object_mut().unwrap().remove("error");
+                    }
+                }
+            }
+        }
         if args["mcp_v3"] == true {
             let mut output = json!({"operation":mcp_operation_row(&row)});
             if let Some(id) = string(&row,"task_id") {

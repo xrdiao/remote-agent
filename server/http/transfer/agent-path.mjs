@@ -29,7 +29,7 @@ export function agentPath(input) {
   return { root, relative };
 }
 
-export function openAgentParent({ root, relative }, expectedParent) {
+export function openAgentParent({ root, relative }, expectedParent, create = false) {
   if (workspaceRoot() !== root) throw transferError('workspace_root_changed');
   let fd, next;
   try {
@@ -37,8 +37,19 @@ export function openAgentParent({ root, relative }, expectedParent) {
     const parts = relative.split('/');
     if (!parts.every(validName)) throw transferError('relative_path_required');
     const name = parts.pop();
+    let current = root;
     for (const segment of parts) {
-      next = fs.openSync(`/proc/self/fd/${fd}/${segment}`, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      const anchor = '/proc/self/fd/' + fd;
+      const child = anchor + '/' + segment;
+      try { next = fs.openSync(child, O_RDONLY | O_DIRECTORY | O_NOFOLLOW); }
+      catch (error) {
+        if (error.code !== 'ENOENT' || !create || expectedParent) throw error;
+        if (fs.realpathSync(anchor) !== current) throw transferError('workspace_path_changed');
+        try { fs.mkdirSync(child, { mode: 0o700 }); }
+        catch (mkdirError) { if (mkdirError.code !== 'EEXIST') throw mkdirError; }
+        next = fs.openSync(child, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      }
+      current = path.join(current, segment);
       fs.closeSync(fd);
       fd = next;
     }

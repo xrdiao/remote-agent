@@ -2,7 +2,8 @@ import { EventEmitter, once } from 'node:events';
 import { expandSessionId, sessionIdSchema } from '../integrations/ra-mcp/session-id.mjs';
 import { hubDigest, hubPacket } from './protocol.mjs';
 
-export const mailboxEvent = 'agent_mailbox_changed';
+export const mailboxMessageEvent = 'mailbox.message';
+export const isPrivateMailboxEvent = event => event.type === mailboxMessageEvent || event.type === 'agent_mailbox_changed';
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
 const id = { type: 'string', pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' };
 const session_key = { type: 'string', pattern: '^[0-9a-f]{64}$',
@@ -22,7 +23,8 @@ const contract = (description, properties, required, examples, conditions = {}) 
 export const mailboxContracts = {
   register_agent: contract('Opt in a communication session with a self-declared computer_id, app and name. Mailbox creation requires an explicit registration. Renew or recover with the original session_key and a fresh client_request_id, including after the 30-minute active window. Explicit retirement requires update_agent to reactivate.',
     { session_key, client_request_id, computer_id: { type: 'string', pattern: '^[0-9a-f]{16}$' },
-      app: text(80), name: text(100), native_session_id: sessionIdSchema },
+      app: text(80), name: text(100), native_session_id: { ...sessionIdSchema,
+        description: 'Optional self-declared graph association. Grants no native execution authority.' } },
     ['session_key','client_request_id'],
     example('Replace the sample key with 32 random bytes and use your authorized computer ID',
       { session_key: sampleKey, client_request_id: 'register-1', computer_id: '0123456789abcdef', app: 'codex', name: 'Analysis session' })),
@@ -32,7 +34,7 @@ export const mailboxContracts = {
   update_agent: contract('Rename, activate, mark offline, or retire your session. A retired session keeps its history and stops accepting new messages until activated.',
     { ...write, name: text(100), status: { type: 'string', enum: ['active','offline','retired'] } }, requiredWrite,
     example('Rename your own session', { ...sampleAuth, client_request_id: 'rename-1', name: 'Analysis follow-up' })),
-  send_agent_message: contract('Send text to to_agent_id or reply with reply_to_message_id alone. Stored messages do not execute or wake an app.',
+  send_agent_message: contract('Send text to to_agent_id or reply with reply_to_message_id alone. Authorized recipients can subscribe to mailbox.message reminders. The message body stays in the mailbox and sending does not start a native turn.',
     { ...write, to_agent_id: id, body: text(4000), reply_to_message_id: id }, [...requiredWrite,'body'],
     example('Send ordinary text to a recipient discovered by list_agent_sessions',
       { ...sampleAuth, to_agent_id: '00000000-0000-4000-8000-000000000002', client_request_id: 'send-1', body: 'The review is available.' }),
@@ -47,7 +49,7 @@ export const mailboxContracts = {
       message_id: '00000000-0000-4000-8000-000000000003', state: 'read' })),
 };
 
-export function createAgentMailboxDispatch(store, notify) {
+export function createAgentMailboxDispatch(store, events, notify) {
   const wake = new EventEmitter().setMaxListeners(0);
 
   async function readInbox(read, agent, waitMs, { authorized, signal }) {
@@ -61,6 +63,7 @@ export function createAgentMailboxDispatch(store, notify) {
       const change = once(wake, agent, { signal: waiter }).catch(() => {});
       try {
         const page = await read();
+        if (!authorized() || signal?.aborted) return { error: 'authentication_required' };
         if (page.error || page.messages?.length) return page;
         await change;
       } finally { cancel.abort(); }
@@ -89,10 +92,13 @@ export function createAgentMailboxDispatch(store, notify) {
       const read = () => store.agentMailbox(actor.id, action, { ...input, session_digest: hubDigest(session_key) });
       const data = wait_ms > 0 ? await readInbox(read, input.agent_id, wait_ms, options) : await read();
       if (data.changed) {
-        if (action === 'send_agent_message') wake.emit(data.result.to_agent_id);
+        if (data.event) {
+          wake.emit(data.result.to_agent_id);
+          events.publish(data.event);
+        }
         notify?.();
       }
-      if (!authorized()) return hubPacket({ error: 'authentication_required' });
+      if (!authorized() || options.signal?.aborted) return hubPacket({ error: 'authentication_required' });
       const result = data.result ?? data;
       if (action === 'register_agent' || action === 'update_agent')
         return hubPacket({ ...result, identity_source: 'self_declared' });

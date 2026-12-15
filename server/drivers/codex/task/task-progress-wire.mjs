@@ -1,3 +1,23 @@
+export function codexTaskReply(turn, user, allowPlan = false) {
+  const start = turn?.items?.indexOf(user);
+  if (start == null || start < 0) return;
+  const end = turn.items.findIndex((item, index) => index > start && item.type === 'userMessage');
+  const items = turn.items.slice(start + 1, end < 0 ? undefined : end);
+  return items.findLast(item => item.type === 'agentMessage' && item.text?.trim())
+    ?? (allowPlan ? items.findLast(item => item.type === 'plan' && item.text?.trim()) : undefined);
+}
+
+export function codexTaskOutput(text, keepWorkerReport) {
+  const limit = 16000;
+  if (text.length <= limit) return text;
+  const trimmed = text.trimEnd();
+  if (trimmed.length <= limit) return trimmed;
+  const omission = '\n[…]\n';
+  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1);
+  const report = keepWorkerReport && lastLine.startsWith('RA_WORKER_RESULT ') && lastLine.length <= 8192 ? lastLine : '';
+  return text.slice(0, limit - omission.length - report.length).toWellFormed() + omission + report;
+}
+
 export function normalizeLegacyProgress(state) {
   return {available:state.available,busy:state.busy,waiting:state.waiting,text:state.last_reply,
     confirmedCompletion:state.can_confirm_completion,confirmedFailure:state.can_confirm_failure,error:state.native_error,nativeQueued:state.native_queued,confirmedCancellation:state.can_confirm_cancellation,

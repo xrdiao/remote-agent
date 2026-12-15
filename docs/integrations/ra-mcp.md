@@ -106,7 +106,7 @@ Hub 机主通过本地管理接口开启机主登记窗口，再在终端核对�
 
 Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由索引的任务和回执可以用原 ID 自动寻址。目录已经满足选机条件时，可以直接执行目标动作。只有需要原生模型或细节时才调用能力查询。按 `client_request_id` 查回执时优先沿用原目标，恢复调用见 `next_call`。带目标的 `describe` 按当前授权和 Relay 公布的动作生成示例。`list_app_capabilities` 可按 `app` 查看选定软件，按需读取 `include_models:true`。配置信息和已观测可用性分别标注。只读令牌的目录与示例使用只读 scope。
 
-跨机二进制传输要求源、目标连接同一 Hub 并满足各自的文件授权。数据通道使用目标绑定票据、分块校验和持久上传进度。调用 Hub 的 `transfer_file` 时，顶层 `target` 是接收节点，`params` 包含 `source_computer_id`、`source_path`、`destination_path` 和 `client_request_id`。源机按自己的配对工作区检查读取，接收节点按其工作区检查落盘。覆盖已有文件须传目标原始 `expected_sha256`。
+跨机二进制传输要求源、目标连接同一 Hub 并满足各自的文件授权。数据通道使用目标绑定票据、分块校验和持久上传进度。调用 Hub 的 `transfer_file` 时，顶层 `target` 是接收节点，`params` 包含 `source_computer_id`、`source_path`、`destination_path` 和 `client_request_id`。源机按自己的配对工作区检查读取，接收节点按其工作区检查落盘。新文件默认在授权根内逐级创建缺失的接收目录。若要在目录缺失时直接报告错误，传 `create_parents:false`。覆盖已有文件须传目标原始 `expected_sha256`，覆盖模式不会补建目录。源端探测成功并建立写入回执后才会创建目录，后续中断可能留下空目录。续传绑定已打开的目标目录，目录被替换时需核对原操作。
 
 传输文件保持在机器间通道。启动回执的 `next_call` 沿原 `operation_id` 等待变化。进度、终态和完成后的 SHA-256 都在 `current_transfer`，原路径与配对身份按需用 `detail:true` 读取。暂停后将原 `operation_id` 作为 `transfer_id` 并调用 `manage_transfer(action="resume")`。取消使用 `manage_transfer(action="cancel")`。两者都以各自的 `client_request_id` 防止重复控制，底层复用原分片检查点。候选的 descriptor-relative 安全发布实现在 Linux，其他平台返回 `transfer_platform_unsupported`。原有 PWA 传送沿其各自的平台实现。
 
@@ -117,6 +117,110 @@ Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由�
 参数错误会附 `required_fields`、`allowed_fields` 和适用的 `field_rules`。可据此直接修改原请求。条件必填项在 `describe` 的 `conditions` 里列出。
 
 `list_files` 的 `limit` 默认 128，可指定 1–512。如果 `create_file` 返回 `parent_not_found`，按 `next_call` 使用 `create_parents:true` 可在授权根内创建缺失目录并排他创建文件。成功打开的 `open_terminal` 回执包含 `terminal_id` 和终端的 `pid`、`cwd`、`cols`、`rows`。
+
+## dev 的最短执行路径
+
+1. Hub 调用 `rd_read`，例如 `{"action":"list_nodes","params":{"dispatchable":true,"app":"opencode"}}`。省略 app 可取全部可派发应用。筛选同时检查在线、控制权限、原生就绪、任务能力和确认余量。普通概览只显示决策所需的应用和 GPU 摘要。`available` 为 0 表示无可用槽位，null 表示未知。要核对物理余量、授权上限和版本，带 target 或 detail。刚连接或快照过期时，Hub 为可派发筛选按需探测，部分查询失败请查看 `partial` 和 `issues`。
+2. 选定节点后，顶层 target 配合 `submit_task`，参数给 app、project_path、prompt 和稳定的 client_request_id。需要选型号时用 `list_app_capabilities` 指定 app 和 include_models。AGY 的 model 与 effort 分开传。
+3. 跟随 next_call。已索引的 task_id 或 operation_id 可省 target。保留原请求键、目标和游标。事件拉取推进 cursor，处理完成后再 ACK。UNKNOWN 查询原操作。普通任务遇到 awaiting_review 时用 read_task_output 核对，缺报告不自动重试。终态若给出 verify_included_output，直接核对 output_preview.preview。正文超过 1,536 个 UTF-8 字节时按返回的 read_task_output 调用读取。运行中 get_task 的默认版本忽略普通进度刷新，正文变化用 read_task_output 自己的 if_version。上游暂时退避时仍为 RUNNING，waiting_reason 可能是 native_model_unavailable_retry 或 native_provider_retry，此时可等待原任务或主动取消。
+4. 与任务 Worker 通信用 mail_send 和 mail_wait，收件地址用 task 或 work。独立会话使用下述 Hub 邮箱，省略顶层 target。read_inbox 按 after_cursor 与 wait_ms 增量等待。支持事件的宿主可订阅 mailbox.message，提醒本身不确认已读。见 [执行架构](../architecture/agent-first.md)。
+
+### 选择最近成功执行过的模型
+
+普通派发用 `dispatchable:true`。它确认调用权限、运行时、创建任务能力和当前空位。需要近期原生结果时，可直接调用一次 `rd_read`。
+
+```json
+{"action":"list_nodes","params":{"app":"opencode","verified_only":true}}
+```
+
+要精确匹配模型，传 `{"action":"list_nodes","params":{"app":"opencode","model":"opencode/big-pickle"}}`。指定 model 自动要求近期成功和可用槽位。两种筛选都不会发送试探性提示词。检查 `partial` 和 `issues`，空列表也可能意味着没有可见的近期证据。首次使用按普通条件选择，用真实任务积累证据。
+
+`applications` 是节点的唯一应用列表。指定节点并传 `fresh:true` 可更新 Hub 目录，完整主机详情用 `get_host_resources` 和 `detail:true`。指定节点后，`list_app_capabilities` 配合 `app` 和 `include_models:true` 可看各模型的 `inference`。应用级字段表示最近一次观测，单个模型退避不影响同一应用下其他模型。成功记录有效 30 分钟，暂不可用提示显示 5 分钟，用户请求的模型名只作 `requested_model` 记录。只有原生报告的 `model` 能匹配精确筛选。任务详情保留当时的观测。近期成功不能保证下一次的认证、配额或服务状态。
+
+当严格筛选没有命中时，先看 `excluded` 的节点计数。若出现 `issues`，优先核对其中的探测错误。命中时省去排除统计。
+
+| 原因 | 后续处理 |
+|---|---|
+| `no_verified_result` | 当前范围内无近期成功证据。首次使用可以按普通派发条件选节点。 |
+| `model_unconfirmed` | 对该型号的请求成功，但原生回执缺少实际型号。只关心执行器时用 verified_only，必须精确匹配时保留 model。 |
+| `temporarily_unavailable` | 观察到提供商退避或失败。可换型号或稍后再查，已提交的任务仍按原 ID 跟踪。 |
+| `no_confirmed_slot`、`no_ready_app` | 分别检查席位、任务能力和运行状态。 |
+| `offline`、`no_control`、`unobserved` | 核对连接、控制权限或探测结果。 |
+
+只查某台机器的型号证据，可给 `get_host_resources` 传 `model`。它只筛选 `recent_inference`，保留主机信息。精确查询在摘要截断前查找，普通摘要最多 12 条。
+
+### 让 Agent 操作桌面
+
+在 Hub 调用时把 `target` 放在 `action` 同级。直连本机 Relay 时省略它。桌面是 Relay 所在的整个交互会话，可能包含工作目录以外的内容。请使用有控制权限的专用桌面，避免与人或其他自动化同时输入。只读授权可用 `computer_observe` 的 `view=status` 查看环境支持情况，无法取得画面或发送输入。
+
+1. 用 `rd_read` 观察。返回一张 JPEG 附件和 `screen` 元数据。图片以左上角为 (0,0)，按返回的宽高选点。默认最长边 1280，允许 320 到 2048，RD 负责还原原生坐标。
+
+```json
+{"target":"lihe","action":"computer_observe","params":{"max_edge":960}}
+```
+
+2. 使用 `rd_control` 操作并直接读取新画面。把示例中的 `view_id` 换成上一步返回的值，坐标换成实际输入框的位置，为每个新意图指定唯一请求 ID。
+
+```json
+{"target":"lihe","action":"computer_act","params":{"view_id":"960-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","client_request_id":"edit-field-01","steps":[{"action":"click","x":120,"y":80},{"action":"key","key":"ctrl+a"},{"action":"type","text":"RallyDeck"}]}}
+```
+
+也支持 move、drag、scroll 和 wait。每批 1 到 16 步，等待和拖拽合计最多 5 秒，文本合计最多 2048 个 UTF-16 单元。用 `describe` 查询步骤字段。默认末步后等 150 ms 再截图，可用 `after_ms` 调整，`image=false` 只回新画面的元数据。看见新画面再判断应用是否完成，`completed` 只统计送出的步骤。
+
+- 观察时带上相同的 `max_edge` 和上次的 `frame_id` 作为 `if_frame`，画面未变时只回元数据。操作时传 `if_frame` 会要求输入前像素一致，闪烁的光标也可能触发拒绝。默认仅检查视图身份和批次开始时的焦点。打开新窗口、切换应用等操作建议单独成批。
+- 同一请求重放只取回执。遇到 UNKNOWN，沿用原操作身份查询 `operation_status` 并重新观察桌面。部分输入无法回滚。若 `capture_error` 存在，只补做观察。
+- 需 Python 3 和 Pillow，可用 `RD_COMPUTER_PYTHON` 指定解释器。Linux X11 需要 Pillow XCB 和 XTest，中文等键盘布局之外的文字还需要 xdotool，这类输入每批最多 256 字符。Windows 使用交互会话的 Win32 输入，受系统权限及桌面隔离限制。Wayland 和无图形会话明确返回不可用。Linux Lite 不提供此功能。
+
+#### 让 RD 直接处理连续界面变化
+
+推荐先用 `rd_read` 请求 `{"action":"computer_observe","params":{"view":"active","image":"auto"}}`。Hub 调用还要提供顶层 target。RD 优先返回像素坐标、控件名称、角色和可操作引用。能用控件回答时跳过截图，此时没有 frame_id。控件信息不可用或列表截断时附图。需要检查小图标、遮挡和排版时用 `image=true`。只允许文字结果时用 `image=false`。
+
+下面的 `rd_control` 示例在同一个窗口内填写、保存、等待新按钮出现、打开结果并确认标题。用实际视图和界面文字替换示例值。
+
+```json
+{
+  "target":"lihe",
+  "action":"computer_act",
+  "params":{
+    "view_id":"1280a-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "client_request_id":"draft-01",
+    "image":"auto",
+    "steps":[
+      {"action":"fill","name":"Note","text":"Example"},
+      {"action":"activate","name":"Save draft"},
+      {"action":"activate","name":"Open draft","timeout_ms":2000}
+    ],
+    "wait_for":"Opened Example"
+  }
+}
+```
+
+- 名称精确匹配当前视图内唯一、可用的控件。可传 role 消歧，仍有多个候选时使用下方的 ref。普通步骤会在整批开始前预检，带正数 timeout_ms 的目标到达该步才查找并等待。等待额度与 wait 步骤、拖拽合计最多 5000 ms。最外层 wait_for 单独确认最终结果。
+- `fill` 替换标记为 editable 的字段。Linux 优先使用可编辑文本接口，未提供该接口时先确认焦点再使用键盘。写后在本机核对内容，无法确认时停止后续步骤并按 UNKNOWN 处理。密码字段不在支持范围内。Windows 目前仍用传统子控件、坐标和按键。
+- 匹配失败时查看 result.completed 和从零开始的 result.step_index。自动模式可能随错误附上当前画面，供重新选点。已执行步骤不会回滚，原请求重放不会重做操作。只有确认前序结果后才为剩余动作创建新请求。窗口或焦点改变时先重新观察。
+
+#### 使用可见控件的临时引用
+
+文字表单可以先用 `rd_read` 读取活动窗口和控件。只需控件时指定 `image=false`。初次接触未知应用时保留图片，便于在应用未提供控件时直接按图操作。
+
+```json
+{"target":"lihe","action":"computer_observe","params":{"view":"active","elements":true,"image":false}}
+```
+
+在 `screen.elements` 中找到输入框和按钮。控件包含角色、名称和图中中心坐标，可操作控件另带 `ref`。仅将真实返回的 `view_id` 和 `ref` 传回同一目标。以下 `rd_control` 示例展示一次输入、保存和确认。
+
+```json
+{"target":"lihe","action":"computer_act","params":{"view_id":"1280a-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","client_request_id":"save-note-01","steps":[{"action":"activate","ref":"aaaaaaaaaaaaaaaa"},{"action":"type","text":"RallyDeck"},{"action":"activate","ref":"bbbbbbbbbbbbbbbb"}],"wait_for":"Saved","wait_ms":2000,"image":false}}
+```
+
+- `activate` 重新核对控件位置、角色、名称和可用性后点击其中心。它仍受窗口遮挡影响。切换应用或打开弹窗后，使用回图中的新视图。若控件失效，依据回执中的已完成步数重新观察。
+- `wait_for` 精确匹配当前可见控件名称，默认等 2500 ms。只传 `wait_ms` 时等待像素变化，基准为 `if_frame` 或首帧。两种等待最多 5000 ms，可用于观察或操作。启用等待时默认立即开始检查。检查 `screen.wait` 的 matched、timeout 或 unavailable。超时不代表输入失败，不要直接重发。动画也会改变像素，验证保存等结果时应选用保存后才出现的名称。
+- `view=active` 截取前台窗口的可见矩形。小目标可用 `region` 指定上次预览图里的 x、y、width、height，保持相同的 view 和 max_edge。RD 取出该范围的原始像素，按最长边上限返回。后续坐标相对新图左上角，直接用新 `view_id` 操作。
+- Linux 通过 pyatspi 和当前会话的 AT-SPI 查询可见控件。Windows 仅尝试读取传统 Win32 子控件。每次最多返回 32 项。遇到 `elements_status=none_observed` 或 `unavailable` 时使用图片，无法据此认定页面中没有目标。
+
+### 从新会话接手
+
+Hub 的 `{"action":"list_tasks"}` 只查询本调用者的工作，按节点各取 5 条。已确认空的节点计入 empty_nodes，离线、失败、未完成和有后续页的节点单列。用各节点的 next_call 翻页。指定 app、state、order=ledger 或 include_capacity 可展开对应范围。路径、版本条件、详情、游标和超过 10 条的页需指定顶层 target。已知任务 ID 时可直接读 get_task。
 
 ## Hub Agent 通信
 

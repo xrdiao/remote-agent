@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createHubAdmin, mobileDigest } from './mobile-admin.mjs';
 import { publicHubEvent } from './events.mjs';
-import { mailboxEvent } from './agent-mailbox.mjs';
+import { isPrivateMailboxEvent } from './agent-mailbox.mjs';
 import { channelNoticeEvent } from './channel-notices.mjs';
 import { MOBILE_BLOCK, MOBILE_CHANNELS, MOBILE_SOCKET_SIZE, mobilePath, mobileSocketData, mobileDisplayCommand, mobileRequestHeaders,
   mobileResponseHeaders } from './mobile-protocol.mjs';
@@ -143,7 +143,7 @@ export function createMobileGateway({ issuer, store, connection, deviceList, cha
       clearTimeout(timer);
       const visible = event => {
         const actor = store.principal(verified.admin.id);
-        return event.type !== mailboxEvent && event.type !== channelNoticeEvent && actor && !authorizeNode(actor, store.computer(event.computer_id), 'read',
+        return !isPrivateMailboxEvent(event) && event.type !== channelNoticeEvent && actor && !authorizeNode(actor, store.computer(event.computer_id), 'read',
           { historical: true, sourceKey: event.source_key });
       };
       const push = event => {

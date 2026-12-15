@@ -8,7 +8,7 @@ export function createMessageID() {
   const now = Date.now();
   messageSequence = now === lastMessageTime ? messageSequence + 1 : 1;
   lastMessageTime = now;
-  // OpenCode 1.15.5 orders messages by its 48-bit timestamp/counter prefix.
+  // Native ascending message IDs carry a 48-bit timestamp/counter prefix.
   const prefix = BigInt.asUintN(48, BigInt(now) * 0x1000n + BigInt(messageSequence));
   return 'msg_' + prefix.toString(16).padStart(12, '0') + crypto.randomBytes(7).toString('hex');
 }

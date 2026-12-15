@@ -1,6 +1,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { routeChannelText } from '../../server/channels/routing.mjs';
 import { ConversationGateway } from '../../server/channels/gateway.mjs';
 
 const binding = { owner: 'owner', target: 'old-node', app: 'codex',
@@ -13,7 +14,7 @@ function fixture(state = {}, options = {}) {
   const call = async (action, params, target) => {
     calls.push({ action, params, target });
     if (action === 'list_nodes') return { nodes: [{ alias: '远程', computer_id: 'new-node',
-      ready_apps: ['claude'], effective_access: 'control' }] };
+      applications: [{app:'claude',available:2}], capability_state:'observed', effective_access: 'control' }] };
     if (action === 'list_sessions') return { sessions: [{ app: 'claude', title: '计划',
       workspace: '/second', session_id: 'canonical-session' }] };
     if (action === 'submit_task') {
@@ -162,4 +163,15 @@ test('event gap and removed subscription reconcile real terminal state and retry
   await resumed.pump();
   assert.deepEqual(f.saved().cleanup, []);
   assert.equal(f.sent.filter(row => row.kind === 'task').length, 1);
+});
+
+test('channel switching uses the MCP application list and preserves unknown readiness', async () => {
+  const node = {alias:'remote',computer_id:'new-node',effective_access:'control',capability_state:'observed'};
+  const select = () => routeChannelText(async () => ({nodes:[node]}),'用 remote 的 Claude，测试',binding,binding,'route-1');
+  await assert.rejects(select(), /无法创建任务/);
+  node.applications = [{app:'claude',can_create_task:false}];
+  await assert.rejects(select(), /无法创建任务/);
+  node.capability_state = 'unknown';
+  delete node.applications;
+  assert.equal((await select()).binding.target, 'new-node');
 });

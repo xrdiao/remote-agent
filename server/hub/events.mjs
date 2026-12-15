@@ -31,7 +31,7 @@ export function createHubEventBus({ journal }) {
   const notify = event => { for (const listener of listeners) { try { listener(event); } catch {} } };
   const publish = event => { notify(event); wake(); };
   return {
-    wake, get epoch() { return journal.epoch(); }, replay,
+    wake, publish, get epoch() { return journal.epoch(); }, replay,
     get cursor() { return journal.sequence(); },
     get oldest() { return journal.oldest(); },
     offset: (node, key) => journal.offset(node, key),

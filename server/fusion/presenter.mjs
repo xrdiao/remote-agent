@@ -180,12 +180,13 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
   const latest = index('attempts', 'taskId');
   const assignments = index('assignments', 'taskId');
   const selected = run.tasks.filter(task => workIds.has(task.workId));
-  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait, peerCalls, permissions, nativePermissions, remoteObservation, remoteTaskId, operationReceipt, workerReport, nativeTerminal }) => ({
+  const attemptView = ({ id, status, submission, sessionRoute, bindingId, native, acceptedAt, endedAt, durationMs, result, error, capacityWait, peerCalls, permissions, nativePermissions, remoteObservation, remoteTaskId, operationReceipt, workerReport, nativeTerminal, resultEvidence }) => ({
     id, status, submission, session_route: sessionRoute, binding_id: bindingId, native, accepted_at: acceptedAt,
     ended_at: endedAt, duration_ms: durationMs, result, error, capacity_wait: capacityWait, ...(permissions && { permissions }), ...(nativePermissions && { native_permissions: nativePermissions }), ...(peerCalls && { peer_calls: peerCalls }),
     ...(remoteTaskId && { target_task_id: remoteTaskId }), ...(remoteObservation && { task_observation: remoteObservation }),
     ...(operationReceipt && { operation_receipt: operationReceipt }),
     ...(workerReport && { worker_result: workerReport }),
+    ...(resultEvidence && { result_evidence: resultEvidence }),
     ...(nativeTerminal && { native_terminal: {
       completed: nativeTerminal.completed, stopped: nativeTerminal.stopped, error: nativeTerminal.error,
     } }),
@@ -198,6 +199,7 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
     return { id: task.id, work_id: task.workId, worker_id: task.workerId, role: 'worker', goal: task.goal, status: task.status,
       app, attempt_id: attempt?.id,
       ...(attempt?.workerReport && { worker_result: attempt.workerReport }),
+      ...(attempt?.resultEvidence && { result_evidence: attempt.resultEvidence }),
       ...(attempt?.nativeTerminal && { native_terminal: {
         completed: attempt.nativeTerminal.completed, stopped: attempt.nativeTerminal.stopped, error: attempt.nativeTerminal.error,
       } }),

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { dispatchAvailability, modelAvailability } from '../../agents/executor-availability.mjs';
 import { agentReadiness } from './capability-query.mjs';
 import { constants } from 'node:fs';
 import { computerId, computerName, readConfig } from '../../../lib/auth.mjs';
@@ -118,9 +119,7 @@ async function applicationSnapshot(id) {
     occupancy.historical.expired_unconfirmed += capacity.isolated.filter(row => row.source === 'mcp' && row.expired).length;
     const entry = catalog.apps[app];
     const readiness = entry ? agentReadiness(entry) : { app, ready: null, can_create_task: null };
-    const dispatchable = readiness.can_create_task === false || readiness.ready === false ? false
-      : readiness.can_create_task === true && readiness.ready === true && Number.isInteger(capacity.available)
-        ? capacity.available > 0 : null;
+    const dispatchable = dispatchAvailability(readiness, capacity);
     return { ...readiness, dispatchable, limit: capacity.limit,
       in_use: capacity.inUse, available: capacity.available, active_tasks: new Set(capacity.holders.flat()
         .filter(row => row.taskId || row.attemptId).map(row => row.taskId || row.attemptId)).size, complete: capacity.complete };
@@ -129,14 +128,18 @@ async function applicationSnapshot(id) {
     waiting: rows.filter(row => row.waiting).length, source: 'native_overview', partial: catalog.partial || !overview } };
 }
 
-export async function nativeModelCatalog(app, provider = getFusionProvider, signal = AbortSignal.timeout(2000)) {
-  const rows = await within(() => provider(app)?.resourceModels?.(workspaceAllowsSession), signal);
+export async function nativeModelCatalog(app, provider = getFusionProvider, signal) {
+  const driver = provider(app);
+  const rows = await within(() => !signal && driver?.explicitResourceModels
+    ? driver.explicitResourceModels() : driver?.resourceModels?.(workspaceAllowsSession),
+    signal ?? AbortSignal.timeout(driver?.explicitResourceModels ? 10500 : 2000));
   const models = new Map();
   for (const row of rows || []) {
     const id = short(row?.id || row?.value);
-    if (id && !models.has(id)) models.set(id, { id, name: short(row.label || row.name) || id });
+    if (id && !models.has(id)) models.set(id, { id, name: short(row.label || row.name) || id,
+      ...(Array.isArray(row.efforts) && row.efforts.length && { efforts: row.efforts.slice(0,12) }) });
   }
-  return { app, source: models.size ? 'native' : 'unobserved', count: models.size, items: [...models.values()].slice(0, 12) };
+  return { app, source: models.size ? 'native' : 'unobserved', count: models.size, items: [...models.values()] };
 }
 
 export function createHostResourceReader({ hardware = readHardware, applications = applicationSnapshot,
@@ -156,9 +159,7 @@ export function createHostResourceReader({ hardware = readHardware, applications
     const agents = software.agents.map(agent => {
       const counts = byApp.get(agent.app);
       if (!counts) return agent;
-      const dispatchable = agent.can_create_task === false || agent.ready === false ? false
-        : agent.can_create_task === true && agent.ready === true && counts.caller_complete
-          ? counts.remaining_slots > 0 : null;
+      const dispatchable = dispatchAvailability(agent, counts);
       return { ...agent, ...counts, available: counts.remaining_slots, dispatchable };
     });
     const { occupancy: snapshot, ...observed } = software;
@@ -176,7 +177,7 @@ export function createHostResourceReader({ hardware = readHardware, applications
       historical: { ...occupancy.historical, source: 'cached_task_ledger', verification_required: true },
       partial: [occupancy.ordinary, occupancy.fusion_main, occupancy.fusion_workers].some(row => !row.complete) };
     return { ...identity(), hardware, ...observed, agents, ...(dispatch_activity && { dispatch_activity }),
-      ...(!summary && { models, skills }) };
+      ...(!summary && { models:models.map(row => modelAvailability(row, byApp.get(row.app)?.recent_inference)), skills }) };
   };
 }
 

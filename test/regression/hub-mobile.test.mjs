@@ -407,11 +407,18 @@ test('Hub advertises mobile capability independently of file transfers and expos
 
   const assistant = await phone(hub);
   await assistant.authorize();
-  const enabled = await hub.advertise('Enabled without transfers', { mobile_proxy: 'enabled', file_transfer: false });
+  const signed = await hub.advertise('Enabled without transfers', { mobile_proxy: 'enabled', file_transfer: false }, true);
+  const enabled = signed.id;
+  const payload = { tasks: [], agents:[{app:'opencode',ready:true,recent_inference:[{state:'succeeded',model:'private'}]}] };
+  signed.ws.send(JSON.stringify({type:'node_snapshot',payload,proof:signHubFrame('node_snapshot',signed.nonce,payload,signed.keys.privateKey)}));
   const disabled = await hub.advertise('Disabled with transfers', { mobile_proxy: 'disabled', file_transfer: true });
   const unsupported = await hub.advertise('Relay without mobile capability', { file_transfer: true });
   const unrecognized = await hub.advertise('Boolean proxy capability', { mobile_proxy: true, ra_control: ['submit_task'] });
   const devices = (await assistant.admin('status')).json().devices;
+  const mobileNode = devices.find(row => row.computer_id === enabled);
+  assert.deepEqual(mobileNode.ready_apps, ['opencode']);
+  assert.equal(mobileNode.applications, undefined);
+  assert.equal(JSON.stringify(mobileNode).includes('private'), false);
   const states = [enabled, disabled, unsupported, unrecognized].map(id => devices.find(row => row.computer_id === id).pwa);
   assert.deepEqual(states, ['enabled', 'disabled', 'unsupported', 'unsupported']);
   for (const [id, error] of [[disabled, 'hub_target_control_disabled'], [unsupported, 'hub_target_proxy_unsupported'],

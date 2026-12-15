@@ -17,15 +17,16 @@ const nativeContract = (description, properties, required, examples, conditions 
 const contracts = {
   ...mailboxContracts,
   ...channelNoticeContracts,
-  list_nodes: nativeContract('Discover accessible Hub nodes and currently connected build fingerprints. Use target or params.targets for detail. Source hashes compare exact server snapshots; compare release_commit when advertised by packed releases.',
+  list_nodes: nativeContract('Discover nodes. dispatchable=true keeps only authorized apps with confirmed free slots. applications.available is usable now (null if unknown). verified_only=true requires recent successful inference and free slots. model requires a successful exact native model ID. Empty strict results include excluded counts by reason. GPU figures are snapshots. Use target, targets or detail for builds, hardware, physical_slots and authorized_limit. fresh=true needs target or targets.',
     { targets: list(boundedText(80), 32), app: boundedText(40), capability: choice('scoped_execution', 'core_task'),
-      tag: boundedText(80), online: bool, detail: bool, effective_access: choice('control','read','none'), fresh: bool }, [],
-    [{ goal: 'Find online authorized nodes', params: { online: true } }]),
-  hub_manage: nativeContract('Open an authorization enrollment window, edit node metadata, or request a policy update.',
+      tag: boundedText(80), online: bool, dispatchable: bool, verified_only: bool, model: boundedText(180), detail: bool, effective_access: choice('control','read','none'), fresh: bool }, [],
+    [{ goal: 'Find authorized executors with free slots', params: { dispatchable: true } },
+      { goal: 'Find free executors with a successful native result in the last 30 minutes', params: { verified_only: true } }]),
+  hub_manage: nativeContract('Open an authorization enrollment window, edit node metadata, or request a policy update. For set_node and request_policy supply the node as top-level target or params.target.',
     { op: choice('open_enrollment','set_node','request_policy'), kind: choice('node','agent','owner'), preset: { type:'object' },
       subject: str, client_request_id: requestId, target: str, alias: str, tags: list(str,128), inbound: choice('off','read','control'), can_control_peers: bool, peer_targets: list(str,128) },
     ['op','client_request_id'], [{ goal: 'Open a node enrollment window', params: { op:'open_enrollment', kind:'node', client_request_id:'enrollment-1', preset:{ alias:'worker', inbound:'read' } } }],
-    { allOf: [{ if:{properties:{op:{const:'open_enrollment'}}}, then:{required:['kind']} }] }),
+    { allOf: [{ if:{required:['op'],properties:{op:{const:'open_enrollment'}}}, then:{required:['kind']} }] }),
   list_event_subscriptions: nativeContract('List your current Hub event subscriptions.', {}, [], [{ goal:'Recover subscriptions',params:{} }]),
   pull_events: nativeContract('Read retained authorized events without acknowledging them.', { id: str, cursor: cursorField, wait_ms: integer(0,30000) }, ['id'],
     [{ goal:'Wait for matching events',params:{id:'<subscription ID>',wait_ms:1000} }]),
@@ -35,8 +36,10 @@ const contracts = {
     ['op','client_request_id'], [{ goal:'Subscribe to new events on one node',target:'<target from list_nodes>',params:{op:'subscribe',client_request_id:'sub-1'} },
       { goal:'Acknowledge a returned event',params:{op:'ack',id:'<subscription ID>',event_id:'<event_id>',client_request_id:'ack-1'} }],
     { allOf: [
-      { if:{properties:{op:{const:'unsubscribe'}}}, then:{required:['id']} },
-      { if:{properties:{op:{const:'ack'}}}, then:{required:['id'],anyOf:[{required:['cursor']},{required:['event_id']}]} },
+      { if:{required:['op'],properties:{op:{const:'subscribe'}}}, then:{not:{anyOf:['id','cursor','event_id'].map(key => ({required:[key]}))}} },
+      { if:{required:['op'],properties:{op:{const:'unsubscribe'}}}, then:{required:['id'],not:{anyOf:['task_id','task_ids','replay','cursor','event_id'].map(key => ({required:[key]}))}} },
+      { if:{required:['op'],properties:{op:{const:'ack'}}}, then:{required:['id'],anyOf:[{required:['cursor']},{required:['event_id']}],
+        not:{anyOf:['task_id','task_ids','replay'].map(key => ({required:[key]}))}} },
     ] }),
 };
 
@@ -47,40 +50,10 @@ export const hubNativeActions = Object.freeze(Object.entries(contracts).map(([ac
 const byAction = new Map(hubNativeActions.map(entry => [entry.action, entry]));
 export const hubNativeAction = action => byAction.get(action);
 export const workerTargetSchema = { ...boundedText(80), description: 'Target alias or computer ID from list_nodes.' };
-const readCapabilities = actions => Object.fromEntries(Object.entries(actions)
-  .filter(([name]) => /^(read|list)[A-Z_]/.test(name)));
-export function readOnlyAppView({ scoped_execution, can_create_session, dispatchable, dispatch, actions, effective_actions,
-  static_capabilities, compatibility, transport_status, task_submission_modes, approval_modes,
-  sendable_session_count, sessions, ...app }) {
-  return { ...app, execution_access: 'read', can_create_task: false,
-    ...(can_create_session !== undefined && { can_create_session: false }),
-    ...(dispatchable !== undefined && { dispatchable: false }),
-    ...(dispatch && { dispatch: { ...dispatch, dispatchable: false } }),
-    ...(actions && { actions: readCapabilities(actions) }),
-    ...(effective_actions && { effective_actions: readCapabilities(effective_actions) }),
-    ...(static_capabilities && { static_capabilities: readCapabilities(static_capabilities) }),
-    ...(sendable_session_count !== undefined && { sendable_session_count: 0 }),
-    ...(sessions && { sessions: sessions.map(session => ({ ...session, sendable: false })) }) };
-}
-export function readOnlyNodeView(node, reason = node.blocked_reason) {
-  const { applications, agents, supported_actions, ...row } = node;
-  return { ...row, effective_access: 'read', blocked_reason: reason,
-    ...(applications && { applications: applications.map(readOnlyAppView) }), ...(agents && { agents: agents.map(readOnlyAppView) }),
-    ...(supported_actions && { supported_actions: { ...supported_actions, ra_control: [], canonical_write: false } }) };
-}
-export function filterNodeViews(nodes, params) {
-  return nodes.filter(row => (params.online === undefined || row.online === params.online)
-    && (!params.tag || row.tags?.includes(params.tag))
-    && (!params.app || row.ready_apps?.includes(params.app))
-    && (!params.capability || row.applications?.some(app => (!params.app || app.app === params.app)
-      && row.effective_access === 'control'
-      && (params.capability === 'scoped_execution' ? app.scoped_execution === true : app.can_create_task === true)))
-    && (!params.effective_access || row.effective_access === params.effective_access));
-}
 export const workerNativeActions = Object.freeze(hubNativeActions.filter(entry => entry.action === 'list_nodes').map(entry => ({
-  ...entry, description: 'Discover computers authorized for this Fusion work.',
+  ...entry, description: 'Discover computers authorized for this Fusion work. verified_only or model requires recent successful inference and free slots.',
   inputSchema: { ...entry.inputSchema, properties: Object.fromEntries(Object.entries(entry.inputSchema.properties)
-    .filter(([key]) => ['targets', 'app', 'capability', 'detail', 'online', 'effective_access'].includes(key))) },
+    .filter(([key]) => ['targets', 'app', 'capability', 'dispatchable', 'verified_only', 'model', 'detail', 'online', 'effective_access'].includes(key))) },
 })));
 const workerByAction = new Map(workerNativeActions.map(entry => [entry.action, entry]));
 export const hubNativeReads = hubNativeActions.filter(entry => entry.readOnlyHint).map(entry => entry.action);
@@ -91,6 +64,7 @@ export const hubNativeWrites = hubNativeActions.filter(entry => !entry.readOnlyH
 function matches(schema, value) {
   if (schema.anyOf && !schema.anyOf.some(rule => matches(rule, value))) return false;
   if (schema.allOf && !schema.allOf.every(rule => matches(rule, value))) return false;
+  if (schema.not && matches(schema.not, value)) return false;
   if (schema.if && matches(schema.if, value) && schema.then && !matches(schema.then, value)) return false;
   if (Object.hasOwn(schema, 'const') && value !== schema.const) return false;
   if (schema.enum && !schema.enum.includes(value)) return false;
@@ -100,7 +74,7 @@ function matches(schema, value) {
   if (schema.type === 'boolean' && typeof value !== 'boolean') return false;
   if (schema.type === 'integer' && (!Number.isSafeInteger(value) ||
       value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) return false;
-  if (schema.type === 'array' && (!Array.isArray(value) || value.length > (schema.maxItems ?? Infinity) ||
+  if (schema.type === 'array' && (!Array.isArray(value) || value.length < (schema.minItems ?? 0) || value.length > (schema.maxItems ?? Infinity) ||
       schema.items && !value.every(item => matches(schema.items, item)))) return false;
   if (schema.type === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) return false;
   if (schema.required && !schema.required.every(key => Object.hasOwn(value ?? {}, key))) return false;
@@ -111,13 +85,36 @@ function matches(schema, value) {
   }
   return true;
 }
+
+function parameterFields(schema, params) {
+  const missing = (schema.required ?? []).filter(key => !Object.hasOwn(params, key));
+  const forbidden = (schema.not?.anyOf ?? []).filter(rule => matches(rule, params)).flatMap(rule => rule.required ?? []);
+  const alternatives = schema.anyOf && !schema.anyOf.some(rule => matches(rule, params))
+    ? schema.anyOf.flatMap(rule => parameterFields(rule, params).missing) : [];
+  for (const rule of schema.allOf ?? []) {
+    if (!rule.if || matches(rule.if, params)) {
+      const nested = parameterFields(rule.then ?? rule, params);
+      missing.push(...nested.missing);
+      forbidden.push(...nested.forbidden);
+      alternatives.push(...nested.alternatives);
+    }
+  }
+  return { missing, forbidden, alternatives };
+}
+
 export function hubNativeParameterFailure(action, params, surface = 'hub') {
   const entry = surface === 'worker' ? workerByAction.get(action) : hubNativeAction(action);
   if (!entry || matches(entry.inputSchema, params)) return;
-  const { properties, required } = entry.inputSchema;
+  const { properties } = entry.inputSchema;
+  if (!params || typeof params !== 'object' || Array.isArray(params))
+    return { error: 'invalid_args', fields: ['params'], field_scope: 'arguments' };
+  const { missing, forbidden, alternatives } = parameterFields(entry.inputSchema, params);
+  const missingFields = [...new Set(missing)];
   const fields = [...new Set([
-    ...Object.keys(params ?? {}).filter(key => !Object.hasOwn(properties, key) || !matches(properties[key], params[key])),
-    ...required.filter(key => !Object.hasOwn(params ?? {}, key)),
+    ...Object.keys(params).filter(key => !Object.hasOwn(properties, key) || !matches(properties[key], params[key])),
+    ...missingFields, ...forbidden, ...alternatives,
   ])];
-  return { error: 'invalid_args', ...(fields.length && { fields }), field_scope: 'params' };
+  return { error: 'invalid_args', fields, field_scope: 'params',
+    ...(missingFields.length && { missing_fields: missingFields }),
+    ...(alternatives.length && { one_of_fields: [...new Set(alternatives)] }) };
 }

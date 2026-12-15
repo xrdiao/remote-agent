@@ -1,7 +1,8 @@
+import { computerHints } from '../../visual/computer-contract.mjs';
 import { definitions } from './schemas.mjs';
 import { publicErrorCode as sharedErrorCode } from '../../agent/operation-errors.mjs';
 
-const mcpCodes = new Set(['stop_unknown', 'dispatch_not_found', 'dispatch_not_active', 'dispatch_abandoned',
+const mcpCodes = new Set([...Object.keys(computerHints), 'stop_unknown', 'dispatch_not_found', 'dispatch_not_active', 'dispatch_abandoned',
   'task_not_unknown', 'worker_result_already_recorded', 'worker_failure_circuit_open', 'worker_dispatch_already_retried','gate_not_found', 'gate_subject_not_found', 'gate_subject_closed', 'gate_pending',
   'human_answer_required', 'answer_conflict', 'invalid_gate_answer', 'invalid_gate', 'invalid_gate_selector', 'parent_not_found', 'invalid_include_capacity', 'invalid_exclude_glob', 'invalid_old_text', 'invalid_new_text',
    'file_lease_held', 'file_lease_not_found', 'invalid_lease_file_path', 'invalid_file_lease_ttl',
