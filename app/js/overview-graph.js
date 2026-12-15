@@ -1,6 +1,6 @@
-import { Component, h } from '../vendor/preact.mjs?v=629';
-import htm from '../vendor/htm.mjs?v=629';
-import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=629';
+import { Component, h } from '../vendor/preact.mjs?v=630';
+import htm from '../vendor/htm.mjs?v=630';
+import { drag, forceCollide, forceSimulation, forceX, forceY, select, zoom, zoomIdentity } from '../vendor/d3-overview.mjs?v=630';
 
 const html = htm.bind(h);
 const bridge = globalThis.RaBridge;

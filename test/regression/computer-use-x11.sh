@@ -21,14 +21,27 @@ if [[ ${1:-} == --chrome || ${1:-} == --chrome-window ]]; then
       --force-renderer-accessibility --window-size=900,600 \
       "${options[@]}" >"$HOME/chrome.log" 2>&1 &
     pid=$!
-    trap "kill $pid 2>/dev/null || true" EXIT
+    trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
     timeout 10 xdotool search --sync --onlyvisible --name "^RD Form" windowraise windowfocus
     timeout 35 node test/regression/fixtures/computer-use-form.mjs
   '
   exit
 fi
-if [[ ${1:-} == --dialog || ${1:-} == --dialog-scale ]]; then
+if [[ ${1:-} == --dialog || ${1:-} == --dialog-type || ${1:-} == --dialog-scale ]]; then
   export RD_DIALOG_MODE=$1
+  # Xvfb has no WM. Replay the measured GNOME title bar and a mismatched
+  # adjacent window independently of the real dialog submission below.
+  /usr/bin/python3 -B - <<'PY'
+from server.visual.computer import X11
+class Client:
+    def cardinals(self, handle, name, size):
+        assert (handle, name, size) == (7, b'_NET_FRAME_EXTENTS', 4)
+        return 0, 0, 37, 0
+bounds = (863, 501, 194, 119)
+frame = (863, 464, 194, 156)
+assert X11.frame_transform(Client(), 7, bounds, frame) == (frame, 1)
+assert X11.frame_transform(Client(), 7, bounds, (750, 464, 194, 156)) is None
+PY
   # GTK gives X input focus to a 1×1 child under some window managers.
   export GDK_BACKEND=x11 XDG_RUNTIME_DIR=$root GIO_USE_VFS=local
   unset NO_AT_BRIDGE
@@ -44,7 +57,7 @@ if [[ ${1:-} == --dialog || ${1:-} == --dialog-scale ]]; then
     timeout 20 node test/regression/fixtures/computer-use-dialog.mjs
     wait "$pid"
     expected="RD 中文"
-    if [[ $RD_DIALOG_MODE == --dialog-scale ]];then expected=RallyDeck;fi
+    if [[ $RD_DIALOG_MODE != --dialog ]];then expected="abc123中文";fi
     test "$(cat "$HOME/receipt")" = "$expected"
     echo "GTK 1x1 focus proxy, unnamed entry and confirmed submission passed"
   '

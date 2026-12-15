@@ -174,7 +174,7 @@ Hub 用 `list_nodes` 选电脑。未指定节点的 `list_devices` 也显示集�
 {"target":"lihe","action":"computer_act","params":{"view_id":"960-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","client_request_id":"edit-field-01","steps":[{"action":"click","x":120,"y":80},{"action":"key","key":"ctrl+a"},{"action":"type","text":"RallyDeck"}]}}
 ```
 
-也支持 move、drag、scroll 和 wait。每批 1 到 16 步，等待和拖拽合计最多 5 秒，文本合计最多 2048 个 UTF-16 单元。用 `describe` 查询步骤字段。普通像素操作默认末步后等 150 ms 再截图，显式等待或自适应观察可提前开始。用 `after_ms` 指定固定延迟，`image=false` 只回新画面的元数据。看见新画面再判断应用是否完成，`completed` 统计已完成步骤，包含确认窗口等等待步骤。
+也支持 move、drag、scroll 和 wait。每批 1 到 16 步，等待、按住和拖拽合计最多 5 秒，文本合计最多 2048 个 UTF-16 单元。用 `describe` 查询步骤字段。普通像素操作默认末步后等 150 ms 再截图，显式等待或自适应观察可提前开始。用 `after_ms` 指定固定延迟，`image=false` 只回新画面的元数据。看见新画面再判断应用是否完成，`completed` 统计已完成步骤，包含确认窗口等等待步骤。
 
 - 观察时带上相同的 `max_edge` 和上次的 `frame_id` 作为 `if_frame`，画面未变时只回元数据。操作时传 `if_frame` 会要求输入前像素一致，闪烁的光标也可能触发拒绝。RD 在各步核对视图身份。已知后续窗口可以显式等待或切换，未知窗口先观察再决定。
 - 同一请求重放只取回执。遇到 UNKNOWN，沿用原操作身份查询 `operation_status` 并重新观察桌面。部分输入无法回滚。若 `capture_error` 存在，只补做观察。
@@ -235,9 +235,33 @@ Hub 用 `list_nodes` 选电脑。未指定节点的 `list_devices` 也显示集�
 ```
 
 - 名称精确匹配当前视图内唯一、可用的控件。可传 role 消歧，仍有多个候选时使用下方的 ref。当前视图内的即时选择器在输入前一并预检，切换窗口后的选择器在新窗口解析，带正数 timeout_ms 的目标到达该步才查找并等待。等待额度与 wait 步骤、拖拽合计最多 5000 ms。最外层 wait_for 单独确认最终结果。
-- X11 上，页面在输入时替换控件，RD 会在同一视图按原控件引用重新核对一次，不会再次输入。向可访问、已聚焦的空输入框 `type` 后紧接回车时，RD 在回车前核对文本。`text_verified:true` 表示全部 `type` 步骤已核对，部分核对时 `verified_type_steps` 给出从零开始的下标。`keyboard` 仍表示按键发送情况，弹窗关闭可用 `wait_closed` 确认。保存是否成功需看应用结果。
-- `fill` 用当前 `ref` 或唯一的 `name` 和可选 `role` 选择可编辑字段。完整活动窗口只有一个可用且可编辑的字段时，`fill` 可以只传 `text`。多个匹配项会停止操作。`type` 和 `key` 的 `keyboard=sent_unverified` 仅表示已发按键，必须再看应用反馈。Linux 优先使用可编辑文本接口，未提供该接口时先确认焦点再使用键盘。写后在本机核对内容，无法确认时停止后续步骤并按 UNKNOWN 处理。Chromium 无可编辑接口时，Linux 使用带焦点校验的键盘输入，含非 ASCII 的组合输入最多 256 个字符。若回读不符，先查看返回画面，不要重发整批。密码字段不在支持范围内。Windows 目前仍用传统子控件、坐标和按键。
+- `fill` 替换并核对整个字段，用 `ref` 或唯一的 `name` 和可选 `role` 定位。未裁剪活动窗口只有一个可编辑字段时可只传 `text`。`type` 在焦点处插入或替换选区。`key` 用于回车、快捷键和需要真实按键事件的程序。输入文字无需先切键盘布局、锁定键或输入法。
+- X11 可编辑控件优先用 AT-SPI。Chromium 网页 input 和 textarea 通过 GTK 3 / GdkX11 发送纯文本拖放。控件必须接受投放。替换非空值时会先选中原文并用 Backspace 清除，页面可能收到清空和插入两个事件。对拦截拖放、自动格式化或重建控件的页面，若回读失败会中止后续操作并返回 UNKNOWN，先检查界面，再决定如何继续。操作不能回滚，也不会自动重放。`type` 在可核验字段内支持最终长度至多 2048 字符。密码字段不在支持范围。
+- `text_verified:true` 表示全部 `type` 步骤均已回读，部分核对时 `verified_type_steps` 给出从零开始的下标。X11 无可编辑控件的键盘界面仍可接收按键，原始 Unicode 映射依赖 xdotool，每批最多 256 字符。`keyboard:sent_unverified` 表示已派送按键，提交结果需查应用反馈。可用 `wait_closed` 确认弹窗关闭。Windows 仍用原生键盘和传统控件。
 - 匹配失败时查看 result.completed 和从零开始的 result.step_index。自动模式可能随错误附上当前画面，供重新选点。已执行步骤不会回滚，原请求重放不会重做操作。只有确认前序结果后才为剩余动作创建新请求。窗口或焦点改变时先检查回包里的新视图，缺少视图时再重新观察。
+
+#### 连续画面和持续按键
+
+一次按住多个键，把 `{"action":"hold","key":"up+right","duration_ms":350}` 放进 `computer_act.steps`。同时按下至多 6 个不同键，1–5000 毫秒后松开，计入批次的 5 秒预算。末步是 hold 时默认立即截图。焦点改变、外部移动指针或授权中断会提前结束。应用是否响应要看新画面。
+
+需要按画面持续转向或追踪时，在目标机器上运行本地策略。对有控制权限的调用者，`computer_observe(view=status)` 可能返回 `local_live`。它给出解释器 `python` 和模块目录 `python_path`，启动策略时将该目录加入 PYTHONPATH。使用本机 Agent 或既有的 `run_command` 权限。不要把网络往返和大模型推理放进每帧循环。
+
+```python
+from rd_live import LiveDesktop
+
+# 仅在测试游戏 RD Pulse 已经位于前台时运行。
+with LiveDesktop("RD Pulse 630", fps=60) as d:
+    before = d.frame()
+    d.act(keys="space", frame=before)
+    d.act()  # 松开所有由本次控制按下的键和鼠标按钮
+    changed = d.wait_change(before, timeout=1)
+    print(changed.seq, changed.image.size)
+```
+
+- 初始化时精确匹配前台标题。可传 `region=(x,y,width,height)` 裁剪窗口。坐标是相对裁剪区域左上角的原始像素。窗口、焦点、几何位置改变或外部移动鼠标时中止，重新观察后再连接。
+- `d.frame()` 只取最新的下一帧，`image` 为 PIL RGB，`at` 与 `captured` 是本机单调时钟上的取帧起止时间。用 `d.wait_change(before, region=(x,y,w,h))` 等局部像素变化，悬停变化也会触发，应用目标需自行确认。
+- `d.act(keys=["up","right"], buttons=["left"], point=(x,y), frame=f)` 更新完整按住状态。省略的键或按钮会松开，单次点击使用 `click="left"`。保持输入时持续更新，默认 350 ms 无更新则释放并结束。过期画面会被拒绝。退出 with 块时自动释放。
+- [实战策略](../../test/regression/fixtures/computer-use-live.py) 从连续画面估计速度和显示滞后，演示接球和追靶。需要真实 X11 桌面、Chrome、Zenity、Pillow 和 XTest，显式运行 `bash test/regression/computer-use-live.sh --real-display` 会占用键鼠和前台。
 
 #### 使用可见控件的临时引用
 

@@ -1,0 +1,46 @@
+<!doctype html><meta charset=utf-8><title>RD Pulse 630</title>
+<style>*{margin:0} body{background:#0c1726;color:#e9f1ff;font:16px sans-serif;overflow:hidden}header{padding:18px 25px;display:flex;justify-content:space-between}canvas{display:block;width:100vw;height:calc(100vh - 58px)}</style>
+<header><strong>PULSE / RD</strong><span id=s>Press Space to start</span></header><canvas></canvas>
+<script>
+const c=document.querySelector('canvas'),g=c.getContext('2d'),s=document.querySelector('#s')
+let w=c.width=innerWidth,h=c.height=innerHeight-58,x=w/2,y=0,p=x,v=0,held=new Map(),start=0,last=0,score=0,attempts=0,multi=0,best=0,mode=location.hash.slice(1)||'keys',frames=0,turns=0,lastDirection=0;
+const rand=()=>45+Math.random()*(w-90)
+function reset(){x=rand(); y=mode==='mouse'?40+Math.random()*(h-90):20;v=mode==='mouse'?900:0;}
+function finish(){document.title='RESULT '+[mode,score,attempts,Math.round(multi),Math.round(best),frames,turns].join('/')}
+function launch(){start=performance.now();last=start;reset()}
+addEventListener('keydown',e=>{
+ if(e.repeat)return
+ if(e.code==='Space'&&!start)launch()
+ if(!held.has(e.code))held.set(e.code,performance.now())
+ if(e.code==='ArrowRight'||e.code==='ArrowLeft'){if(lastDirection!==e.code)turns++;lastDirection=e.code}
+})
+addEventListener('keyup',e=>{
+ if(held.has(e.code))best=Math.max(best,performance.now()-held.get(e.code))
+ held.delete(e.code)
+ if(mode==='hold')finish()
+})
+c.addEventListener('mousedown',e=>{
+ if(mode!=='mouse'||!start)return
+ attempts++
+ if(Math.hypot(x-e.offsetX,y-e.offsetY)<=24){score++;reset()}
+})
+function draw(t){
+ let dt=Math.min(70,Math.max(0,t-last));last=t
+ if(start)frames++
+ let dir=Number(held.has('ArrowRight'))-Number(held.has('ArrowLeft'))
+ if(dir&&held.has('ArrowUp'))multi+=dt
+ p=Math.min(w-35,Math.max(35,p+dir*dt*.93))
+ if(start){
+   if(mode==='mouse'){x+=v*dt/1000;if(x>w-26||x<26){v=-v;x=Math.max(26,Math.min(w-26,x))}}
+   if(mode==='keys'){y+=dt*.57;if(y>=h-42){attempts++;if(Math.abs(p-x)<42&&held.has('ArrowUp'))score++;reset()}}
+   s.textContent=mode+'     '+score+' / '+attempts
+ }
+ g.fillStyle='#122139';g.fillRect(0,0,w,h)
+ for(let i=0;i<w;i+=48){g.fillStyle='#1d2c46';g.fillRect(i,0,1,h)}
+ g.fillStyle='#19e3ff';g.fillRect(p-35,h-28,70,12)
+ g.fillStyle='#fa3030';g.beginPath();g.arc(x,y,mode==='mouse'?24:14,0,2*Math.PI);g.fill()
+ if(start&&t-start>=8000){finish();return}
+ requestAnimationFrame(draw)
+}
+requestAnimationFrame(draw)
+</script>

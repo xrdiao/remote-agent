@@ -73,10 +73,10 @@ class X11:
             window = self.pointer()[1]
         return window.value
 
-    def client_window(self):
+    def client_window(self, focus=None):
         # GTK can give X input focus to a 1×1 proxy under the real client.
         # Follow only its ancestors; an unrelated active-window hint is unsafe.
-        window = self.focus()
+        window = self.focus() if focus is None else focus
         for _ in range(12):
             if window <= 1 or window == self.root.value:
                 return None
@@ -129,16 +129,35 @@ class X11:
                 self.x.XFree(name)
         return ''
 
-    def client_pid(self, handle):
-        atom = self.x.XInternAtom(self.d, b'_NET_WM_PID', True)
+    def cardinals(self, handle, name, size):
+        atom = self.x.XInternAtom(self.d, name, True)
         prop, count, fmt = c.c_void_p(), c.c_ulong(), c.c_int()
-        if atom and self.x.XGetWindowProperty(self.d, c.c_ulong(handle), atom, 0, 1, False, 6,  # XA_CARDINAL
+        if atom and self.x.XGetWindowProperty(self.d, c.c_ulong(handle), atom, 0, size, False, 6,  # XA_CARDINAL
                 c.byref(c.c_ulong()), c.byref(fmt), c.byref(count), c.byref(c.c_ulong()), c.byref(prop)) == 0 and prop:
             try:
-                if fmt.value == 32 and count.value == 1:
-                    return c.cast(prop, c.POINTER(c.c_ulong))[0]
+                if fmt.value == 32 and count.value == size:
+                    return tuple(c.cast(prop, c.POINTER(c.c_ulong))[:size])
             finally:
                 self.x.XFree(prop)
+
+    def client_pid(self, handle):
+        pid = self.cardinals(handle, b'_NET_WM_PID', 1)
+        return pid and pid[0]
+
+    def frame_transform(self, handle, bounds, origin):
+        # AT-SPI frames may include the WM border and title bar. Child extents
+        # already use screen coordinates. Never add the title bar to them again.
+        x, y, w, h = bounds
+        candidates = [bounds]
+        extents = self.cardinals(handle, b'_NET_FRAME_EXTENTS', 4)
+        if extents and max(extents) <= 256:
+            l, r, top, bottom = extents
+            candidates.append((x-l, y-top, w+l+r, h+top+bottom))
+        for outer in candidates:
+            for scale in (1, outer[2] / origin[2]):
+                if .5 <= scale <= 4 and all(abs(a-b*scale) <= 8 for a, b in zip(outer, origin)):
+                    return outer, scale
+        return None
 
     def windows(self):
         require(self.typer, 'window_unavailable')
@@ -216,16 +235,17 @@ class X11:
                 if not frame.get_state_set().contains(at.StateType.ACTIVE):
                     continue
                 origin = rectangle(frame)
-                scale = 1
+                outer, scale = bounds, 1
                 if any(abs(x-y) > 12 for x, y in zip(bounds, origin)):
                     # GTK and Chromium can expose logical pixels on HiDPI X11.
                     # Require the active client PID and a single transform that
                     # explains the origin and both dimensions, not just the size.
                     if min(origin[2:]) <= 0 or app.get_process_id() != self.client_pid(handle):
                         continue
-                    scale = bounds[2] / origin[2]
-                    if not .5 <= scale <= 4 or any(abs(x-y*scale) > 8 for x, y in zip(bounds, origin)):
+                    transform = self.frame_transform(handle, bounds, origin)
+                    if not transform:
                         continue
+                    outer, scale = transform
                 from collections import deque
                 pending = deque([frame])
                 budget = 240
@@ -244,9 +264,11 @@ class X11:
                             enabled = role not in ('label', 'static') and states.contains(at.StateType.ENABLED)
                             editable = role in ('text', 'entry') and states.contains(at.StateType.EDITABLE)
                             rect = rectangle(node)
-                            if scale != 1:
+                            # Chromium reports a logical top-level frame but
+                            # web controls in X11 screen pixels (including at 150%).
+                            if scale != 1 and not (editable and chromium_field(node)):
                                 x, y, w, h = rect
-                                rect = (bounds[0] + round((x-origin[0])*scale), bounds[1] + round((y-origin[1])*scale),
+                                rect = (outer[0] + round((x-origin[0])*scale), outer[1] + round((y-origin[1])*scale),
                                         round(w*scale), round(h*scale))
                             yield role, name, rect, enabled, node, editable
                     pending.extend(children(node, budget - len(pending)))
@@ -706,6 +728,194 @@ def focus_field(b, node):
     require(window == b.focus() and state.contains(at.StateType.EDITABLE), 'focus_unconfirmed')
 
 
+def chromium_field(node):
+    return node.get_toolkit_name() == 'Chromium' and node.get_attributes().get('tag') in ('input', 'textarea')
+
+
+def chromium_text_drop(b, target, text, req, edge, screen, insert=None):
+    """Offer one plain-text Xdnd copy to the focused web field, without
+    changing CLIPBOARD, the keyboard layout or the user's input method."""
+    import gi
+    try:
+        for ns in ('Gdk', 'GdkX11', 'Gtk'):
+            gi.require_version(ns, '3.0')
+        from gi.repository import Atspi as at, Gdk, GdkX11, Gtk
+    except (ValueError, ImportError) as error:
+        raise DesktopError('computer_fill_unavailable') from error
+    _, node, (x, y), _ = target
+    display = Gdk.Display.get_default()
+    handle = b.active_id()
+    dest = GdkX11.X11Window.foreign_new_for_display(display, handle)
+    require(dest and b.active_id() == handle, 'focus_unconfirmed')
+    pointer = b.cursor()
+    if not insert:
+        focus_field(b, node)
+
+    def position():
+        box = node.get_extents(at.CoordType.SCREEN)
+        return box.x, box.y, box.width, box.height
+
+    original = position()
+    expected = text
+    if insert:
+        before, start, finish = insert
+        expected = before[:start] + text + before[finish:]
+        if start or finish < len(before):
+            char = node.get_character_extents(min(start, len(before)-1), at.CoordType.SCREEN)
+            x = char.x + (max(0, char.width-1) if start == len(before) else 1)
+            y = char.y + char.height//2
+
+    def guard():
+        require(b.cursor() == pointer, 'user_interrupted')
+        require(b.active_id() == handle and viewport(b, req, edge)[1] == screen, 'view_changed')
+        node.clear_cache()
+        states = node.get_state_set()
+        require(states.contains(at.StateType.FOCUSED) and states.contains(at.StateType.EDITABLE)
+                and states.contains(at.StateType.SHOWING), 'fill_unconfirmed')
+        b.keyboard_state()
+
+        # Font fallback can move a text baseline by a few pixels on clear.
+        left, top, width, height = position()
+        require(left <= x < left+width and top <= y < top+height
+                and all(abs(a-b) <= 6 for a, b in zip((left, top, width, height), original)), 'fill_unconfirmed')
+
+    guard()
+    selection = Gdk.Atom.intern('XdndSelection', False)
+    require(not Gdk.selection_owner_get(selection), 'user_interrupted')
+    source = Gtk.Invisible()
+    source.realize()
+    formats = [Gdk.Atom.intern(fmt, False) for fmt in ('text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain')]
+    context = Gdk.drag_begin(source.get_window(), formats)
+    dropped = changed = False
+    try:
+        for fmt in formats:
+            Gtk.selection_add_target(source, selection, fmt, 0)
+        source.connect('selection-get', lambda widget, data, info, stamp: data.set_text(text, -1))
+        require(Gtk.selection_owner_set(source, selection, Gdk.CURRENT_TIME), 'fill_unavailable')
+        copy = Gdk.DragAction.COPY
+
+        def offer():
+            # Chromium accepts asynchronously after checking the renderer's
+            # actual drop target. Do not clear an existing value before that.
+            end, next_motion = time.monotonic()+.55, 0
+            while time.monotonic() < end:
+                if time.monotonic() >= next_motion:
+                    guard()
+                    Gdk.drag_motion(context, dest, Gdk.DragProtocol.XDND, x, y, copy, copy, 0)
+                    next_motion = time.monotonic()+.025
+                event = Gdk.Event.get()
+                if not event:
+                    time.sleep(.004)
+                    continue
+                if event.type == Gdk.EventType.SELECTION_REQUEST:
+                    if event.requestor.get_xid() != handle:
+                        continue
+                    guard()
+                    Gtk.main_do_event(event)
+                elif event.type == Gdk.EventType.DRAG_STATUS and event.context == context:
+                    if event.context.get_selected_action() == copy:
+                        guard()
+                        return
+            raise DesktopError('computer_fill_unconfirmed')
+
+        offer()
+        size = node.get_character_count()
+        if insert:
+            require(size == len(before) and (not size or node.get_text(0, size) == before), 'fill_unconfirmed')
+            if start == finish:
+                require(not node.get_n_selections() and (not size or node.get_caret_offset() == start),
+                        'focus_unconfirmed')
+        else:
+            start, finish = 0, size
+        if start != finish:
+            if not insert:
+                selected = node.set_selection(0, 0, size) if node.get_n_selections() else node.add_selection(0, size)
+                require(selected, 'fill_unconfirmed')
+            end = time.monotonic()+.45
+            while True:
+                if node.get_n_selections() == 1:
+                    span = node.get_selection(0)
+                    # Chromium sometimes exposes a non-empty selection as
+                    # 0..0 when a UTF-16 surrogate pair is present.
+                    if sorted((span.start_offset, span.end_offset)) == [start, finish]:
+                        break
+                    if (not insert and span.start_offset == span.end_offset == 0 and size <= 2048
+                            and any(ord(c) > 65535 for c in node.get_text(0, size))):
+                        break
+                require(time.monotonic() < end, 'fill_unconfirmed')
+                time.sleep(.015)
+            guard()
+            changed = True
+            chord(b, b.prepare({'action': 'key', 'key': 'backspace'}))
+            b.sync()
+            while node.get_character_count() != size - (finish-start):
+                require(time.monotonic() < end, 'fill_unconfirmed')
+                time.sleep(.015)
+            if insert:
+                require(node.get_text(0, -1) == before[:start]+before[finish:], 'fill_unconfirmed')
+            offer()
+        else:
+            require(node.get_character_count() == size, 'fill_unconfirmed')
+        Gdk.drag_drop(context, 0)
+        dropped = True
+        display.flush()
+        confirm_edit(b, target, expected, req, edge, screen)
+        # Selection updates arrive asynchronously after the value. Wait for
+        # the caret before another type can mistake our drop for a user selection.
+        node.clear_cache()
+        if node.get_state_set().contains(at.StateType.FOCUSED):
+            caret = start+len(text)
+            node.set_caret_offset(caret)
+            until = time.monotonic()+.4
+            while node.get_n_selections() or node.get_caret_offset() != caret:
+                node.clear_cache()
+                if not node.get_state_set().contains(at.StateType.FOCUSED):
+                    break
+                require(time.monotonic() < until, 'fill_unconfirmed')
+                time.sleep(.01)
+    except Exception as exc:
+        if changed or dropped:
+            raise DesktopError('computer_fill_unconfirmed') from exc
+        raise
+    finally:
+        if not dropped:
+            Gdk.drag_abort(context, 0)
+        source.destroy()
+        display.flush()
+
+
+def insert_text(b, target, text, req, edge, screen):
+    # type inserts at the focused caret, fill replaces a whole control.
+    # Keep surrounding text local and never pass it to the drag source.
+    from gi.repository import Atspi as at
+    node = target[1]
+    node.clear_cache()
+    require(node.get_state_set().contains(at.StateType.FOCUSED), 'focus_unconfirmed')
+    size = node.get_character_count()
+    require(0 <= size <= 2048, 'text_limit')
+    before = node.get_text(0, size) if size else ''
+    require(len(before) == size and node.get_n_selections() <= 1, 'focus_unconfirmed')
+    if node.get_n_selections():
+        span = node.get_selection(0)
+        start, finish = sorted((span.start_offset, span.end_offset))
+        require(start < finish, 'focus_unconfirmed')
+    else:
+        start = finish = node.get_caret_offset() if size else 0
+    require(0 <= start <= finish <= size, 'focus_unconfirmed')
+    expected = before[:start] + text + before[finish:]
+    require(len(expected) <= 2048, 'text_limit')
+    if node.get_editable_text_iface() is not None:
+        if start != finish:
+            require(node.delete_text(start, finish), 'fill_unconfirmed')
+        node.insert_text(start, text, len(text.encode('utf-8')))
+        confirm_edit(b, target, expected, req, edge, screen)
+        node.set_caret_offset(start+len(text))
+    elif chromium_field(node):
+        chromium_text_drop(b, target, text, req, edge, screen, (before, start, finish))
+    else:
+        raise DesktopError('computer_fill_unavailable')
+
+
 def semantic_plan(b, target, step, req, edge, screen):
     row, node, (x, y), _ = target
     if step['action'] == 'fill':
@@ -714,50 +924,11 @@ def semantic_plan(b, target, step, req, edge, screen):
             def set_value():
                 node.set_text_contents(step['text'])
                 confirm_edit(b, target, step['text'], req, edge, screen)
+                node.set_caret_offset(len(step['text']))
             return set_value
-        # Some renderers only expose focus and keyboard input. Never type into an
-        # unverified window or replay through a second path after an uncertain edit.
-        require(not any(c in step['text'] for c in '\r\n\t'), 'fill_unavailable')
-        text = step['text']
-        caps = b.keyboard_state()
-        # Chromium exposes AT-SPI Text but not EditableText. A key synthesized
-        # for a Unicode symbol can be remapped before the renderer consumes it.
-        # Plan all ASCII runs first and verify each Unicode boundary in order.
-        unicode = not text.isascii() and node.get_toolkit_name() == 'Chromium'
-        if unicode:
-            require(len(text) <= 256, 'text_limit')
-            runs = [(i, b.prepare({'action':'type','text':char}, caps) if char.isascii() else None)
-                    for i, char in enumerate(text)]
-        else:
-            plan = b.prepare(step, caps)
-            require(not isinstance(plan, str) or len(plan) <= 256, 'text_limit')
-        select_all = b.prepare({'action':'key', 'key':'ctrl+a'})
-        def replace():
-            window = b.focus()
-            focus_field(b, node)
-            require(caps == b.keyboard_state(), 'user_interrupted')
-            chord(b, select_all)
-            # Commit Ctrl+A before the separate AT-SPI connection sends text.
-            b.sync()
-            require(window == b.focus(), 'input_unconfirmed')
-            if unicode:
-                from gi.repository import Atspi as at
-                for i, keys in runs:
-                    if keys is not None:
-                        b.type_text(keys)
-                        continue
-                    b.sync()
-                    node.clear_cache()
-                    require(window == b.focus() and node.get_state_set().contains(at.StateType.FOCUSED),
-                            'input_unconfirmed')
-                    require(at.generate_keyboard_event(0, text[i], at.KeySynthType.STRING), 'input_unconfirmed')
-                    if i+1 < len(text):
-                        confirm_edit(b, target, text[:i+1], req, edge, screen)
-            else:
-                b.type_text(plan)
-            b.sync()
-            confirm_edit(b, target, text, req, edge, screen)
-        return replace
+        if chromium_field(node):
+            return lambda: chromium_text_drop(b, target, step['text'], req, edge, screen)
+        raise DesktopError('computer_fill_unavailable')
     if node is not None and 'name' in step and row['role'] in ('push button','toggle button','link'):
         if node.get_action_iface() is not None:
             for i in range(node.get_n_actions()):
@@ -890,6 +1061,79 @@ def observe(b, req, edge, baseline=None):
     return {'screen': screen}
 
 
+def held_codes(b, names):
+    require(len(names) <= 6, 'key_unavailable')
+    codes = []
+    for name in names:
+        require(name and '+' not in name, 'key_unavailable')
+        codes.extend(b.prepare({'action': 'key', 'key': name}))
+    require(len(set(codes)) == len(codes), 'key_unavailable')
+    return codes
+
+
+class HeldInput:
+    """Reconcile desired state. Never release a key we didn't press."""
+    def __init__(self, b):
+        self.b = b
+        self.keys = []
+        self.buttons = []
+
+    def update(self, codes, buttons=()):
+        b = self.b
+        adding = [code for code in codes if code not in self.keys]
+        pressing = [name for name in buttons if name not in self.buttons]
+        if adding or pressing:
+            if b.name == 'x11':
+                down = (c.c_ubyte * 32)()
+                b.x.XQueryKeymap(b.d, down)
+                mask = b.pointer()[-1].value
+                require(not any(down[k//8] & (1 << (k%8)) for k in adding), 'user_interrupted')
+                require(not any(mask & (256 << ('left','middle','right').index(k)) for k in pressing),
+                        'user_interrupted')
+            else:
+                keys = adding + [dict(left=1, right=2, middle=4)[k] for k in pressing]
+                require(not any(b.u.GetAsyncKeyState(k) & 0x8000 for k in keys), 'user_interrupted')
+        for active, desired, send in ((self.buttons, buttons, b.button), (self.keys, codes, b.key)):
+            for key in active[::-1]:
+                if key not in desired:
+                    send(key, False)
+                    active.remove(key)
+        for active, wanted, send in ((self.keys, adding, b.key), (self.buttons, pressing, b.button)):
+            for key in wanted:
+                send(key, True)
+                active.append(key)
+        b.sync()
+
+    def release(self):
+        try:
+            self.update([])
+        finally:
+            self.b.sync()
+
+
+def timed_hold(b, codes, duration, focus, pointer):
+    held = HeldInput(b)
+    try:
+        held.update(codes)
+        end = time.monotonic() + duration/1000
+        while True:
+            require(b.focus() == focus, 'view_changed')
+            require(b.cursor() == pointer, 'user_interrupted')
+            remaining = end-time.monotonic()
+            if remaining <= 0:
+                return
+            if b.name == 'x11':
+                import select
+                require(not select.select([sys.stdin], [], [], min(remaining, .012))[0], 'input_unconfirmed')
+            else:
+                import msvcrt
+                pipe = c.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+                require(c.windll.kernel32.PeekNamedPipe(pipe, None, 0, None, None, None), 'input_unconfirmed')
+                time.sleep(min(remaining, .012))
+    finally:
+        held.release()
+
+
 def perform(b, step, plan):
     action = step['action']
     if action == 'wait':
@@ -951,9 +1195,16 @@ def main(req):
     from PIL import Image
     if req.get('view') == 'status':
         require(b.name != 'x11' or getattr(Image.core, 'HAVE_XCB', False), 'backend_missing')
-        return {'available': True, 'backend': b.name, 'input': b.input,
+        result = {'available': True, 'backend': b.name, 'input': b.input,
                 'text': 'unicode' if b.typer else 'keyboard_layout',
-                **({'unicode_batch_limit': 256} if b.name == 'x11' and b.typer else {})}
+                **({'field_text': 'unicode_if_editable', 'raw_keyboard_unicode_limit': 256 if b.typer else 0}
+                   if b.name == 'x11' else {})}
+        directory = os.path.dirname(os.path.abspath(__file__))
+        if req.get('local_live') and b.input and os.path.isfile(os.path.join(directory, 'rd_live.py')):
+            result['local_live'] = {'module': 'rd_live', 'python': sys.executable, 'python_path': directory,
+                                    'requires': 'local execution or run_command',
+                                    'usage': 'with rd_live.LiveDesktop(exact_title) as d: f = d.frame(); d.act(keys="up+right", frame=f)'}
+        return result
     if 'steps' not in req:
         return observe(b, req, req.get('max_edge', 1280))
     require(b.input, 'input_unavailable')
@@ -990,8 +1241,11 @@ def main(req):
                 require(0 <= step[kx] < screen['width'] and 0 <= step[ky] < screen['height'], 'out_of_bounds')
                 step[kx] = left + round(step[kx]*(w-1)/max(1, screen['width']-1))
                 step[ky] = top + round(step[ky]*(h-1)/max(1, screen['height']-1))
-        plans.append(b.prepare(step) if step['action'] in ('type', 'key') else None)
-    require(sum(len(p) for p in plans if isinstance(p, str)) <= 256, 'text_limit')
+        # An editable X11 field accepts Unicode even without a keyboard mapper.
+        raw = step['action'] == 'key' or step['action'] == 'type' and b.name != 'x11'
+        plans.append(held_codes(b, step['key'].split('+')) if step['action'] == 'hold'
+                     else b.prepare(step) if raw else None)
+    raw_chars = 0
     baseline = None
     if 'if_frame' in req or (req.get('wait_ms') and not req.get('wait_for')):
         baseline = snapshot(b, dict(req, image=False, elements=False, wait_for=None), edge)[0]['frame_id']
@@ -1032,25 +1286,24 @@ def main(req):
                     follow = observation_key(screen, (item[0] for item in scan[0][:32]))
                 execute = semantic_plan(b, target, step, req, edge, screen)
             require(viewport(b, req, edge)[1] == screen, 'view_changed')
-            if action in ('type', 'key'):
+            if action in ('type', 'key', 'hold'):
                 if b.name == 'x11':
                     b.keyboard_state()
                 keyboard_focus = b.focus()
                 require(keyboard_focus and b.bounds(), 'focus_unconfirmed')
-                # Preserve raw typing semantics. When typing into an empty
-                # accessible field just before Enter, verify it before submitting.
-                following = req['steps'][i+1] if i+1 < len(req['steps']) else {}
-                if (action == 'type' and following.get('action') == 'key'
-                        and following['key'].lower() == 'enter' and b.name == 'x11'
-                        and not any(ch in step['text'] for ch in '\r\n\t')):
+                if action == 'type' and b.name == 'x11':
                     rows, _ = scan_controls(b, geom, screen)
                     fields = [row for row in rows if row[0].get('editable') and row[0].get('focused')]
-                    if len(fields) == 1:
-                        try:
-                            if fields[0][1].get_character_count() == 0:
-                                check_typed = fields[0]
-                        except Exception:
-                            raise DesktopError('computer_focus_unconfirmed')
+                    require(len(fields) <= 1, 'focus_unconfirmed')
+                    if fields:
+                        check_typed = fields[0]
+                        execute = lambda: insert_text(b, check_typed, step['text'], req, edge, screen)
+                    else:
+                        # A keyboard-only surface (e.g. a terminal) has no editable text interface.
+                        plans[i] = b.prepare(step)
+                        if isinstance(plans[i], str):
+                            raw_chars += len(plans[i])
+                            require(raw_chars <= 256, 'text_limit')
             require(b.cursor() == pointer, 'user_interrupted')
         except DesktopError as error:
             return stopped(req, b, edge, screen, i, error)
@@ -1074,12 +1327,12 @@ def main(req):
                 req['view'] = 'active'
                 req.pop('region', None)
                 geom, screen = await_window(b, req, edge, step, pointer, handle)
+            elif action == 'hold':
+                timed_hold(b, plans[i], step['duration_ms'], keyboard_focus, pointer)
             elif execute:
                 execute()
             elif action != 'wait_window':
                 perform(b, step, plans[i])
-                if check_typed:
-                    confirm_edit(b, check_typed, step['text'], req, edge, screen)
         except DesktopError as error:
             if str(error) in ('computer_focus_unconfirmed', 'computer_fill_unconfirmed', 'computer_window_missing',
                               'computer_window_timeout', 'computer_user_interrupted'):
@@ -1096,7 +1349,7 @@ def main(req):
     try:
         if follow is not None:
             return follow_activation(b, req, edge, follow)
-        time.sleep(req.get('after_ms', 0 if waiting or verified else 150)/1000)
+        time.sleep(req.get('after_ms', 0 if waiting or verified or action == 'hold' else 150)/1000)
         return observe(b, req, edge, baseline)
     except Exception:
         return {'capture_error': 'computer_capture_failed'}

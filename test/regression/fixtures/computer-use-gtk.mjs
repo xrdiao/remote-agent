@@ -66,8 +66,8 @@ const cleared = await named([{action:'activate',name:'Note'}, {action:'key',key:
 assert.equal(cleared.state,'SUCCEEDED');
 const mixed = await named([{action:'type',text:'x'}, {action:'key',key:'ctrl+a'}, {action:'key',key:'backspace'},
   {action:'wait',ms:120}, {action:'type',text:'ok'}, {action:'key',key:'enter'}]);
-assert.deepEqual(mixed.result.verified_type_steps,[4],JSON.stringify(mixed));
-assert.equal(mixed.result.text_verified,undefined);
+assert.equal(mixed.result.text_verified,true,JSON.stringify(mixed));
+assert.equal(mixed.result.verified_type_steps,undefined);
 await named([{action:'key',key:'ctrl+a'}, {action:'key',key:'backspace'}]);
 const rejected = await named([{action:'type',text:'Too long'}, {action:'key',key:'enter'}],{},true);
 assert.equal(rejected.error,'computer_fill_unconfirmed',JSON.stringify(rejected));

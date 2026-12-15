@@ -9,6 +9,15 @@ const ordinary = process.env.RD_FORM_MODE==='--chrome-window';
 if (ordinary) assert.ok(screen.elements.some(e=>e.role==='page tab'));
 const value = ordinary ? 'RallyDeck 你好!' : 'Example 测试';
 
+// Exercise both replacement and insertion on an IME-sensitive string.
+const typed = await ui({view_id:screen.view_id,image:false,client_request_id:randomUUID(),steps:[
+  {action:'fill',name:'Note',text:'abc123'},
+  {action:'type',text:'中文AbC123'},
+],wait_for:'Direct input verified',wait_ms:1500},true,false);
+assert.equal(typed.screen?.wait,'matched',JSON.stringify(typed));
+assert.equal(typed.result.text_verified,true);
+assert.equal(typed.result.keyboard,undefined);
+
 const params = {view_id:screen.view_id,image:'auto',client_request_id:randomUUID(),steps:[
   {action:'fill',name:'Note',text:value},
   {action:'activate',name:'Save draft'},

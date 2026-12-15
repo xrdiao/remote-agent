@@ -9,7 +9,10 @@
   let note = document.querySelector('input');
   const result = document.querySelector('span');
   // Modern forms may replace the DOM node immediately after editing.
+  let typedKeys = 0;
+  note.onkeydown = event => { if (event.key.length===1 || event.key==='Process') typedKeys++; };
   note.oninput = () => {
+    if (note.value==='abc123中文AbC123' && !typedKeys) result.textContent='Direct input verified';
     if (!note.value.endsWith('!')) return;
     const current = note.cloneNode(true);
     note.replaceWith(current);

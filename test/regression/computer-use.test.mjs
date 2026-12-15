@@ -20,6 +20,11 @@ const click = {action:'click',x:42,y:16};
 
 test('desktop schema validates complete steps and the aggregate budget', () => {
   const validate = steps => checkArgs(definitionForAction('computer_act'),{view_id,steps,operation_id:randomUUID()});
+  const hold = {action:'hold',key:'up+right',duration_ms:350};
+  validate([hold]);
+  for (const steps of [[{...hold,key:'a+A'}],[{...hold,key:'up++right'}],[{...hold,duration_ms:0}],
+    [{...hold,duration_ms:5001}],[{action:'hold',key:'left'}],[hold,{...hold,duration_ms:4700}]])
+    assert.throws(()=>validate(steps), /invalid_steps/);
   validate([click,{action:'activate',ref:'0'.repeat(16)},{action:'move',x:0,y:1},{action:'drag',x:4,y:5,to_x:6,to_y:7},
     {action:'key',key:'ctrl+a'},{action:'type',text:'hello'},{action:'wait',ms:1},
     {action:'scroll',x:10,y:9,direction:'down',ticks:3}]);

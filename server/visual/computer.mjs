@@ -24,6 +24,9 @@ function invoke(request, options) {
       failure = 'computer_backend_timeout';
       child.kill();
     }, 20000);
+    const monitor = request.steps?.some(step => step.action === 'hold') && setInterval(() => {
+      if (!allowed(options)) { failure = 'device_pairing_revoked'; child.stdin.end(); }
+    }, 40);
     child.on('error', () => { failure = 'computer_backend_missing'; });
     child.stdin.on('error', () => {}); // close records a lost worker as an uncertain outcome
     const lines = createInterface({ input: child.stdout });
@@ -48,6 +51,7 @@ function invoke(request, options) {
     });
     child.once('close', () => {
       clearTimeout(timer);
+      if (monitor) clearInterval(monitor);
       if (request.steps && completed === request.steps.length) {
         resolve({ completed, verified, frame:result?.screen || result?.window_closed ? result : {capture_error:'computer_capture_failed'} });
         return;
@@ -75,14 +79,15 @@ export async function computerUse(device, args, options = {}) {
     options.controllerClient, options.operationOwner])).digest('hex');
   // A waiting observer must not block the controller that will trigger the change.
   const waiting = !args.steps && (args.wait_ms || args.wait_for);
-  const pending = queue.then(() => invoke({...args,binding}, options));
+  const pending = queue.then(() => invoke({...args,binding,local_live:options.localDesktop === true}, options));
   if (!waiting) queue = pending.then(() => {}, () => {});
   try {
     const result = await pending;
     if (!args.steps) return result;
     if (allowed(options)) options.onComputerFrame?.(result.frame);
-    const rawKeyboard = args.steps.some(step => ['type','key'].includes(step.action));
     const {verified} = result;
+    const rawKeyboard = args.steps.some((step, i) => step.action === 'key' || step.action === 'hold'
+      || step.action === 'type' && !verified.includes(i));
     // A read-back verifies text, never the effect of a subsequent Enter.
     const evidence = verified.length && (verified.length === args.steps.filter(step => step.action === 'type').length
       ? {text_verified:true} : {verified_type_steps:verified});

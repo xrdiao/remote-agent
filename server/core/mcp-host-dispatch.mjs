@@ -264,6 +264,8 @@ export async function runTool(device, scope, name, args, options) {
     args = exactSessionArgs(args);
   }
   if (hostActions.has(name)) return executeHostTool(device, name, args, options, value => terminalService.runCommand(value));
+  if (name === 'computer_observe' && args.view === 'status')
+    options = { ...options, localDesktop:scopes.includes('ra:control') };
   let result = await exec(device, name, args, options);
   if (observe) {
     getValidDevice(device.id);

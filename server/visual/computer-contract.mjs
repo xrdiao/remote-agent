@@ -26,6 +26,8 @@ const variants = [
   step('drag',{ ...point, to_x:coordinate, to_y:coordinate, duration_ms:int(50,1200) },['x','y','to_x','to_y']),
   step('scroll',{ ...point, direction:{ type:'string', enum:['up','down','left','right'] }, ticks:int(1,20) }),
   step('key',{ key:{...text(64),description:'A key or chord, e.g. ctrl+a, shift+tab, enter, alt+f4.'} }),
+  step('hold',{key:{...text(96),pattern:'^[a-zA-Z0-9]+(?:[+][a-zA-Z0-9]+){0,5}$',
+    description:'Hold simultaneous keys, e.g. up+right. Always released at step end.'},duration_ms:int(1,5000)}),
   step('type',{ text:text(2048) }),
   step('wait',{ ms:int(1,2000) }),
 ];
@@ -70,6 +72,10 @@ export function validateSteps(steps, checkArgs) {
       if (!Object.hasOwn(item,field)) invalid(location+'.'+field,'required');
     try { checkArgs({ name:'computer_step', inputSchema:shape },item); }
     catch (error) { invalid(location+'.'+error.message.replace(/^invalid_/,''),'invalid_value'); }
+    if (item.action === 'hold') {
+      const keys = item.key.toLowerCase().split('+');
+      if (new Set(keys).size !== keys.length) invalid(location+'.key','duplicate_key');
+    }
     if (item.action === 'wait_closed' && (!i || i !== steps.length-1 || !['key','activate','click'].includes(steps[i-1]?.action)))
       invalid(location,'finish_after_key_activate_or_click');
     if (item.action === 'wait_window' || item.action === 'focus_window') switched = true;
@@ -95,7 +101,7 @@ export const computerHints = {
   computer_elements_incomplete:'The control scan was truncated. Narrow the region or use a visible ref.',
   computer_elements_unavailable:'No accessible controls. Inspect the JPEG or observe with image=true before using coordinates.',
   computer_fill_unconfirmed:'Field text could not be verified. Subsequent steps were not sent. Observe the field and check the original receipt before acting again.',
-  computer_fill_unavailable:'No supported editable control. Observe and inspect focus before typing.',
+  computer_fill_unavailable:'Use an editable text control. Chromium web fields on X11 require GTK 3 with GdkX11 and plain-text drops.',
   computer_focus_unconfirmed:'No confirmed keyboard target. No keys were sent for this step. Inspect the current screen.',
   computer_element_changed:'The control disappeared, was disabled or moved. Observe with elements=true for current refs.',
   computer_no_display:'Use a logged-in interactive desktop. Headless hosts can run RD in a private Xvfb session.',
@@ -106,8 +112,8 @@ export const computerHints = {
   computer_frame_changed:'The screen changed. Check the returned frame or observe again if no frame was attached.',
   computer_out_of_bounds:'Use zero-based coordinates in the returned image, within width and height.',
   computer_key_unavailable:'Use a supported key name and modifiers. Check the active keyboard layout.',
-  computer_text_limit:'On X11, split text steps needing Unicode into batches of at most 256 characters.',
-  computer_text_unavailable:'This X11 keyboard cannot type the requested text directly. Unicode input requires xdotool.',
+  computer_text_limit:'Verified fields support up to 2048 characters including existing text. Raw X11 Unicode keyboard batches support 256 characters.',
+  computer_text_unavailable:'Use fill or focus an accessible field for direct Unicode text. Raw X11 keyboard mapping requires xdotool.',
   computer_capture_failed:'Capture failed. Check desktop access and display support.',
   computer_input_unconfirmed:'Observe the desktop and recover the original receipt. Do not replay an uncertain batch.',
   computer_backend_timeout:'The desktop backend timed out. Check its status before continuing.',
