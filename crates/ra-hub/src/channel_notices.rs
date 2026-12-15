@@ -67,32 +67,52 @@ impl Store {
             self.mailbox_allows(&self.principal(principal)?, &row)?)
     }
 
+    fn check_channel_publisher<'a>(&self, principal: &str, source: &Value, route: &'a Value) -> Result<&'a str> {
+        if source["scope"] != "control" || route["source_principal"] != principal
+            || !route["kinds"].as_array().is_some_and(|items| items.contains(&json!("external")))
+            || route["share_result"] != true {
+            return Err(Error::Code("channel_route_not_found"));
+        }
+        let mailbox = self.get("SELECT * FROM agent_mailboxes WHERE id=?", [field(route, "recipient")?])?;
+        if mailbox.is_null() || mailbox["retired_at"].is_number() {
+            return Err(Error::Code("channel_route_scope_denied"));
+        }
+        let receiver = self.principal(field(&mailbox, "principal_id")?)?;
+        let computer = field(route, "computer_id")?;
+        let mut node = self.computer(computer)?;
+        if node.is_null() || route["source_key"] != crypto::digest(field(&node, "public")?) {
+            return Err(Error::Code("channel_route_scope_denied"));
+        }
+        node["online"] = json!(true);
+        if !self.mailbox_allows(&receiver, &mailbox)?
+            || policy::evaluate(source, &node, "read", &Value::Null).is_some()
+            || policy::evaluate(&receiver, &node, "read", &Value::Null).is_some() {
+            return Err(Error::Code("channel_route_scope_denied"));
+        }
+        Ok(computer)
+    }
+
+    // Keep the administrative subscription payload private. Recheck at publish time.
+    pub fn channel_publish_routes(&self, principal: &str) -> Result<Value> {
+        let source = self.principal(principal)?;
+        let mut routes = Vec::new();
+        for row in self.channel_routes()?.as_array().ok_or(Error::Code("invalid_channel_routes"))? {
+            let route = &row["route"];
+            match self.check_channel_publisher(principal, &source, route) {
+                Ok(computer) => routes.push(json!({"route_id":field(route, "route_id")?,"computer_id":computer})),
+                Err(Error::Code("channel_route_not_found" | "channel_route_scope_denied")) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(Value::Array(routes))
+    }
+
     pub fn publish_channel_notice(&self, principal: &str, intent: &Value) -> Result<Value> {
         self.atomic(|| {
             let row = self.subscription(&format!("channel-route:{}", field(intent, "route_id")?))?;
             let route = &row["route"];
             let source = self.principal(principal)?;
-            if source["scope"] != "control" || route["source_principal"] != principal
-                || !route["kinds"].as_array().is_some_and(|items| items.contains(&json!("external")))
-                || route["share_result"] != true {
-                return Err(Error::Code("channel_route_not_found"));
-            }
-            let mailbox = self.get("SELECT * FROM agent_mailboxes WHERE id=?", [field(route, "recipient")?])?;
-            if mailbox.is_null() || mailbox["retired_at"].is_number() {
-                return Err(Error::Code("channel_route_scope_denied"));
-            }
-            let receiver = self.principal(field(&mailbox, "principal_id")?)?;
-            let computer = field(route, "computer_id")?;
-            let mut node = self.computer(computer)?;
-            if node.is_null() || route["source_key"] != crypto::digest(field(&node, "public")?) {
-                return Err(Error::Code("channel_route_scope_denied"));
-            }
-            node["online"] = json!(true);
-            if !self.mailbox_allows(&receiver, &mailbox)?
-                || policy::evaluate(&source, &node, "read", &Value::Null).is_some()
-                || policy::evaluate(&receiver, &node, "read", &Value::Null).is_some() {
-                return Err(Error::Code("channel_route_scope_denied"));
-            }
+            let computer = self.check_channel_publisher(principal, &source, route)?;
             let owner = format!("channel-notice:{principal}");
             let request = field(intent, "client_request_id")?;
             let prior = self.mutation_prior(&owner, request, EXTERNAL, intent)?;

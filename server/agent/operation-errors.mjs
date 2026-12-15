@@ -76,6 +76,7 @@ const codes = new Set([
   'native_approval_receipt_unconfirmed', 'native_approval_writer_unavailable', 'native_cancel_adapter_unavailable', 'native_cancel_binding_missing',
   'native_cancel_confirmation_timeout', 'native_cancel_project_or_provider_mismatch',
   'native_cancel_prompt_missing', 'native_cancel_turn_changed', 'native_cdp_timeout', 'native_cdp_unavailable', 'native_created_session_readiness_timeout',
+  'feedback_maintainer_required', 'feedback_maintainer_unconfigured', 'feedback_maintainer_owner_changed', 'feedback_workspace_unauthorized',
   'feedback_batch_not_found', 'native_creation_adapter_unavailable', 'native_creation_identity_mismatch', 'native_creation_window_ambiguous', 'native_creation_window_missing_or_ambiguous',
   'native_independent_session_unconfirmed', 'native_project_context_mismatch', 'native_project_context_pending', 'native_project_context_unavailable',
   'native_question_option_not_exact',

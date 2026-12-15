@@ -8,26 +8,32 @@ trap 'rm -rf -- "$root"' EXIT
 export HOME=$root USERPROFILE=$root RA_MCP_TEST_ROOT=$root XDG_SESSION_TYPE=x11
 export XDG_DATA_HOME=$root/data XDG_CACHE_HOME=$root/cache XDG_CONFIG_HOME=$root/config
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY RD_COMPUTER_PYTHON DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS
-if [[ "${1:-}" == --chrome ]]; then
+if [[ ${1:-} == --chrome || ${1:-} == --chrome-window ]]; then
+  export RD_FORM_MODE=$1
   export GDK_BACKEND=x11 XDG_RUNTIME_DIR=$root GIO_USE_VFS=local
   unset NO_AT_BRIDGE
   xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- bash -ec '
+    page="file://$PWD/test/regression/fixtures/computer-use-form.html"
+    options=("--app=$page")
+    if [[ $RD_FORM_MODE == --chrome-window ]];then options=(--force-device-scale-factor=1.5 "$page");fi
     /opt/google/chrome/chrome --user-data-dir="$HOME/chrome" --no-first-run --no-default-browser-check \
       --disable-sync --disable-extensions --disable-background-networking --password-store=basic \
       --force-renderer-accessibility --window-size=900,600 \
-      --app="file://$PWD/test/regression/fixtures/computer-use-form.html" >"$HOME/chrome.log" 2>&1 &
+      "${options[@]}" >"$HOME/chrome.log" 2>&1 &
     pid=$!
     trap "kill $pid 2>/dev/null || true" EXIT
-    timeout 10 xdotool search --sync --onlyvisible --name "^RD Form$" windowraise windowfocus
+    timeout 10 xdotool search --sync --onlyvisible --name "^RD Form" windowraise windowfocus
     timeout 35 node test/regression/fixtures/computer-use-form.mjs
   '
   exit
 fi
-if [[ ${1:-} == --dialog ]]; then
+if [[ ${1:-} == --dialog || ${1:-} == --dialog-scale ]]; then
+  export RD_DIALOG_MODE=$1
   # GTK gives X input focus to a 1×1 child under some window managers.
   export GDK_BACKEND=x11 XDG_RUNTIME_DIR=$root GIO_USE_VFS=local
   unset NO_AT_BRIDGE
   xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- bash -ec '
+    if [[ $RD_DIALOG_MODE == --dialog-scale ]];then export GDK_SCALE=2; xdotool key Caps_Lock; fi
     zenity --entry --title="RD Entry" --text="Enter note" >"$HOME/receipt" &
     pid=$!
     trap "kill $pid 2>/dev/null || true" EXIT
@@ -37,7 +43,9 @@ if [[ ${1:-} == --dialog ]]; then
     xdotool windowfocus --sync "$child"
     timeout 20 node test/regression/fixtures/computer-use-dialog.mjs
     wait "$pid"
-    test "$(cat "$HOME/receipt")" = "RD 中文"
+    expected="RD 中文"
+    if [[ $RD_DIALOG_MODE == --dialog-scale ]];then expected=RallyDeck;fi
+    test "$(cat "$HOME/receipt")" = "$expected"
     echo "GTK 1x1 focus proxy, unnamed entry and confirmed submission passed"
   '
   exit

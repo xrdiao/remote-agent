@@ -39,17 +39,17 @@ const stopDriverLifecycles = [];
 let core, hubAdapter, pairedHub, pairedHubInstance;
 const remoteMcpUrl = process.env.RD_MCP_PUBLIC_URL || process.env.RA_MCP_PUBLIC_URL || CONFIG.mcp?.publicUrl;
 let taskPort;
-const hubAuthority = createRustHubAuthority({verify:(authority,fresh)=>
-  pairedHubInstance?.authorizeGrant(authority.hub_grant,{fresh})??false});
+const hubAuthority = createRustHubAuthority({verify:(authority,fresh,onUnavailable)=>
+  pairedHubInstance?.authorizeGrant(authority.hub_grant,{fresh,onUnavailable})??false});
 let adaptation;
 try { adaptation = selfAdaptationConfig(CONFIG.selfAdaptation); }
 catch (error) { console.warn('[ra-feedback] invalid maintainer configuration', error.code || error.message); }
 let stopSelfAdaptation;
 const rustAuth = remoteMcpUrl ? createMcpAuthorization(remoteMcpUrl) : null;
-const authorizeDispatch = (authority,_action,fresh=false) => authority.authorization_ref === 'ra-self-adaptation'
+const authorizeDispatch = (authority,_action,fresh=false,onUnavailable) => authority.authorization_ref === 'ra-self-adaptation'
   ? allowsSelfAdaptation(adaptation, authority, currentPairedCommand) : authority.authorization_ref === 'mcp-oauth'
   ? rustAuth?.canDispatch({ device: authority.device_id, client: authority.principal_id }) === true
-  : authority.authorization_ref === 'paired-pwa' ? currentPairedCommand(authority) : hubAuthority.permits(authority,fresh);
+  : authority.authorization_ref === 'paired-pwa' ? currentPairedCommand(authority) : hubAuthority.permits(authority,fresh,onUnavailable);
 const hubUrl = process.env.RA_HUB_ADAPTER_URL || '';
 const getPairedHub = () => pairedHub ??= import('./hub/adapter.mjs')
   .then(({ createPairedHubAdapter }) => pairedHubInstance = createPairedHubAdapter({

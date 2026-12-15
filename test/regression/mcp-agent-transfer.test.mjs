@@ -1585,6 +1585,15 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert(cancelled.operation_id, JSON.stringify(cancelled));
     assert.equal(cancelled.result.state, 'CANCELLED');
     assert.equal((await target.call('status', accepted.operation_id)).state, 'CANCELLED');
+    const resume = control('manage_transfer', {
+      op: 'resume', transfer_id: accepted.operation_id, client_request_id: 'hub-resume-cancelled',
+    });
+    const denied = await invoke(resume);
+    assert.equal(denied.error, 'transfer_cancelled', JSON.stringify(denied));
+    assert.match(denied.hint, /cannot be resumed.*transfer_file.*new client_request_id/);
+    assert.equal(denied.state, 'FAILED');
+    assert.equal((await invoke(resume)).operation_id, denied.operation_id);
+    assert.equal((await target.call('status', accepted.operation_id)).state, 'CANCELLED');
     assert.equal(fs.existsSync(targetFile('hub-cancel.dat')), false);
     assert.deepEqual(temporary(), []);
     await source.call('releasePacket');

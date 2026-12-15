@@ -2,7 +2,7 @@
 
 ## 正式运行（2026-12-15，北京时间）
 
-- 正式标签 v627（1409338e）。lihe、sysu、NUC、rong、Windows 五机在线，sysu 固定 Hub 与 lihe 微信通道同步切换。见 [集群验收及 Windows 启动修正](docs/repair/v627-live-release.md)。NUC 双向控制，网络保护保持。Windows 在 Hub 上只读，原直连保留控制。lihe 为 Feedback 维护节点，阈值 5 条或 24 小时。
+- Hub 实测 lihe、sysu、NUC、rong、Windows 五机在线，均为 49bc0630。Windows 在 Hub 只读，原直连保留控制。NUC 网络保护保持。GPT Work 的「RA Feedback 批次处理」已启用，监听 `feedback.batch_ready`。lihe 缺少 `selfAdaptation.workPrincipal`，当前未公布维护能力。见[维护配置](docs/integrations/ra-self-adaptation.md)。
 - GitHub Pages 仍为 v624。v625 候选保留远端最新 url.json，见 _shots/rel625/pages/revision。lihe 的 GitHub 凭据读取和推送预检超时。
 
 ## 已并入 v625
@@ -11,7 +11,7 @@
 
 ## dev 候选
 
-- [v627 后的实际工作流复验](docs/repair/agent-ux-v627.md) 覆盖桌面、Fusion 交付、信箱、终态订阅、会话与门禁路由、文件锁回执。[桌面实测](docs/repair/desktop-flow-v627.md) 新增跨应用切换、弹窗接续、鼠标接管与关闭核对。仅 dev 隔离验证，未切版。
+- dev 已修复 [Fusion 跨机授权超时、失败交付、对账与批次回调](docs/integrations/fusion-agent.md)，C2、S2 隔离回放通过，未切版。另含桌面输入、反馈和通知路由、审批去重与续传诊断。Claude、Codex 旧跳过项已恢复，Windows DACL 在 DXR 单独运行。
 
 ## 内部试用
 

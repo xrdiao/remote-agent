@@ -62,6 +62,16 @@ assert.equal(clipped.state,'UNKNOWN');
 assert.equal(clipped.error,'computer_fill_unconfirmed');
 assert.equal(clipped.result.completed,0);
 assert.equal(clipped.next_call.arguments.action,'operation_status');
+const cleared = await named([{action:'activate',name:'Note'}, {action:'key',key:'ctrl+a'}, {action:'key',key:'backspace'}]);
+assert.equal(cleared.state,'SUCCEEDED');
+const mixed = await named([{action:'type',text:'x'}, {action:'key',key:'ctrl+a'}, {action:'key',key:'backspace'},
+  {action:'wait',ms:120}, {action:'type',text:'ok'}, {action:'key',key:'enter'}]);
+assert.deepEqual(mixed.result.verified_type_steps,[4],JSON.stringify(mixed));
+assert.equal(mixed.result.text_verified,undefined);
+await named([{action:'key',key:'ctrl+a'}, {action:'key',key:'backspace'}]);
+const rejected = await named([{action:'type',text:'Too long'}, {action:'key',key:'enter'}],{},true);
+assert.equal(rejected.error,'computer_fill_unconfirmed',JSON.stringify(rejected));
+assert.equal(rejected.result.completed,0);
 assert.equal(state().clicks,1);
 fs.writeFileSync(path.join(process.env.HOME,'move'),'move');
 await delay(250);

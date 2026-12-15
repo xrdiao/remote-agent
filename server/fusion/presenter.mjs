@@ -3,7 +3,7 @@ import { agentDefinitions } from '../agents/definitions.mjs';
 import { fusionSummary, fusionAttemptWorkIds, fusionUnsentMainFailure, NATIVE_UNSETTLED, stateOfFusionRun } from './state.mjs';
 import { collaborationMessages, collaborationReceipt } from './collaboration.mjs';
 import { fusionRouteCapabilities, fusionWorkerCollaboration } from './provider-contract.mjs';
-import { fusionPendingReviews } from './control.mjs';
+import { fusionPendingReviews, reviewedFailure } from './control.mjs';
 import { fusionAttention } from './attention.mjs';
 import { indexFusionRun } from './run-index.mjs';
 import { fusionRuntime } from './runner.mjs';
@@ -65,7 +65,7 @@ function taskSummaries(run, index, attention) {
   });
 }
 
-// A successful native turn is evidence for review. Only Fusion deliver can close the work.
+// A completed native turn alone cannot establish a successful business outcome.
 // Derive this on read so recovered runs and later continuations use the same evidence.
 export function fusionUndeliveredMain(run, work) {
   if (!run.projectScoped || work?.status !== 'running' || work.candidate || run.stopRequested
@@ -82,7 +82,7 @@ export function fusionUndeliveredMain(run, work) {
 }
 
 function fusionWorkPhase(run, work, tasks, attention, undelivered) {
-  if (work.status === 'completed') return 'delivered';
+  if (work.status === 'completed' || work.status === 'failed' && work.deliveries.at(-1)?.outcome === 'failed') return 'delivered';
   if (['stopped', 'stopping'].includes(work.status)) return work.status;
   if (run.stopRequested) return run.status === 'stopped' ? 'stopped' : 'stopping';
   if (work.status === 'awaiting_user' || attention.some(row => !row.workId || row.workId === work.id)) return 'awaiting_input';
@@ -238,12 +238,14 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
         : ['stopped', 'stopping'].includes(phase) ? phase : work.status;
       const text = main?.result.text || '';
       const delivery = work.deliveries.at(-1);
+      const recoverable = phase === 'delivery_missing' && reviewedFailure(run, work, main);
       return { id: work.id, title: work.title, goal: work.goal?.slice(0, 800), status, phase,
+        ...(recoverable && { failure_report_ready: true }),
         ...(phase === 'delivery_missing' && { main_result: { attempt_id: main.id, native_status: 'completed', ended_at: main.endedAt,
           output: detail ? text : text.slice(0, 1200), truncated: !detail && text.length > 1200 } }),
         ...(detail && work.peerGrants?.length && { peer_grants: work.peerGrants.map(({ computer_id, access }) => ({ computer_id, access })) }),
-        ...(delivery && { [status === 'completed' ? 'delivery' : 'previous_delivery']: detail ? delivery : {
-          summary: delivery.summary, main_attempt_id: delivery.mainAttemptId,
+        ...(delivery && { [phase === 'delivered' ? 'delivery' : 'previous_delivery']: detail ? delivery : {
+          summary: delivery.summary, main_attempt_id: delivery.mainAttemptId, ...(delivery.outcome && { outcome: delivery.outcome }),
         } }),
       };
     }),

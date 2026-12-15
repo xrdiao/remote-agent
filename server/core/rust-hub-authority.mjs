@@ -10,8 +10,8 @@ export function createRustHubAuthority({verify}={}) {
       for(const [id,grant] of grants)if(!grant())grants.delete(id);
       grants.set(key(authority),authorized);return true;
     },
-    permits(authority,fresh=false) {
-      if(verify)return authority.hub_grant?verify(authority,fresh):false;
+    permits(authority,fresh=false,onUnavailable) {
+      if(verify)return authority.hub_grant?verify(authority,fresh,onUnavailable):false;
       return grants.get(key(authority))?.()===true;
     },
   };

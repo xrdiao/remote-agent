@@ -533,7 +533,7 @@ export class FusionAgent {
             local: { id: task.id, root: work.project.root, scope: task.scope },
             clientId: run.externalAuthority?.principal_id,
             delegation:run.externalAuthority?.hub_grant,
-            refreshAuthority:()=>this.authorizeDispatch?.(run.externalAuthority,'fusion_submit',true),
+            refreshAuthority: report => this.authorizeDispatch?.(run.externalAuthority,'fusion_submit',true,report),
             authorized: () => Boolean(run.externalAuthority) && !abort.signal.aborted && !stopping() && !runtime.done
               && this.authorizeDispatch?.(run.externalAuthority) === true,
             audit: entry => update(attempt => { attempt.peerCalls = [...(attempt.peerCalls || []).slice(-63), entry]; }),

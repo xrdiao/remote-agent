@@ -231,7 +231,7 @@ export const FUSION_FAST_TOOLS = [{ ...FUSION_TOOLS[0],
     tasks: { type: 'array', minItems: 1, maxItems: 24, items: fastTask },
     wake: { type: 'string', enum: ['batch', 'each', 'inline'], description: 'each (default) exposes eligible events individually. batch groups eligible results from this dispatch. inline waits briefly in this tool call.' },
     execution: fastExecution, prompt: string, summary: string, ...continuationPermissions, peer: peerCall,
-    conclusions: { type: 'array', maxItems: 96, items: conclusion, description: 'Verified native results. To release dependent jobs before final delivery, submit conclusions without a summary.' },
+    conclusions: { type: 'array', maxItems: 96, items: conclusion, description: 'Verified native results. Include summary to close with a reported failure. Failed tasks stay failed. Use conclusions alone for successful prerequisites.' },
     reason: string, question: string, options: strings, message: collaborationInput,
   } },
 }];

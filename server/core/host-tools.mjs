@@ -186,6 +186,8 @@ async function exec(device, name, args, options, runCommand) {
     return mutate(async () => {
       if (!authorized()) throw Error('device_pairing_revoked');
       let status = agentTransferStatus({ device, id: original.id });
+      if (args.action === 'resume' && (status ?? original.current_transfer)?.state === 'CANCELLED')
+        throw Error('transfer_cancelled');
       if (args.action === 'cancel') status = await cancelAgentTransfer({ device, id: original.id });
       else if (status?.state === 'PAUSED' || status?.state === 'UNKNOWN' || !status && original.state === 'STARTED')
         status = await startAgentTransfer({ device, pairedHub, id: original.id, ...(!status && { prepared }),

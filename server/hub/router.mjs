@@ -78,6 +78,12 @@ function withRecoveryTarget(result, computer_id, describe = false) {
     payload.computer_id = computer_id;
     changed = true;
   }
+  if (payload?.feedback_subscription?.arguments) {
+    payload.feedback_subscription.arguments.target = computer_id;
+    for (const trigger of payload.host_subscription?.triggers ?? [])
+      if (trigger.event === 'feedback.resolved' && trigger.params) trigger.params.target = computer_id;
+    changed = true;
+  }
   // A Relay's local ID can differ from its Hub pairing ID. Return selectors
   // that can be passed back through this connection without manual decoding.
   if (Array.isArray(payload?.sessions)) {
@@ -636,6 +642,9 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         next_call: describeCall(action) });
     const nativeFailure = hubNativeParameterFailure(action, params);
     if (nativeFailure) {
+      if (action === 'publish_channel_notice' && nativeFailure.fields?.includes('route_id'))
+        return packet({ ...nativeFailure, hint: 'Choose route_id with list_channel_routes. Omit target.',
+          next_call: { name: 'ra_read', arguments: { action: 'list_channel_routes', params: {} } } });
       if (['list_agent_sessions', 'pull_channel_notices'].includes(action) && params.agent_id === undefined
           && params.session_key === undefined && nativeFailure.fields?.every(field => ['agent_id', 'session_key'].includes(field)))
         return packet({ ...nativeFailure,
@@ -848,7 +857,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         return packet({ error: 'invalid_receipt_reference', hint: 'Use the original receipt_ticket to recover this write.' });
       routed = routes.map(row => row.computer_id);
     }
-    const feedbackAction = action === 'feedback' || action === 'feedback_batch';
+    const feedbackAction = ['feedback', 'feedback_batch', 'get_feedback_batch'].includes(action);
     if (feedbackAction && validHubRequestId(params.client_request_id)) {
       const routes = await store.routeReceipt(receiptOwner(actor), action, undefined, params.client_request_id);
       routed = routes.map(row => row.computer_id);
@@ -881,11 +890,14 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     }
     let feedbackTarget;
     if (feedbackAction && !selected && !eligible.length) {
-      const candidates = store.computers().filter(node => !nodeAccess(actor, node, 'control')
-        && connection(node.id)?.capabilities.feedback_maintainer);
-      if (candidates.length !== 1) return packet({ error: candidates.length ? 'ambiguous_target' : 'feedback_maintainer_unavailable',
-        hint: 'Select the authorized feedback maintainer shown by list_nodes.' });
-      feedbackTarget = candidates[0].id;
+      const candidates = nodeViews(actor).filter(row => row.feedback_maintainer)
+        .map(({ alias, computer_id }) => ({ alias, computer_id }));
+      if (!candidates.length) return packet({ error: 'feedback_maintainer_unavailable',
+        hint: action === 'feedback' ? 'No authorized online node advertises a feedback maintainer. Keep the report locally or set target to a writable node for storage only.'
+          : 'No authorized online feedback maintainer is available. Batch access requires the designated Work principal.' });
+      if (candidates.length > 1) return packet({ error: 'ambiguous_target', candidates,
+        hint: 'Choose a feedback maintainer from candidates. Put target beside action and params.' });
+      feedbackTarget = candidates[0].computer_id;
     }
     const computer_id = selected?.id ?? eligible[0] ?? feedbackTarget;
     if (!computer_id && action === 'operation_status') {

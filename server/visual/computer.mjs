@@ -19,6 +19,7 @@ function invoke(request, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(python, ['-I','-B',worker], { windowsHide:true, stdio:['pipe','pipe','ignore'] });
     let completed = 0, granted = 0, result, failure;
+    const verified = [];
     const timer = setTimeout(() => {
       failure = 'computer_backend_timeout';
       child.kill();
@@ -39,13 +40,16 @@ function invoke(request, options) {
         granted++;
         child.stdin.write('go\n');
       } else if (packet.completed !== undefined) {
-        if (packet.completed === granted) completed = granted;
+        if (packet.completed === granted && granted === completed+1) {
+          if (packet.text_verified && request.steps[completed].action === 'type') verified.push(completed);
+          completed = granted;
+        }
       } else result = packet;
     });
     child.once('close', () => {
       clearTimeout(timer);
       if (request.steps && completed === request.steps.length) {
-        resolve({ completed, frame:result?.screen || result?.window_closed ? result : {capture_error:'computer_capture_failed'} });
+        resolve({ completed, verified, frame:result?.screen || result?.window_closed ? result : {capture_error:'computer_capture_failed'} });
         return;
       }
       if (!request.steps && result && !result.error) return resolve(result);
@@ -78,8 +82,12 @@ export async function computerUse(device, args, options = {}) {
     if (!args.steps) return result;
     if (allowed(options)) options.onComputerFrame?.(result.frame);
     const rawKeyboard = args.steps.some(step => ['type','key'].includes(step.action));
+    const {verified} = result;
+    // A read-back verifies text, never the effect of a subsequent Enter.
+    const evidence = verified.length && (verified.length === args.steps.filter(step => step.action === 'type').length
+      ? {text_verified:true} : {verified_type_steps:verified});
     return { completed:result.completed, ...(args.steps.at(-1).action === 'wait_closed' && {window_closed:true}),
-      ...(rawKeyboard && {keyboard:'sent_unverified'}) };
+      ...(rawKeyboard && {keyboard:'sent_unverified'}), ...evidence };
   } catch (error) {
     if (args.view !== 'status' || !Object.hasOwn(computerHints,error.message)) throw error;
     return { available:false, input:false, reason:error.message, hint:computerHints[error.message] };

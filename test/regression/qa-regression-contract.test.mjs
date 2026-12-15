@@ -85,7 +85,8 @@ test('regression filters report zero matches as failure and preserve matching an
   for (const filter of ['sample', undefined]) {
     const matched = run(filter);
     assert.equal(matched.status, 0, matched.stdout + matched.stderr);
-    assert.match(matched.stdout, /TOTAL pass=1 fail=0/);
+    assert.match(matched.stdout, /TOTAL pass=1 fail=0 skipped=1/);
+    assert.match(matched.stdout, /SKIPPED sample: .*legitimate skip/);
   }
   assert.equal(runs().length, 2);
   const defaultRuns = new Set(runs());

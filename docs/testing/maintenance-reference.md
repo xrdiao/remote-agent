@@ -67,5 +67,6 @@ Fusion 测试采用同软件串行、每软件一个测试窗口；零子任务�
 
 ## 验收入口
 - 离线运行 `npm run check`（含 Core SQLite 写入边界与驱动边界）、`cargo test --manifest-path crates/ra-core/Cargo.toml`、`npm run test:contract`、`node test/contract/differential.mjs` 与 `npm run test:regression`。Node 套件使用与候选提交匹配的 Rust 构建及隔离 HOME。保留 Windows 平台守卫和继承 stdio。
+- 回归汇总中的 `skipped` 需与 `SKIPPED` 用例名对应。在有 `dev`、`main` 分支的工作树内，Orca 隔离用例自动复用校验过的 Core。Linux 报告 `windows-patch-acl` 时，在 Windows 隔离目录核对测试文件和 `windows-secure-files.mjs`、`windows-secure-files.cs` 与候选一致，再运行 `node --test test/regression/windows-patch-acl.test.mjs`。分别保留两端结果，跨平台汇总按用例去重。
 - 实机：`npm test` 即 `npm run qa:browser`，按受影响软件/功能选择，见 `scripts/browser-tests/README.md`；MCP 入口用 `rd_read`/`rd_control` 对隔离项目操作。不以静态、模拟、ACK 或单一入口代替真实全链路。
 - MCP 效率评估保留正常工具发现条件下的真实 Agent 调用轨迹，以任务结果和原始证据验收，接受合法的等价调用方式。脚本最优路径、函数投影字节、HTTP 字节和宿主实际 token 分别报告；基础设施故障与产品失败分开保留。直连本机省略目标 ID，直连转发仅使用通过已配对 Hub 发现且授权的 Peer。公开写操作以调用方的稳定 client_request_id 绑定。回执查询读取原操作、关联任务及已确认的原生或传输证据。公开 MCP 只包含 Agent 业务操作，内部编排、统计和调试由内部接口承担。跨机文件使用授权 Hub 传输和双端工作区核验，原传输身份在续传时保持。

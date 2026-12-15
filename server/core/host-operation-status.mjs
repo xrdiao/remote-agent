@@ -117,8 +117,11 @@ export async function readHostOperationStatus(device, scope, id, { operationOwne
   if (row.name === 'feedback' && row.result?.feedback_id === id) {
     const progress = await readFeedbackProgress(id);
     if (progress) {
-      const { batch: previousBatch, ...result } = row.result;
-      row = { ...row, result: { ...result, ...progress } };
+      const { batch: previousBatch, result_event, ...result } = row.result;
+      const configured = progress.processing_state === 'accepted'
+        ? result.maintainer_configured : progress.processing_state !== 'maintainer_unconfigured';
+      row = { ...row, result: { ...result, ...progress, maintainer_configured: configured,
+        ...(configured && progress.processing_state !== 'resolved' && { result_event: 'feedback.resolved' }) } };
     }
   }
   getValidDevice(device.id);

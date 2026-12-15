@@ -25,8 +25,8 @@ function fixture(t, policy = {}) {
   };
   return {
     submissions, documents,
-    start() {
-      const close = startSelfAdaptation(core, config, () => 'test-computer', () => true);
+    start(authorized = () => true) {
+      const close = startSelfAdaptation(core, config, () => 'test-computer', authorized);
       t.after(close);
       return close;
     },
@@ -119,7 +119,7 @@ test('a ready Work batch bypasses native dispatch and settles the original feedb
   assert.equal((await readFeedbackProgress('one')).processing_state, 'awaiting_work');
   const auth = { hubEventOwner: 'work-maintainer', authorized: () => true };
   await assert.rejects(() => handleFeedbackBatch({ op: 'read', batch_id: 'one' },
-    { ...auth, hubEventOwner: 'reporter' }), /scope_required/);
+    { ...auth, hubEventOwner: 'reporter' }), /feedback_maintainer_required/);
   const batch = await handleFeedbackBatch({ op: 'read', batch_id: 'one' }, auth);
   assert.deepEqual(batch.settings, settings);
   assert.deepEqual(batch.feedback_ids, ['one', 'two']);
@@ -143,7 +143,7 @@ test('the first authorized Work read persists once and never claims that a worke
   const ready = f.documents.get('maintainer');
   const read = { op: 'read', batch_id: 'a' };
   const auth = { hubEventOwner: 'maintainer', authorized: () => true };
-  await assert.rejects(handleFeedbackBatch(read, { ...auth, hubEventOwner: 'other' }), /scope_required/);
+  await assert.rejects(handleFeedbackBatch(read, { ...auth, hubEventOwner: 'other' }), /feedback_maintainer_required/);
   const pending = await readFeedbackProgress('b');
   assert.equal(pending.processing_state, 'awaiting_work');
   assert.equal(pending.batch.ready_at, ready.readyAt);
@@ -173,6 +173,13 @@ test('the first authorized Work read persists once and never claims that a worke
   assert.equal((await readFeedbackProgress('d')).batch.first_read_at, undefined);
 });
 
+test('Work ownership and local maintenance workspace access fail separately', async t => {
+  fixture(t, { workPrincipal: 'maintenance' }).start(() => false);
+  const auth = { hubEventOwner: 'maintenance', authorized: () => true };
+  assert.equal((await handleFeedbackBatch({ op: 'status' }, auth)).processing_state, 'no_pending_feedback');
+  await assert.rejects(handleFeedbackBatch({ op: 'flush' }, auth), /feedback_workspace_unauthorized/);
+});
+
 test('authorized flush opens one Work batch online and leaves the next batch on the normal policy', async t => {
   const f = fixture(t, { workPrincipal: 'work-maintainer' });
   const auth = { hubEventOwner: 'work-maintainer', authorized: () => true };
@@ -183,7 +190,7 @@ test('authorized flush opens one Work batch online and leaves the next batch on 
     report_count: 0, processing_state: 'no_pending_feedback',
   });
   await f.report('one');
-  await assert.rejects(() => handleFeedbackBatch(flush, { ...auth, hubEventOwner: 'reporter' }), /scope_required/);
+  await assert.rejects(() => handleFeedbackBatch(flush, { ...auth, hubEventOwner: 'reporter' }), /feedback_maintainer_required/);
   await assert.rejects(() => handleFeedbackBatch({ ...flush, batch_id: 'one' }, auth), /invalid_args/);
   assert.equal((await readFeedbackProgress('one')).processing_state, 'waiting_for_batch');
   await assert.rejects(() => handleFeedbackBatch({ op: 'read' }, auth), /invalid_args/);
@@ -225,7 +232,7 @@ test('Work can resume the original batch after restart without a second issue, r
   assert.equal(ready.report_count, 2);
   assert.equal(ready.batch.first_read_at, undefined);
   assert.equal(f.documents.get('maintainer').revision, initial.revision);
-  await assert.rejects(handleFeedbackBatch({ op: 'status' }, { ...auth, hubEventOwner: 'reporter' }), /scope_required/);
+  await assert.rejects(handleFeedbackBatch({ op: 'status' }, { ...auth, hubEventOwner: 'reporter' }), /feedback_maintainer_required/);
   await assert.rejects(handleFeedbackBatch({ op: 'status', batch_id: 'a' }, auth), /invalid_args/);
   const read = await handleFeedbackBatch({ op: 'read', batch_id: ready.batch_id }, auth);
   const revision = f.documents.get('maintainer').revision;

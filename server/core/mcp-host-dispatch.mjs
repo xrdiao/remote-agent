@@ -129,6 +129,11 @@ async function exec(device,name,args,options) {
   if (name === 'computer_observe') return computerUse(device,args,options);
   if (name === 'computer_act') return mutate(() => computerUse(device,args,options));
   if (name === 'feedback') return mutate(() => submitFeedback(device, args, options));
+  if (name === 'get_feedback_batch') {
+    const op = args.op ?? 'status';
+    if (op !== 'status' && op !== 'history') throw Error('invalid_args');
+    return handleFeedbackBatch({ ...args, op }, options);
+  }
   if (name === 'feedback_batch') return mutate(() => handleFeedbackBatch(args, options));
   if (eventActions.has(name)) {
     if (!options?.eventCall) throw Error('unknown_action');

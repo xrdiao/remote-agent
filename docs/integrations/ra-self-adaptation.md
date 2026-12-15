@@ -1,10 +1,10 @@
 # RD 自我调整
 
-遇到真实的 RD 缺陷或交互摩擦时，调用 `rd_control` 的 `feedback`，传 `description` 和稳定的 `client_request_id`。在 Hub 上，仅有一台已授权的反馈维护节点时可以省略 `target`。RD 收集同一身份近期的操作引用、目标及版本信息，反馈正文由提交者自由描述。
+遇到真实的 RD 缺陷或交互摩擦时，调用 `rd_control` 的 `feedback`，传 `description` 和稳定的 `client_request_id`。在 Hub 上，`list_nodes` 中仅有一个 `feedback_maintainer:true` 时省略 `target` 即可。多个候选会列出可选节点，没有候选时可以保留报告，或直接指定可写节点在当地保存。RD 收集同一身份近期的操作引用、目标及版本信息，反馈正文由提交者自由描述。
 
 返回的 `feedback_id` 与原写回执关联。`next_call_kind=pull_subscription` 表示 `next_call` 只建立供 `pull_events` 读取的订阅，不会唤醒 Work。按原 ID 调用 `operation_status` 也能取回未结反馈的订阅参数。Hub 通过 `pull_events` 返回 `feedback.resolved`，直连 Relay 同时支持既有的拉取与 webhook 订阅。结果保留候选、已解释、同一问题与阻塞状态。候选交付的状态不会替代正式发布。
 
-提交回执和按同一 ID 查询的 `operation_status` 同时给出 `result.processing_state`。提交成功后，`waiting_for_batch` 表示正在凑批，`ready_for_batch` 表示已满足阈值，`waiting_for_current_batch` 表示在等当前维护批结束，`dispatching` 表示已选入批次，`in_maintenance` 表示已绑定维护任务，`resolved` 表示已有处理结果。未配置维护者时返回 `maintainer_unconfigured`。暂时无法读取处理进度时显示 `accepted`。凑批时的 `batch` 提供当前待处理数、触发条数、最长等待毫秒数，以及该批最早反馈的等待截止时间（Unix 毫秒）。
+提交回执和按同一 ID 查询的 `operation_status` 同时给出 `result.processing_state`。提交成功后，`waiting_for_batch` 表示正在凑批，`ready_for_batch` 表示已满足阈值，`waiting_for_current_batch` 表示在等当前维护批结束，`dispatching` 表示已选入批次，`in_maintenance` 表示已绑定维护任务，`resolved` 表示已有处理结果。未配置维护者时返回 `maintainer_unconfigured`，此时只有本机存储回执，不需要轮询或订阅。暂时无法读取处理进度时显示 `accepted`。凑批时的 `batch` 提供当前待处理数、触发条数、最长等待毫秒数，以及该批最早反馈的等待截止时间（Unix 毫秒）。
 
 ## 维护任务配置
 
@@ -42,7 +42,9 @@ Core 在同一事务内写入反馈和事件。待处理反馈达到 5 条，或
 
 在承担维护任务的 Relay 配置 `selfAdaptation.workPrincipal`，值为已有控制授权的 Hub OAuth 主体 ID。批次就绪时发布持久事件 `feedback.batch_ready`，维护 Work 用 `rd_control feedback_batch` 读取 `batch_id`，执行该批任务，再按每个原始反馈 ID 提交一次结果。重复提交相同结果会沿原批次收口。
 
-维护会话中断后，在原节点用新的 `client_request_id` 调用 `rd_control feedback_batch`，传 `op: "status"`。该操作返回当前批次、首次读取时间、等待队列和到期情况，不标记已读、不再次发事件。相同请求键返回原查询回执。确认需要接手后用 `next_call` 按原 `batch_id` 读取，再用原反馈 ID 提交结果。`results_received` 表示已收到整批结果，无需重做。
+维护会话中断后用 `rd_read get_feedback_batch`，默认 `op=status` 查询批次、首次读取时间、等待队列和到期情况。传 `op=history` 可按 `query` 或 `disposition` 筛选，按 `next_call` 翻页。两种查询都无需请求 ID，不记首次读取，不再发事件。旧写入口仍可查回原回执。确认接手时再执行状态返回的 `next_call`，用 `rd_control feedback_batch` 的 `op=read` 记录领取。`results_received` 表示已收到整批结果，无需重做。
+
+`feedback_maintainer_required` 表示当前身份非指定维护者，普通控制权限不能读取全体报告。`feedback_maintainer_unconfigured` 表示本机未指定 Work 主体。`feedback_workspace_unauthorized` 表示维护设备对项目的授权失效，需核对配置。普通反馈人可用 `operation_status` 查询自己的反馈。
 
 上一批未完成时，后续反馈的 `operation_status` 在 `batch.current_batch` 里显示阻塞批次的进度和时间，`batch.deadline_passed` 表示排队反馈的最早期限已过。首次读取不能证明维护者仍在执行，排队超时也不触发重复派发。
 
@@ -50,7 +52,7 @@ Core 在同一事务内写入反馈和事件。待处理反馈达到 5 条，或
 
 在固定 Hub 的原生事件入口登记 `feedback.batch_ready`，选 lihe 和维护项目路径，并将执行方式设置为在专用 Work 会话中运行。Work 维护主控使用 GPT-6.3 Astra；推理强度按任务需要及 Work 当前可用档位选择，不在 RD 事件配置中硬编码服务档。Codex 原生维护执行仍使用独立配置中的 GPT-6.2-Sol、High、Standard。MCP 订阅支持在当前会话运行，Work 模型和推理设置由 Work 宿主选择。批次事件只携带路由信息，实际反馈内容由已授权的维护 Work 读取。
 
-反馈提交回执包含 `work_subscription`。在原反馈会话通过宿主 `subscribe_to_events` 订阅该反馈的 `feedback.resolved`，选择在原会话运行。固定 Hub 的 OAuth 主体标识与 Work 会话标识分开。同一 OAuth 下的多个会话通过各自的原生订阅接收结果。普通工具拉取仍可按原反馈 ID 收到相同结果。
+已配置维护者的 Hub 回执中，`feedback_subscription` 是可直接执行的 `rd_control` 调用，`target` 与 `action`、`params` 同层，随后用 `pull_events` 拉取。`host_subscription` 单独给支持 `subscribe_to_events` 的宿主，按宿主格式在原会话订阅 `feedback.resolved`。固定 Hub 的 OAuth 主体标识与 Work 会话标识分开。同一 OAuth 下的多个会话通过各自的原生订阅接收结果。普通工具拉取仍可按原反馈 ID 收到相同结果。
 
 ## Chat 与 Work 的事件能力边界
 

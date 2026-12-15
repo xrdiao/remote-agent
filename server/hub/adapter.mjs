@@ -61,9 +61,14 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
     leases.set(token,{epoch,until:performance.now()+30000,control:scope==='ra:read ra:control'});
     return true;
   };
-  const authorizeGrant=(token,{fresh=false,required='control'}={})=>fresh
-    ? Promise.resolve(authorityRequest?.(token,required)).then(result => result?.allowed === true)
-    : currentAuthority(token,required);
+  const authorizeGrant=(token,{fresh=false,required='control',onUnavailable}={})=>{
+    if (!fresh) return currentAuthority(token,required);
+    return Promise.resolve(authorityRequest?.(token,required)).then(result => {
+      if (!result?.allowed && !['hub_rejected_or_scope_changed','binding_unavailable'].includes(result?.reason))
+        onUnavailable?.(result?.reason || 'hub_disconnected');
+      return result?.allowed === true;
+    });
+  };
   const persist = (value, file = bindingPath) => {
     hubPrivateDirectory(path.dirname(file));
     const temporary = file + '.' + randomUUID();

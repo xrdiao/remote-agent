@@ -21,13 +21,15 @@ Fusion 使用 RD MCP 的 `rd_read` 和 `rd_control`。提交目标、工作区�
 
 项目级提交的 `app` 是硬选择，`preferred_app` 是软偏好。省略 `app` 时先复用匹配的已绑定主会话，再从就绪且支持所需模型与强度的主控选择。原 `run_id` 或 `work_id` 继续使用原绑定。工作项消息的 `receipt` 分别报告 `stored`、`delivered` 和 `read`，原生受理仅确认投递。
 
-提交回执确认入队。当前工作以 `works[].status=completed` 及该轮 `delivery` 为准。续做期间上次交付列在 `previous_delivery`。指定 `work_id` 后，`status` 和 `work_status` 都表示当前工作项，`run_status` 是可复用的工作台状态。单独停止工作项时，工作台仍可处于 `waiting`。
+提交回执确认入队。先看 `work_phase`。`delivered` 表示已有本轮交付，`work_status=completed` 表示目标已完成，`work_status=failed` 及 `delivery.outcome=failed` 表示已交付失败报告。失败不算验收通过，不能解除成功依赖。续做期间上次交付列在 `previous_delivery`。指定 `work_id` 后，`status` 和 `work_status` 都表示当前工作项，`run_status` 是可复用的工作台状态。单独停止工作项时，工作台仍可处于 `waiting`。
 
-主控已成功结束、没有在途工作且未交付时，`wait_ms` 会提前返回 `awaiting_delivery`。检查 `works[0].main_result.output` 和实际产物，预览截断时用 `detail=true`。若仍需正式交付，用原 `work_id` 和新请求键调用 `fusion_submit`，明确需要核验和交付的内容。`fusion_update(op=reconcile)` 可以同时带 `run_id` 和 `work_id`，只核对该工作项的现有尝试，不会代替主控交付，也不会重新派发。
+主控已成功结束、没有在途工作且未交付时，`wait_ms` 会提前返回 `awaiting_delivery`。检查 `works[0].main_result.output` 和实际产物，预览截断时用 `detail=true`。若返回 `recovery.reason=worker_failure_reported`，直接执行 `next_call`，用 `fusion_update(op=reconcile)` 对账已核对的失败报告。其余情况若仍需正式交付，用原 `work_id` 和新请求键调用 `fusion_submit`，明确需要核验和交付的内容。`fusion_update(op=reconcile)` 可以同时带 `run_id` 和 `work_id`，只核对该工作项的现有尝试，不补造成功结果，也不会重新派发。
 
 状态读取可用 `wait_ms` 等交付、阻塞或交互，单次上限 25 秒，触发条件后立即返回。到时仍在运行，可继续对同一 `work_id` 等待。用 `detail=true` 读原生 Attempt、工具调用和验收证据。需要恢复提交回执时，查询 `operation_status` 并沿用原请求键。遇到 `UNKNOWN`，用 `op=reconcile` 核对原生证据，证据不足时保留原 Attempt。
 
 PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理事项和最终交付。具备控制权限的 Agent 可用 MCP 处理待办。
+
+通过 Hub 订阅 `fusion.main_terminal` 时，以 `task_id=work_id` 和 `run_id` 选择工作项。预置批次的复核轮次由工人结果触发，不能用工人派发 ID 代替主控 `attempt_id`。事件里的 `completed` 只表示主控原生轮次已结束。收到后读取对应的 `fusion_status`，根据交付结论和原目标决定是否接续下一批。
 
 ## 待处理交互
 
@@ -41,6 +43,7 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 - 最多四项、无依赖的本地只读任务默认在同一次工具调用等候，最多 15 秒。短的本地只读 `continue_task` 也可在原轮次收到结果。需要立即交回控制时选 `wake=batch`，需要逐项唤醒时在 `dispatch` 选 `wake=each`，需要显式短等时选 `wake=inline`。等待到期时可收到部分状态，未完成的 Worker 继续执行，符合条件的结果会唤醒原主会话。
 - 工具回执和唤醒消息提供 Worker 输出，若实际有变更则附变更摘要。能安全回读的小型项目文件会附原文片段。证据不足时用 `rd_fusion_read.read_task` 查原始记录。Worker 正常完成只进入待验收。
 - `deliver` 把实际核对结论和最终 `summary` 一并写入事务。每项结论只需 `attemptId` 和核对 `summary`。有依赖任务时，可先提交 `conclusions` 释放通过验收的依赖，再交付整项工作。必需任务未验收或仍有阻塞时，系统拒绝最终交付。
+- 工人正常结束并明确报告失败时，可用 `deliver` 提交失败摘要，并在 `conclusions` 引用失败的 `attemptId`。若需继续验证，可先续做。只有单工作项复核轮次确实收到对应结果、留下结论、没有待答问题或在途执行时，系统才可据此收尾。原生异常、取消和缺回执不会据此结案。
 - 用 `continue_task` 传原 `taskId` 和新 `prompt`，需要修订待核对结果时附 `reason`。需要用户决策用 `ask_user`，停止一项用 `cancel_task`。旧工作台仍可使用方案登记、逐项核对和旧交付动作结算在途工作。
 - 调用者已明确拆分时，可在新 `fusion_submit` 里传 `batch.tasks`，由 Fusion 直接派发。Worker 结果聚合后仍由主 Agent 独立核对并交付。
 
@@ -58,6 +61,7 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 - `access: "read"` 只允许发现和读取。`access: "write"` 要求调用方对同一电脑授予 `write`，同时通过发起端和目标端的 Hub 策略。每次调用都会复核源端工作项授权与当前配对。
 - 读取、创建、哈希补丁、命令、终端、文件传输及普通远端任务控制使用同一 RD MCP 契约。文件传输的源端也须列入任务授权，并满足双端传输校验。`run_command` 与终端的起始目录受目标授权校验，命令仍以目标机宿主账号权限运行。只给确需控制的任务授予写权限。
+- `fusion_peer_authorization_unconfirmed` 表示源端未确认授权。`submission=not_submitted` 表明操作还未发送，连接恢复后沿用请求键重试即可。`fusion_peer_not_authorized` 要核对原工作项与两端有效授权。发送后失去授权时，写入状态为 `UNKNOWN`，恢复权限后只按 `next_call` 查询原回执。
 - 默认模式可在本轮 Worker 会话中直接使用已授权工具。显式 `ask` 保留原生审批，目标机上的原生任务审批继续生效。拒绝、丢失回执及目标机原始终态应分别处理。
 - 写入使用稳定的 `client_request_id`。收到 `UNKNOWN` 后，用原 `target` 调用 `rd_read.operation_status`，传原 `action` 和 `client_request_id` 查回执。主控可用 `rd_fusion_read.read_task` 查看 Worker 的 `peerCalls`，或从 `fusion_status(detail=true)` 查看 `peer_calls`，按实际回执验收。
 

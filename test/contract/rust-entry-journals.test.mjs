@@ -215,3 +215,41 @@ test('Fusion owner-scoped main terminal sends the matching delivery summary in t
     assert.equal(event.channel_result, 'matching delivery');
   } finally { await fixture.close(); }
 });
+
+test('a batch review emits one owner-scoped main terminal even for a failed worker outcome', async () => {
+  const fixture = await createFixture();
+  try {
+    const id = 'batch-run', owner = 'batch-owner', project = { id: 'project', root: fixture.project };
+    const native = { threadId: 'main', turnId: 'review', messageId: 'message' };
+    const data = { workId: 'work', taskId: 'task', attemptId: 'worker' };
+    const result = { id: 'result:worker', type: 'task_result', deliveredTo: native.turnId, data };
+    const worker = { id: data.attemptId, taskId: data.taskId, workId: data.workId, kind: 'task',
+      status: 'failed', endedAt: Date.now(), batchId: 'batch' };
+    const review = { id: 'review-attempt', kind: 'main', origin: 'events', workId: '', batchReview: true,
+      eventIds: [result.id], bindingId: 'binding', app: 'codex', endedAt: Date.now(), native,
+      nativeTerminal: { native, completed: true, stopped: false, error: '' }, result: { text: 'Reported solver failure' } };
+    const receipt = { run_id: id, work_id: data.workId, batch_id: worker.batchId, attempts: [data] };
+    const document = { id, deviceId: owner, projectScoped: true, externalAuthority: { hub_event_owner: 'source-principal' },
+      works: [{ id: data.workId, project, initialBatch: { requestId: 'real-request', receipt } }, { id: 'other', project }],
+      bindings: [{ id: 'binding', role: 'main', app: 'codex', project, threadId: native.threadId }],
+      events: [result, { ...result, id: 'other-event', data: { ...data, workId: 'other' } }],
+      attempts: [worker, review, { ...review, id: 'legacy', batchReview: undefined },
+        { ...review, id: 'ambiguous', eventIds: [result.id, 'other-event'] },
+        { ...review, id: 'mismatch', nativeTerminal: { ...review.nativeTerminal, native: { ...native, turnId: 'different' } } },
+        { ...review, id: 'wrong-work', workExecutions: [{ workId: 'other' }] }],
+    };
+    const commit = revision => fixture.call('document_commit', { collection: 'workbench-v2', key: id, owner,
+      current: id, legacy_id: id, revision, identity: { id, deviceId: owner }, document });
+    const head = await fixture.call('delivery_head');
+    receipt.batch_id = 'unrelated';
+    await commit(1);
+    assert.equal(await fixture.call('delivery_head'), head);
+    receipt.batch_id = worker.batchId;
+    await commit(2);
+    await commit(3);
+    const { events } = await fixture.call('delivery_list', { hub: true, after: head });
+    assert.deepEqual(events.map(e => [e.name, e.hub_event_owner, e.taskId, e.runId, e.attemptId, e.state, e.channel_result]),
+      [['fusion.main_terminal', 'source-principal', 'work', id, review.id, 'completed', 'Reported solver failure']]);
+    assert.deepEqual((await fixture.call('delivery_list', { after: head })).events, []);
+  } finally { await fixture.close(); }
+});

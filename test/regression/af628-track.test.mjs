@@ -10,6 +10,7 @@ import { createRustTaskEvents } from '../../server/core/rust-events.mjs';
 import { createRustMcpTaskPort } from '../../server/core/rust-mcp.mjs';
 import { publishTaskEvent, signalNativeTaskChange } from '../../server/core/task-events.mjs';
 import { outputPreview, storedTaskOutput } from '../../server/core/task-projection.mjs';
+import { acpTaskPermission } from '../../server/drivers/shared/acp-task-view.mjs';
 import { dispatchCompact } from '../../server/integrations/ra-mcp/compact.mjs';
 import { createFixture } from '../contract/rust-fixture.mjs';
 
@@ -126,6 +127,77 @@ test('detail carries evidence and the long wait wakes on a gate or the selected 
   assert.equal(approval.pending.command, 'pwd');
   assert.equal(approval.next_call.arguments.params.request_id, 'approval-1');
   assert.equal((await task.read({ if_version: approval.version })).row.next_call.arguments.action, 'approve_task');
+});
+
+test('a real Core keeps the original ACP request while public MCP shows the permission once', async t => {
+  const title = JSON.stringify({ action: 'review', file: 'approval-fixture.txt', reason: 'test '.repeat(30) });
+  const request = acpTaskPermission({ title, command: 'pwd', options: [
+    { optionId: 'allow', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' },
+  ] }, 'permission-1', { requestId: 'permission-1', turnId: 'approval-turn', messageId: 'approval-message' });
+  const pending = { ...request.native, kind: request.kind };
+  assert.equal(pending.action, pending.permission);
+  let approved;
+  const rust = await createFixture({ transport: 'stdio', async driverRequest({ method, params }) {
+    if (method === 'driver_report') return { accepted: true };
+    const { task_id, operation_id, attempt_id, task } = params;
+    const ids = { task_id, operation_id, attempt_id, exact: true, app: task.app, project_path: task.project,
+      thread_id: 'approval-thread', window_id: '', native_request_id: task_id,
+      native_message_id: 'approval-message', native_turn_id: 'approval-turn' };
+    if (method === 'driver_execute' && params.action === 'approve_task') {
+      approved = task.pending;
+      return { ...ids, acknowledged: true, request_id: pending.id };
+    }
+    return approved ? { ...ids, state: 'COMPLETED', output: 'done' } : { ...ids, state: 'WAITING', pending };
+  } });
+  t.after(() => rust.close());
+  const { listDevices } = await import('../../lib/auth.mjs');
+  const caller = { ...access, device: listDevices().find(row => row.name === 'Core contract owner') };
+  const taskPort = createRustMcpTaskPort({ request: rust.call }, computerId);
+  async function call(name, args) {
+    const packet = await dispatchCompact(caller, name, args, { taskPort });
+    assert.ok(!packet.isError, packet.content[0].text);
+    return toolPayload(packet);
+  }
+  const sent = await call('ra_control', { action: 'submit_task', params: { app: 'devin', project_path: rust.project,
+    prompt: 'isolated approval', session_policy: 'new', client_request_id: 'isolated-approval' } });
+  const params = { task_id: sent.task_id };
+  const view = await call('ra_read', { action: 'get_task', params });
+  const detail = await call('ra_read', { action: 'get_task', params: { ...params, detail: true } });
+  const decision = { ...pending };
+  delete decision.action;
+  assert.deepEqual(detail.pending, pending);
+  assert.deepEqual(view.pending, decision);
+  assert.deepEqual(sent.result.pending, decision);
+  const receipt = await call('ra_read', { action: 'operation_status', params: { operation_id: sent.operation_id } });
+  assert.deepEqual(receipt.current_task.pending, decision);
+  assert.equal(receipt.result?.pending, undefined);
+  const evidence = await call('ra_read', { action: 'operation_status', params: { operation_id: sent.operation_id, detail: true } });
+  assert.deepEqual(evidence.result.pending, pending);
+  assert.deepEqual(evidence.current_task.pending, pending);
+  assert.equal(view.next_call.arguments.params.request_id, pending.id);
+  await call(view.next_call.name, view.next_call.arguments);
+  assert.deepEqual(approved, pending);
+  assert.equal((await call('ra_read', { action: 'get_task', params })).state, 'COMPLETED');
+  const history = await call('ra_read', { action: 'operation_status', params: { operation_id: sent.operation_id } });
+  assert.deepEqual(history.result.pending, decision);
+  assert.equal(history.current_task.pending, undefined);
+});
+
+test('Codex approvals keep distinct labels and any scope missing from the bounded preview', async () => {
+  const task = fixture();
+  const params = { cwd: home, command: 'pwd', reason: 'a '.repeat(120) };
+  const scope = JSON.stringify(params);
+  const permissionKey = JSON.stringify({ id: 0, method: 'item/commandExecution/requestApproval', params });
+  const pending = { id: 'permission-2', kind: 'permission', permission: 'commandExecution',
+    action: 'command', command: params.command, scope, options: ['once', 'reject'] };
+  task.patch({ state: 'WAITING', pending: { ...pending, permissionKey } });
+  assert.deepEqual((await task.read()).row.pending, pending);
+  assert.equal((await task.read({ detail: true })).row.pending.permissionKey, permissionKey);
+  const incomplete = { ...pending, scope: scope.slice(0, 80), permissionKey };
+  task.patch({ pending: incomplete });
+  assert.deepEqual((await task.read()).row.pending, incomplete);
+  task.patch({ pending: { ...pending, permissionKey: '{' } });
+  assert.equal((await task.read()).row.pending.permissionKey, '{');
 });
 
 test('a task waiter rechecks authorization and cancels independently of the retry timer', async () => {

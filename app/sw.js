@@ -1,18 +1,18 @@
 // RallyDeck (RD) app shell. Retain the existing cache scope on upgrade.
 // Caches the app shell so the installed app opens instantly; live data (url.json, relay) always goes to the network.
-importScripts('push-sw.js?v=628');
-importScripts('js/agent-catalog.js?v=628');
+importScripts('push-sw.js?v=629');
+importScripts('js/agent-catalog.js?v=629');
 const CACHE_PREFIX = 'remote-agent:' + self.registration.scope + ':';
-const CACHE = CACHE_PREFIX + 'v628'; // keep in sync with APP_VERSION in js/core.js
+const CACHE = CACHE_PREFIX + 'v629'; // keep in sync with APP_VERSION in js/core.js
 const driverAssets = knownAgentCatalog.flatMap(entry => (entry.assets || [])
   .map(asset => entry.versionedIcons ? asset + '?v=' + CACHE.slice(CACHE_PREFIX.length + 1) : asset));
-const SHELL = ['push-sw.js?v=628', 'js/shared-rules.js?v=628', 'js/ui-helpers.js?v=628', './', 'index.html', 'html-preview.html', 'glass-tokens.css?v=628', 'glass-fields.css?v=628', 'glass-controls.css?v=628', 'glass-composer.css?v=628', 'css/liquid.css?v=628', 'js/control-surfaces.js?v=628', 'vendor/liquid-glass-engine.mjs?v=628',   'css/tokens.css?v=628', 'css/base.css?v=628', 'css/components.css?v=628', 'css/overview.css?v=628', 'css/chat.css?v=628', 'css/fusion-session.css?v=628', 'css/driver-appearance.css?v=628', 'css/graph.css?v=628', 'css/screen.css?v=628', 'css/overlays.css?v=628', 'css/motion.css?v=628', 'css/phone-control.css?v=628',
-  'vendor/preact.mjs?v=628', 'vendor/htm.mjs?v=628', 'js/ui-bridge.js?v=628', 'js/ui-store.js?v=628', 'js/overview-views.js?v=628', 'js/overview-graph.js?v=628', 'vendor/d3-overview.mjs?v=628', 'i18n.js?v=628', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.png',
-  'js/agent-catalog.js?v=628', 'js/core.js?v=628', 'js/fusion.js?v=628', 'js/fusion-session.js?v=628', 'js/gate.js?v=628', 'js/auth.js?v=628', 'js/hub-mobile.js?v=628', 'js/net.js?v=628', 'js/computer-connection.js?v=628', 'js/command-transport.js?v=628', 'js/desktop-operations.js?v=628', 'js/connection-resume.js?v=628', 'js/session-selection.js?v=628', 'js/relay-events.js?v=628', 'js/source-ref.js?v=628', 'js/phone-control.js?v=628', 'js/sheet-core.js?v=628', 'js/sheet-agents.js?v=628', 'js/sheet-menus.js?v=628', 'js/sheet-devices.js?v=628', 'js/sheet-usage.js?v=628', 'js/sheet-main-menu.js?v=628', 'js/notify.js?v=628', 'js/mode.js?v=628', 'js/chat.js?v=628',
-  'js/chat-transcript.js?v=628', 'js/history.js?v=628', 'js/files.js?v=628', 'js/screen.js?v=628',   'js/terminal.js?v=628', 'js/composer-operations.js?v=628', 'js/composer.js?v=628', 'js/voice.js?v=628', 'js/local-voice.js?v=628', 'js/voice-worklet.js?v=628',
-  'js/transfer.js?v=628', 'js/scanner.js?v=628',
-  'js/latency.js?v=628', 'js/image-editor.js?v=628', 'js/ra-core-ui.js?v=628', 'js/overview.js?v=628',
-  'markdown-it/markdown-it-15.0.3.min.js', 'js/markdown.js?v=628',
+const SHELL = ['push-sw.js?v=629', 'js/shared-rules.js?v=629', 'js/ui-helpers.js?v=629', './', 'index.html', 'html-preview.html', 'glass-tokens.css?v=629', 'glass-fields.css?v=629', 'glass-controls.css?v=629', 'glass-composer.css?v=629', 'css/liquid.css?v=629', 'js/control-surfaces.js?v=629', 'vendor/liquid-glass-engine.mjs?v=629',   'css/tokens.css?v=629', 'css/base.css?v=629', 'css/components.css?v=629', 'css/overview.css?v=629', 'css/chat.css?v=629', 'css/fusion-session.css?v=629', 'css/driver-appearance.css?v=629', 'css/graph.css?v=629', 'css/screen.css?v=629', 'css/overlays.css?v=629', 'css/motion.css?v=629', 'css/phone-control.css?v=629',
+  'vendor/preact.mjs?v=629', 'vendor/htm.mjs?v=629', 'js/ui-bridge.js?v=629', 'js/ui-store.js?v=629', 'js/overview-views.js?v=629', 'js/overview-graph.js?v=629', 'vendor/d3-overview.mjs?v=629', 'i18n.js?v=629', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.png',
+  'js/agent-catalog.js?v=629', 'js/core.js?v=629', 'js/fusion.js?v=629', 'js/fusion-session.js?v=629', 'js/gate.js?v=629', 'js/auth.js?v=629', 'js/hub-mobile.js?v=629', 'js/net.js?v=629', 'js/computer-connection.js?v=629', 'js/command-transport.js?v=629', 'js/desktop-operations.js?v=629', 'js/connection-resume.js?v=629', 'js/session-selection.js?v=629', 'js/relay-events.js?v=629', 'js/source-ref.js?v=629', 'js/phone-control.js?v=629', 'js/sheet-core.js?v=629', 'js/sheet-agents.js?v=629', 'js/sheet-menus.js?v=629', 'js/sheet-devices.js?v=629', 'js/sheet-usage.js?v=629', 'js/sheet-main-menu.js?v=629', 'js/notify.js?v=629', 'js/mode.js?v=629', 'js/chat.js?v=629',
+  'js/chat-transcript.js?v=629', 'js/history.js?v=629', 'js/files.js?v=629', 'js/screen.js?v=629',   'js/terminal.js?v=629', 'js/composer-operations.js?v=629', 'js/composer.js?v=629', 'js/voice.js?v=629', 'js/local-voice.js?v=629', 'js/voice-worklet.js?v=629',
+  'js/transfer.js?v=629', 'js/scanner.js?v=629',
+  'js/latency.js?v=629', 'js/image-editor.js?v=629', 'js/ra-core-ui.js?v=629', 'js/overview.js?v=629',
+  'markdown-it/markdown-it-15.0.3.min.js', 'js/markdown.js?v=629',
   'vendor/xterm.js?v=6.0.0', 'vendor/xterm.css?v=6.0.0',
   'katex/katex.min.js', 'katex/katex.min.css',
   'katex/fonts/KaTeX_AMS-Regular.woff2', 'katex/fonts/KaTeX_Caligraphic-Bold.woff2',

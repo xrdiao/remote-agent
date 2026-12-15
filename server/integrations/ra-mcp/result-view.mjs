@@ -27,6 +27,21 @@ function errorView(row) {
   return { error, ...(typeof row.hint === 'string' && { hint: row.hint }), ...(note && note !== 'operation_failed' && note !== error && { reason: note }) };
 }
 
+function pendingView(pending) {
+  if (pending.kind !== 'permission') return pending;
+  const view = { ...pending };
+  // ACP uses the same tool title for both fields, sometimes a whole JSON document.
+  if (typeof view.permission === 'string' && view.action === view.permission) delete view.action;
+  // Codex bounds scope independently. Never discard the full request if it
+  // contains approval parameters the shorter view did not capture.
+  if (typeof view.scope === 'string' && typeof view.permissionKey === 'string') {
+    try {
+      if (JSON.stringify(JSON.parse(view.permissionKey).params) === view.scope) delete view.permissionKey;
+    } catch { /* Keep unrecognised native evidence intact. */ }
+  }
+  return view;
+}
+
 function taskView(task, keys, { summary = false, detail = false } = {}) {
   const result = { ...pick(task, keys), ...errorView(task) };
   if (!detail && result.project_scope === result.project) delete result.project_scope;
@@ -34,7 +49,7 @@ function taskView(task, keys, { summary = false, detail = false } = {}) {
     delete result.suggested_wait_ms;
     if (result.next_action === 'await_task_update') delete result.next_action;
   }
-  if (task.pending) result.pending = summary ? pick(task.pending, ['id', 'kind']) : task.pending;
+  if (task.pending) result.pending = summary ? pick(task.pending, ['id', 'kind']) : detail ? task.pending : pendingView(task.pending);
   return result;
 }
 
@@ -102,6 +117,8 @@ export function presentReceipt(row, detail) {
     delete snapshot.state_source;
     delete snapshot.fresh;
     if (!detail && snapshot.state === row.state) delete snapshot.state;
+    if (!detail && receipt === 'task' && result.pending && isDeepStrictEqual(result.pending, current_task?.pending))
+      delete snapshot.pending;
     if (!detail && snapshot.updated === row.completedAt) delete snapshot.updated;
   }
   if (operation?.startsWith('mail_')) {
@@ -234,7 +251,7 @@ export const canObserveTask = task => liveTaskStates.has(task?.state) && !task.p
 export const canObserveReceipt = receipt => receipt?.current_transfer
   ? receipt.current_transfer.state === 'RUNNING'
   : receipt?.name === 'feedback' && receipt.result?.feedback_id
-    ? receipt.result.processing_state !== 'resolved'
+    ? !['resolved', 'maintainer_unconfigured'].includes(receipt.result.processing_state)
     : canObserveTask(receipt?.current_task);
 
 export function observationCall(action, reference, wait_ms, version, detail) {

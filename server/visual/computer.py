@@ -129,6 +129,17 @@ class X11:
                 self.x.XFree(name)
         return ''
 
+    def client_pid(self, handle):
+        atom = self.x.XInternAtom(self.d, b'_NET_WM_PID', True)
+        prop, count, fmt = c.c_void_p(), c.c_ulong(), c.c_int()
+        if atom and self.x.XGetWindowProperty(self.d, c.c_ulong(handle), atom, 0, 1, False, 6,  # XA_CARDINAL
+                c.byref(c.c_ulong()), c.byref(fmt), c.byref(count), c.byref(c.c_ulong()), c.byref(prop)) == 0 and prop:
+            try:
+                if fmt.value == 32 and count.value == 1:
+                    return c.cast(prop, c.POINTER(c.c_ulong))[0]
+            finally:
+                self.x.XFree(prop)
+
     def windows(self):
         require(self.typer, 'window_unavailable')
         result = subprocess.run([self.typer, 'search', '--onlyvisible', '--maxdepth', '2', '--name', '.'],
@@ -177,9 +188,10 @@ class X11:
         from gi.repository import Atspi as at
         at.set_timeout(150, 350)
         desktop = at.get_desktop(0)
-        bounds = self.bounds()
-        if not bounds:
+        client = self.client_window()
+        if not client:
             return
+        handle, bounds = client
         stop = time.monotonic() + .45
 
         def children(node, limit=240):
@@ -203,8 +215,17 @@ class X11:
             for frame in children(app):
                 if not frame.get_state_set().contains(at.StateType.ACTIVE):
                     continue
-                if any(abs(x-y) > 12 for x, y in zip(bounds, rectangle(frame))):
-                    continue
+                origin = rectangle(frame)
+                scale = 1
+                if any(abs(x-y) > 12 for x, y in zip(bounds, origin)):
+                    # GTK and Chromium can expose logical pixels on HiDPI X11.
+                    # Require the active client PID and a single transform that
+                    # explains the origin and both dimensions, not just the size.
+                    if min(origin[2:]) <= 0 or app.get_process_id() != self.client_pid(handle):
+                        continue
+                    scale = bounds[2] / origin[2]
+                    if not .5 <= scale <= 4 or any(abs(x-y*scale) > 8 for x, y in zip(bounds, origin)):
+                        continue
                 from collections import deque
                 pending = deque([frame])
                 budget = 240
@@ -222,7 +243,12 @@ class X11:
                         if name or role in ('entry', 'text'):
                             enabled = role not in ('label', 'static') and states.contains(at.StateType.ENABLED)
                             editable = role in ('text', 'entry') and states.contains(at.StateType.EDITABLE)
-                            yield role, name, rectangle(node), enabled, node, editable
+                            rect = rectangle(node)
+                            if scale != 1:
+                                x, y, w, h = rect
+                                rect = (bounds[0] + round((x-origin[0])*scale), bounds[1] + round((y-origin[1])*scale),
+                                        round(w*scale), round(h*scale))
+                            yield role, name, rect, enabled, node, editable
                     pending.extend(children(node, budget - len(pending)))
                 self.truncated |= bool(pending)
                 return
@@ -262,7 +288,14 @@ class X11:
         require(code, 'key_unavailable')
         return code
 
-    def prepare(self, step):
+    def keyboard_state(self):
+        # Refuse to race a held Shift/Control/Alt/Super. Never release the user's
+        # modifiers or change a global lock to make injected text work.
+        mask = self.pointer()[-1].value
+        require(not mask & (1 | 4 | 8 | 64 | 128), 'user_interrupted')
+        return bool(mask & 2)  # LockMask
+
+    def prepare(self, step, caps=None):
         if step['action'] == 'key':
             names = dict(ctrl='Control_L', alt='Alt_L', shift='Shift_L', meta='Super_L',
                          enter='Return', esc='Escape', backspace='BackSpace', pageup='Prior',
@@ -270,7 +303,11 @@ class X11:
             return [self.code(names.get(k, k.capitalize())) if len(k) > 1 else self.code(k)
                     for k in shortcut(step['key'])]
         plan = []
+        if caps is None:
+            caps = self.keyboard_state()
         for char in step['text']:
+            if caps and char.isascii():
+                char = char.swapcase()
             sym = {'\n': 0xff0d, '\t': 0xff09}.get(char, ord(char))
             code = self.x.XKeysymToKeycode(self.d, sym) if sym < 128 or char in '\n\t' else 0
             if code and self.x.XKeycodeToKeysym(self.d, code, 0) == sym:
@@ -279,13 +316,16 @@ class X11:
                 plan.append([self.code('Shift_L'), code])
             else:
                 require(self.typer and '\0' not in step['text'], 'text_unavailable')
-                return step['text']
+                return ''.join(ch.swapcase() if caps and ch.isascii() else ch for ch in step['text'])
         return plan
 
     def type_text(self, plan):
         if isinstance(plan, str):
-            subprocess.run([self.typer, 'type', '--delay', '18', '--file', '-'], input=plan.encode(),
-                           stdout=subprocess.DEVNULL, check=True, timeout=6)
+            # Allow the renderer to observe a remapped symbol before xdotool
+            # restores the layout. Keep long inputs within the worker deadline.
+            delay = min(80, 8000 // max(1, len(plan)))
+            subprocess.run([self.typer, 'type', '--delay', str(delay), '--file', '-'], input=plan.encode(),
+                           stdout=subprocess.DEVNULL, check=True, timeout=12)
         else:
             for keys in plan:
                 chord(self, keys)
@@ -618,17 +658,31 @@ def resolve(b, geom, screen, step, scan=None, pointer=None):
         time.sleep(min(.08, remaining))
 
 
-def confirm_edit(node, expected):
+def confirm_edit(b, target, expected, req, edge, screen):
+    row, node = target[:2]
     # Check only the field we just wrote. Never return its text or append it to a receipt.
     limit = time.monotonic() + .45
+    def matches(field):
+        try:
+            size = field.get_character_count()
+            return 0 < size <= 2048 and field.get_text(0, size) == expected
+        except Exception:
+            return False
+
+    while True:
+        if matches(node):
+            return
+        if time.monotonic() >= limit:
+            break
+        time.sleep(.03)
+    # A reactive form can replace the DOM node during its input handler.
+    # Re-resolve only for readback, never send a second edit.
     try:
-        while True:
-            size = node.get_character_count()
-            if 0 < size <= 2048 and node.get_text(0, size) == expected:
-                return
-            if time.monotonic() >= limit:
-                break
-            time.sleep(.03)
+        geom, current = viewport(b, req, edge)
+        require(screen == current, 'view_changed')
+        rebound = resolve(b, geom, screen, {'action':'fill', 'ref':row['ref']})
+        if matches(rebound[1]) and viewport(b, req, edge)[1] == screen:
+            return
     except Exception:
         pass
     raise DesktopError('computer_fill_unconfirmed')
@@ -652,46 +706,57 @@ def focus_field(b, node):
     require(window == b.focus() and state.contains(at.StateType.EDITABLE), 'focus_unconfirmed')
 
 
-def semantic_plan(b, target, step):
+def semantic_plan(b, target, step, req, edge, screen):
     row, node, (x, y), _ = target
     if step['action'] == 'fill':
         require(node is not None, 'fill_unavailable')
         if node.get_editable_text_iface() is not None:
             def set_value():
                 node.set_text_contents(step['text'])
-                confirm_edit(node, step['text'])
+                confirm_edit(b, target, step['text'], req, edge, screen)
             return set_value
         # Some renderers only expose focus and keyboard input. Never type into an
         # unverified window or replay through a second path after an uncertain edit.
         require(not any(c in step['text'] for c in '\r\n\t'), 'fill_unavailable')
         text = step['text']
-        if not text.isascii() and node.get_toolkit_name() == 'Chromium':
-            # AT-SPI exposes read-only Text on Chromium. Compose code points
-            # without mutating the X keymap or replacing the shared clipboard.
+        caps = b.keyboard_state()
+        # Chromium exposes AT-SPI Text but not EditableText. A key synthesized
+        # for a Unicode symbol can be remapped before the renderer consumes it.
+        # Plan all ASCII runs first and verify each Unicode boundary in order.
+        unicode = not text.isascii() and node.get_toolkit_name() == 'Chromium'
+        if unicode:
             require(len(text) <= 256, 'text_limit')
-            compose = b.prepare({'action':'key', 'key':'ctrl+shift+u'})
-            plan = []
-            for char in text:
-                if char.isascii():
-                    plan.extend(b.prepare({'action':'type', 'text':char}))
-                else:
-                    plan.append(compose)
-                    plan.extend(b.prepare({'action':'type', 'text':format(ord(char), 'x')+' '}))
+            runs = [(i, b.prepare({'action':'type','text':char}, caps) if char.isascii() else None)
+                    for i, char in enumerate(text)]
         else:
-            plan = b.prepare(step)
-        require(not isinstance(plan, str) or len(plan) <= 256, 'text_limit')
+            plan = b.prepare(step, caps)
+            require(not isinstance(plan, str) or len(plan) <= 256, 'text_limit')
         select_all = b.prepare({'action':'key', 'key':'ctrl+a'})
         def replace():
             window = b.focus()
             focus_field(b, node)
+            require(caps == b.keyboard_state(), 'user_interrupted')
             chord(b, select_all)
-            # Unicode typing runs over a separate X connection. Commit Ctrl+A on
-            # this connection first or the two clients can deliver in reverse.
+            # Commit Ctrl+A before the separate AT-SPI connection sends text.
             b.sync()
             require(window == b.focus(), 'input_unconfirmed')
-            b.type_text(plan)
+            if unicode:
+                from gi.repository import Atspi as at
+                for i, keys in runs:
+                    if keys is not None:
+                        b.type_text(keys)
+                        continue
+                    b.sync()
+                    node.clear_cache()
+                    require(window == b.focus() and node.get_state_set().contains(at.StateType.FOCUSED),
+                            'input_unconfirmed')
+                    require(at.generate_keyboard_event(0, text[i], at.KeySynthType.STRING), 'input_unconfirmed')
+                    if i+1 < len(text):
+                        confirm_edit(b, target, text[:i+1], req, edge, screen)
+            else:
+                b.type_text(plan)
             b.sync()
-            confirm_edit(node, step['text'])
+            confirm_edit(b, target, text, req, edge, screen)
         return replace
     if node is not None and 'name' in step and row['role'] in ('push button','toggle button','link'):
         if node.get_action_iface() is not None:
@@ -949,6 +1014,7 @@ def main(req):
             break
         execute = None
         keyboard_focus = None
+        check_typed = None
         try:
             require(b.cursor() == pointer, 'user_interrupted')
             if action == 'wait_window':
@@ -964,11 +1030,27 @@ def main(req):
                 if (action == 'activate' and i == len(req['steps'])-1 and req.get('image') == 'auto'
                         and not any(k in req for k in ('wait_for','wait_ms','after_ms','if_frame')) and scan[0]):
                     follow = observation_key(screen, (item[0] for item in scan[0][:32]))
-                execute = semantic_plan(b, target, step)
+                execute = semantic_plan(b, target, step, req, edge, screen)
             require(viewport(b, req, edge)[1] == screen, 'view_changed')
             if action in ('type', 'key'):
+                if b.name == 'x11':
+                    b.keyboard_state()
                 keyboard_focus = b.focus()
                 require(keyboard_focus and b.bounds(), 'focus_unconfirmed')
+                # Preserve raw typing semantics. When typing into an empty
+                # accessible field just before Enter, verify it before submitting.
+                following = req['steps'][i+1] if i+1 < len(req['steps']) else {}
+                if (action == 'type' and following.get('action') == 'key'
+                        and following['key'].lower() == 'enter' and b.name == 'x11'
+                        and not any(ch in step['text'] for ch in '\r\n\t')):
+                    rows, _ = scan_controls(b, geom, screen)
+                    fields = [row for row in rows if row[0].get('editable') and row[0].get('focused')]
+                    if len(fields) == 1:
+                        try:
+                            if fields[0][1].get_character_count() == 0:
+                                check_typed = fields[0]
+                        except Exception:
+                            raise DesktopError('computer_focus_unconfirmed')
             require(b.cursor() == pointer, 'user_interrupted')
         except DesktopError as error:
             return stopped(req, b, edge, screen, i, error)
@@ -996,6 +1078,8 @@ def main(req):
                 execute()
             elif action != 'wait_window':
                 perform(b, step, plans[i])
+                if check_typed:
+                    confirm_edit(b, check_typed, step['text'], req, edge, screen)
         except DesktopError as error:
             if str(error) in ('computer_focus_unconfirmed', 'computer_fill_unconfirmed', 'computer_window_missing',
                               'computer_window_timeout', 'computer_user_interrupted'):
@@ -1003,7 +1087,7 @@ def main(req):
             raise
         if action in ('move','drag','click','scroll','activate'):
             pointer = b.cursor()
-        emit({'completed': i+1})
+        emit({'completed': i+1, 'text_verified': bool(check_typed)})
 
     if closing and req.get('view') == 'active' and not b.active_id():
         return {'window_closed': True}

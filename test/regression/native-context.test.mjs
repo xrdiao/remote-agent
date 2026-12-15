@@ -218,30 +218,48 @@ test('Codex immediate follow-up does not send after resuming a changed or ended 
   }
 });
 
-// The external read-only App Server connection mode was removed in step 2.
-test.skip('project mismatch, active native history, read-only connection and wrong resume reply never send', async () => {
+test('Codex rejects project changes, a different resumed thread and an active turn before an idle send', async () => {
   const id = randomUUID(), wrong = randomUUID();
-  let record = native(id), resumeReply = native(wrong, 'idle');
-  const client = mock({
-    'thread/read': () => ({ thread: record }), 'thread/turns/list': () => ({ data: record.turns }),
-    'thread/resume': () => ({ thread: resumeReply }), 'thread/unsubscribe': () => ({ status: 'notLoaded' }),
-  });
-  const state = new CodexState({ client, file: null });
-  await state.discoverThread(id);
-  await assert.rejects(state.load(id, { resumeProject: other }), { code: 'codex_runtime_owner_unverified' });
-  record = active(id);
-  await assert.rejects(state.load(id, { resumeProject: project }), { code: 'codex_runtime_owner_unverified' });
-  record = native(id);
-  client.readOnly = true;
-  await assert.rejects(state.load(id, { resumeProject: project }), { code: 'codex_runtime_owner_unverified' });
-  assert(!methods(client).includes('thread/resume'));
-  client.readOnly = false;
-  await assert.rejects(state.load(id, { resumeProject: project }), /会话 ID/);
-  assert(!methods(client).includes('thread/unsubscribe'));
-  assert(!state.hasWriter(wrong));
-  resumeReply = active(id);
-  await assert.rejects(state.load(id, { resumeProject: project }), { code: 'codex_runtime_owner_unverified' });
-  assert(client.calls.filter(call => call.method === 'thread/unsubscribe').every(call => call.params.threadId === id));
-  assert(!state.hasWriter(id));
-  assert(!methods(client).includes('turn/start'));
+  for (const [reply, message] of [
+    [native(id, 'idle', other), /项目已变化/],
+    [native(wrong, 'idle'), /会话 ID/],
+    [active(id), /未结束的轮次/],
+  ]) {
+    const client = mock({
+      'thread/read': () => ({ thread: native(id) }),
+      'thread/resume': ({ threadId }) => {
+        assert.equal(threadId, id);
+        return { thread: reply };
+      },
+      'thread/queue/list': () => ({ data: [] }),
+      'thread/unsubscribe': () => ({ status: 'notLoaded' }),
+    });
+    const state = new CodexState({ client, file: null });
+    await state.discoverThread(id);
+    await assert.rejects(state.send(id, [{ type: 'text', text: 'fixture' }], 'idle', randomUUID(), {
+      beforeSubmit: () => assert.fail('unverified or busy thread reached the submit boundary'),
+    }, { resumeProject: project }), { message, outcomeUnknown: false });
+    assert.equal(methods(client).filter(method => method === 'thread/resume').length, 1);
+    assert(!methods(client).some(method => method.startsWith('turn/') || method === 'thread/queue/add'));
+    assert(!state.hasWriter(wrong));
+    if (reply.status.type !== 'active') assert(!state.hasWriter(id));
+    const released = client.calls.filter(call => call.method === 'thread/unsubscribe');
+    assert.deepEqual(released.map(call => call.params.threadId), reply.cwd === other ? [id] : []);
+  }
+});
+
+test('read-only MCP access rejects a Codex send before contacting the App Server', async () => {
+  const { device } = addDevice('read-only Codex fixture');
+  const original = codexBackend.client, client = mock({});
+  codexBackend.client = client;
+  try {
+    const packet = await dispatchCompact({ device, scope: 'ra:read', client: 'fixture' }, 'ra_control', {
+      action: 'send_message', params: { app: 'codex', window_id: 'backend', thread_id: randomUUID(),
+        message: 'fixture', client_request_id: randomUUID() },
+    });
+    assert.equal(JSON.parse(packet.content[0].text).error, 'scope_required');
+    assert.deepEqual(methods(client), []);
+  } finally {
+    codexBackend.client = original;
+  }
 });

@@ -14,6 +14,7 @@ import { claudeCode } from '../../server/drivers/claude/state.mjs';
 import { fusionState, fusionProject, newFusionRun } from '../../server/fusion/state.mjs';
 import { readFusion, submitFusion, updateFusion } from '../../server/fusion/mcp-host.mjs';
 import { fusionControllerView } from '../../server/fusion/presenter.mjs';
+import { applyFusionControl } from '../../server/fusion/control.mjs';
 import { FusionRunner } from '../../server/fusion/runner.mjs';
 import { fusionTargets } from '../../server/project-windows.mjs';
 
@@ -237,6 +238,104 @@ test('bound model mismatch and stop text report exact recovery without a mutatio
     error.message === 'fusion_invalid_update' && error.fusionReceipt.validation.field === 'text'
     && error.fusionReceipt.next_call.arguments.params.run_id === run.id);
   assert.equal(run.revision, revision);
+});
+
+
+async function negativeReview() {
+  const w = work(randomUUID());
+  w.status = 'running';
+  w.plans[0].confirmed = true;
+  const { run, runner } = workspace({ projectScoped: true, works: [w], status: 'waiting' }, 'agy', randomUUID());
+  const native = { threadId: run.bindings[0].threadId, turnId: randomUUID(), requestId: randomUUID(), messageId: randomUUID() };
+  const tid = randomUUID(), aid = randomUUID();
+  runner.commit(next => {
+    next.tasks.push({ id: tid, workId: w.id, workerId: 'w', attemptIds: [aid], assignmentIds: [], goal: 'fixture',
+      required: true, status: 'retryable', inputs: [], reviews: [], dependsOn: [] });
+    next.attempts.push({ id: aid, kind: 'task', taskId: tid, workId: w.id, app: 'agy', status: 'failed', endedAt: Date.now(),
+      workerReport: { source: 'worker', dispatch_id: aid, task_id: tid, status: 'failed', summary: 'solver exit 2' },
+      nativeTerminal: { completed: true, error: '', stopped: false }, result: { completed: false, text: 'fail', error: 'solver exit 2' } });
+    next.events.push({ id: randomUUID(), type: 'task_result', data: { taskId: tid, workId: w.id, attemptId: aid },
+      deliveredTo: '', at: Date.now() });
+  });
+  runner.controller.idle = async () => true;
+  runner.schedule = noop;
+  await runner.reviewResults();
+  assert.equal(run.attempts.at(-1).batchReview, true);
+  runner.commit(next => Object.assign(next.attempts.at(-1), { acceptedAt: Date.now(), native, submission: 'accepted', status: 'running' }));
+  const scope = { run_id: run.id, work_id: w.id }, device = { id: 'fixture-owner' };
+  const end = () => runner.mainEnded(run.attempts.at(-1).id, { completed: true, text: 'negative conclusion' });
+  return { run, runner, scope, device, aid, native, end };
+}
+
+test('a negative worker report closes its reviewed work and wakes scoped readers without accepting the task', async () => {
+  const { run, scope, device, end } = await negativeReview();
+  const pending = readFusion(device, { ...scope, wait_ms: 25000 }, AbortSignal.timeout(1500));
+  await end();
+  const result = await pending;
+  assert.equal(result.status, 'failed');
+  assert.equal(result.work_phase, 'delivered');
+  assert.equal(result.works[0].delivery.outcome, 'failed');
+  assert.equal(result.next_call, undefined);
+  assert.equal(run.tasks[0].status, 'failed');
+  assert.equal(run.tasks[0].reviews.length, 0);
+  assert.equal(run.works[0].deliveries[0].evidence[0].attemptId, run.attempts[0].id);
+});
+
+test('a new goal on the same work does not inherit a previously delivered failure', async () => {
+  const { run, runner, scope, end } = await negativeReview();
+  await end();
+  assert.equal(run.works[0].deliveries[0].evidence[0].retryable, true);
+  const next = await runner.submitGoal({ workId: scope.work_id, prompt: 'summarize the completed trial', requestId: randomUUID() });
+  const native = { threadId: run.bindings[0].threadId, turnId: randomUUID(), messageId: randomUUID(), requestId: randomUUID() };
+  runner.commit(state => Object.assign(state.attempts.at(-1), { native, acceptedAt: Date.now(), status: 'running' }));
+  applyFusionControl(run, { action: 'deliver', workId: scope.work_id, summary: 'summary delivered' }, native);
+  await runner.mainEnded(next.attempt_id, { completed: true, text: 'summary delivered' });
+  assert.equal(run.works[0].status, 'completed');
+  assert.equal(run.tasks[0].status, 'failed');
+  assert.deepEqual(run.works[0].deliveries.map(row => row.outcome), ['failed', undefined]);
+});
+
+test('a pending question, mismatched report or unknown attempt prevents inferred closure', async () => {
+  for (const mutate of [
+    next => next.questions.push({ id: randomUUID(), workId: next.works[0].id, text: 'confirm?' }),
+    next => { next.attempts[0].workerReport.dispatch_id = randomUUID(); },
+    next => next.attempts.push({ id: randomUUID(), kind: 'task', workId: next.works[0].id, status: 'unknown' }),
+    next => { next.attempts[0].nativeTerminal.stopped = true; },
+  ]) {
+    const { run, runner, end } = await negativeReview();
+    runner.commit(mutate);
+    await end();
+    assert.equal(run.works[0].deliveries.length, 0);
+  }
+});
+
+test('explicit negative delivery records a failure and never a successful review', async () => {
+  const { run, scope, aid, native, end } = await negativeReview();
+  applyFusionControl(run, { action: 'deliver', workId: scope.work_id, summary: 'negative conclusion',
+    conclusions: [{ attemptId: aid, summary: 'solver exit 2' }] }, native);
+  await end();
+  assert.equal(run.works[0].deliveries.length, 1);
+  assert.equal(run.works[0].status, 'failed');
+  assert.equal(run.tasks[0].reviews.length, 0);
+});
+
+test('historical negative reports reconcile once by identity, without resubmission or guessing from fallback', async () => {
+  const { run, runner, scope, device, end } = await negativeReview();
+  runner.commit(next => { next.attempts[0].workerReport.source = 'fallback'; });
+  await end();
+  const missing = await readFusion(device, scope);
+  assert.equal(missing.work_phase, 'delivery_missing');
+  assert.equal(missing.next_call, undefined);
+  runner.commit(next => { next.attempts[0].workerReport.source = 'worker'; });
+  const repair = await readFusion(device, scope);
+  assert.equal(repair.recovery.reason, 'worker_failure_reported');
+  for (let i = 0; i < 2; i++) {
+    const checked = await updateFusion(device, repair.next_call.arguments.params, {});
+    assert.equal(checked.work_phase, 'delivered');
+    assert.equal(checked.status, 'failed');
+  }
+  assert.equal(run.attempts.length, 2);
+  assert.equal(run.works[0].deliveries.length, 1);
 });
 
 test('native completion without deliver wakes a scoped reader and preserves the original result through reconcile', async () => {

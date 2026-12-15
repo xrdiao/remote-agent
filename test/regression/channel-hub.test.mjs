@@ -8,13 +8,13 @@ import { randomBytes } from 'node:crypto';
 import { openHubStore } from '../../server/hub/storage.mjs';
 import { createHubRouter } from '../../server/hub/router.mjs';
 import { hubDigest, hubKeyPair } from '../../server/hub/protocol.mjs';
-import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { publicResult, toolPayload, wireToolName } from '../../lib/mcp-tool-result.mjs';
 import { enrollFixture } from './fixtures/hub-enrollment.mjs';
 import { ChannelInbox, publishChannelNotice, registerChannelMailbox } from '../../server/channels/runtime.mjs';
 import { ConversationGateway } from '../../server/channels/gateway.mjs';
 
 const scope = 'ra:read ra:control', computer = 'bbbbbbbbbbbbbbbb';
-const readable = new Set(['pull_channel_notices', 'read_inbox', 'list_agent_sessions','pull_events']);
+const readable = new Set(['list_channel_routes', 'pull_channel_notices', 'read_inbox', 'list_agent_sessions','pull_events']);
 async function setup(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-channel-test-'));
   let store = openHubStore(dir, { initialize: true });
@@ -28,7 +28,9 @@ async function setup(t) {
     const access = { device: { id: principal.id }, scope, client: name };
     const call = (action, params, target) => router.dispatch(access, readable.has(action) ? 'ra_read' : 'ra_control',
       { action, params, ...(target && { target }) }, { authorized: () => true }).then(toolPayload);
-    return { call, id: principal.id, register: () => registerChannelMailbox({ call, channelId: name, computerId: computer,
+    const invoke = ({ name, arguments: args }, grant = scope) => router.dispatch({ ...access, scope: grant },
+      wireToolName(name), args, { authorized: () => true }).then(packet => toolPayload(publicResult(packet)));
+    return { call, invoke, id: principal.id, register: () => registerChannelMailbox({ call, channelId: name, computerId: computer,
       platform: 'fixture', name, sessionKey: randomBytes(32).toString('hex') }) };
   };
   return { client, key: hubDigest(publicKey), store: () => store, router: () => router,
@@ -57,6 +59,56 @@ test('independent identities use the original mailbox and transport acknowledgem
   assert.ok(out.messages[0].delivered_at);
   assert.equal(out.messages[0].read_at, null);
   assert.equal((await inbox.drain()).delivered, 0);
+});
+
+test('route discovery follows an executable recovery call, filters by current authority and exposes no destination', async t => {
+  const f = await setup(t), author = await f.client('author'), other = await f.client('other'), dest = await f.client('channel');
+  const mailbox = await dest.register();
+  const route = (id, more) => f.store().administer({ kind: 'local-cli' }, 'set-channel-route',
+    { id, source_principal: author.id, computer_id: computer, recipient: mailbox.agent_id,
+      kinds: ['external'], share_result: true, ...more });
+  await route('zeta');
+  await route('alpha');
+  await route('hidden', { share_result: false });
+  await route('unrelated', { source_principal: other.id });
+  await route('tasks', { kinds: ['task'], project_path: '/private' });
+
+  const publish = { name: 'rd_control', arguments: { action: 'publish_channel_notice',
+    params: { route_id: 'typo', text: 'isolated notice', client_request_id: 'publish' } } };
+  const error = await author.invoke(publish);
+  assert.equal(error.error, 'channel_route_not_found');
+  assert.deepEqual(error.next_call, { name: 'rd_read', arguments: { action: 'list_channel_routes', params: {} } });
+  const list = error.next_call;
+  for (const route_id of [undefined, 'bad route']) {
+    const params = { text: 'isolated notice', client_request_id: 'missing-route', ...(route_id && { route_id }) };
+    assert.deepEqual((await author.call('publish_channel_notice', params)).next_call?.arguments, list.arguments);
+  }
+  const row = route_id => ({ route_id, computer_id: computer });
+  assert.deepEqual(await author.invoke(list), { routes: [row('alpha'), row('zeta')] });
+  assert.deepEqual(await other.invoke(list), { routes: [row('unrelated')] });
+  assert.deepEqual((await author.invoke(list, 'ra:read')).routes, []);
+  assert.deepEqual((await author.call('list_channel_routes', {}, computer)).fields, ['target']);
+  const first = await author.call('list_channel_routes', { limit: 1 });
+  assert.deepEqual(first.routes, [row('alpha')]);
+  assert.equal(first.next_call.name, 'ra_read');
+  await f.reopen();
+  assert.deepEqual(await author.invoke(first.next_call), { routes: [row('zeta')] });
+  publish.arguments.params.route_id = first.routes[0].route_id;
+  const receipt = await author.invoke(publish);
+  assert.equal(receipt.state, 'stored');
+  assert.deepEqual(await author.invoke(publish), receipt);
+  const feed = await dest.call('pull_channel_notices', mailbox);
+  assert.equal(feed.notices.length, 1);
+  assert.match(feed.notices[0].text, /isolated notice/);
+
+  await f.store().setPrincipal(dest.id, { targets: [] });
+  const empty = await author.invoke(list);
+  assert.deepEqual(empty.routes, []);
+  assert.match(empty.hint, /Hub owner/);
+  publish.arguments.params.client_request_id = 'revoked';
+  const denied = await author.invoke(publish);
+  assert.equal(denied.error, 'channel_route_scope_denied');
+  assert.deepEqual(denied.next_call, list);
 });
 
 test('one destination consumes scoped native, Fusion and externally published results across a restart', async t => {

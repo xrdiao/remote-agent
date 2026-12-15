@@ -172,7 +172,7 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
 
   async function advance(manual) {
     if (!allowsSelfAdaptation(config, authority('submit_task'), authorized)) {
-      if (manual) throw Error('scope_required');
+      if (manual) throw Error('feedback_workspace_unauthorized');
       return;
     }
     const rows = await snapshot();
@@ -318,7 +318,9 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
   async function workBatch(args, options) {
     const authorizedWork = () => !closed && !!config?.workPrincipal
       && options.hubEventOwner === config.workPrincipal && options.authorized?.() === true;
-    if (!authorizedWork()) throw Error('scope_required');
+    if (closed || options.authorized?.() !== true) throw Error('device_pairing_revoked');
+    if (!config?.workPrincipal) throw Error('feedback_maintainer_unconfigured');
+    if (!authorizedWork()) throw Error('feedback_maintainer_required');
     if (args.op === 'history') {
       if (args.batch_id !== undefined || args.results !== undefined) throw Error('invalid_args');
       const rows = await snapshot();
@@ -343,7 +345,7 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
       const eligible = queue.pending_count >= batchSize || overdue;
       if (!batch?.reports.length) return { report_count: 0, queue,
         processing_state: !queue.pending_count ? 'no_pending_feedback' : eligible ? 'ready_for_batch' : 'waiting_for_batch' };
-      if (batch.worker !== 'work' || batch.workPrincipal !== config.workPrincipal) throw Error('scope_required');
+      if (batch.worker !== 'work' || batch.workPrincipal !== config.workPrincipal) throw Error('feedback_maintainer_required');
       // Looking up the original batch must not consume it, emit an event or mark it read.
       return { batch_id: batch.reports[0], report_count: batch.reports.length, ...workProgress(batch),
         elapsed_ms: Math.max(0, now - batch.readyAt),
@@ -407,7 +409,8 @@ export function startSelfAdaptation(core, config, computerId, authorized) {
           ...(options.hubEventOwner && { hubOwner: options.hubEventOwner }),
         });
       }
-      return { feedback_id: id, maintainer_configured: Boolean(config), ...await progress(id).catch(() => ({ processing_state: 'accepted' })), result_event: 'feedback.resolved' };
+      return { feedback_id: id, maintainer_configured: Boolean(config), ...await progress(id).catch(() => ({ processing_state: 'accepted' })),
+        ...(config && { result_event: 'feedback.resolved' }) };
     },
   };
   active = service;

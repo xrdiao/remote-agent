@@ -309,17 +309,21 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
   assert.equal(initial.next_call.arguments.params.operation_id, initial.operation_id);
   assert.equal(initial.callback_available, 'unknown');
   assert.equal(initial.callback_reason, 'host_subscription_unconfirmed');
-  assert.equal(initial.work_subscription.event, 'feedback.resolved');
-  assert.equal(initial.work_subscription.params.task_id, id);
-  assert.equal(initial.work_subscription.params.target, computerId());
-  assert.equal(initial.work_subscription.params.replay, 'retained');
+  assert.equal(initial.host_subscription.triggers[0].event, 'feedback.resolved');
+  assert.equal(initial.feedback_subscription.arguments.action, 'update_event_subscription');
+  assert.equal(initial.feedback_subscription.arguments.target, computerId());
+  assert.equal(initial.feedback_subscription.arguments.params.target, undefined);
+  assert.equal(initial.feedback_subscription.arguments.params.task_id, id);
+  assert.equal(initial.feedback_subscription.arguments.params.replay, 'retained');
   const recovered = await invoke(reporter, 'operation_status', { operation_id: id }, 'ra_read');
-  assert.deepEqual(recovered.work_subscription, initial.work_subscription);
+  assert.deepEqual(recovered.feedback_subscription, initial.feedback_subscription);
   assert.equal(recovered.next_call.arguments.action, 'operation_status');
   assert.equal(recovered.next_call.arguments.params.operation_id, initial.operation_id);
   assert.equal(recovered.next_call.arguments.params.if_version, recovered.version);
   const flush = { op: 'flush', client_request_id: 'flush-fixture-start' };
-  assert.equal((await invoke(reporter, 'feedback_batch', flush)).error, 'scope_required');
+  const denied = await invoke(reporter, 'feedback_batch', flush);
+  assert.equal(denied.error, 'feedback_maintainer_required');
+  assert.match(denied.hint, /designated Work maintainer/);
 
   const accepted = await invoke(maintainer, 'feedback_batch', flush);
   assert.deepEqual(accepted.result, { batch_id: id, report_count: 1, processing_state: 'awaiting_work' });
@@ -331,12 +335,19 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
   assert.equal(ready.batch.review_after_at, ready.batch.ready_at + 24 * 60 * 60 * 1000);
   assert.equal(ready.batch.review_due, false);
   const query = { op: 'status', client_request_id: 'flush-fixture-find-batch' };
-  assert.equal((await invoke(reporter, 'feedback_batch', query)).error, 'scope_required');
+  assert.equal((await invoke(reporter, 'feedback_batch', query)).error, 'feedback_maintainer_required');
+  const inspect = params => invoke(maintainer, 'get_feedback_batch', params, 'ra_read');
+  const pending = await inspect({});
+  assert.equal(pending.batch_id, id, JSON.stringify(pending));
+  assert.equal(pending.batch.first_read_at, undefined);
+  assert.equal(pending.operation_id, undefined);
+  assert.equal((await inspect({ op: 'flush' })).error, 'invalid_op');
   const active = await invoke(maintainer, 'feedback_batch', query);
   assert.equal(active.result.processing_state, 'awaiting_work');
   assert.equal(active.result.batch_id, id);
   assert.equal((await status()).processing_state, 'awaiting_work');
-  const readBatch = active.next_call.arguments.params;
+  const readBatch = pending.next_call.arguments.params;
+  assert.equal(pending.next_call.arguments.action, 'feedback_batch');
   assert.equal(active.next_call.arguments.action, 'feedback_batch');
   assert.equal(readBatch.op, 'read');
   assert.equal(readBatch.batch_id, id);
@@ -367,17 +378,17 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
   const historical = await invoke(reporter, 'operation_status', { operation_id: id }, 'ra_read');
   assert.equal(historical.result.processing_state, 'resolved');
   await invoke(reporter, 'feedback', { description: 'Another repro for history', client_request_id: 'history-pending' });
-  const historyQuery = { op: 'history', limit: 1, client_request_id: 'history-fixture-first' };
-  assert.equal((await invoke(reporter, 'feedback_batch', historyQuery)).error, 'scope_required');
-  const firstPage = (await invoke(maintainer, 'feedback_batch', historyQuery)).result;
+  const historyQuery = { op: 'history', limit: 1 };
+  assert.equal((await invoke(reporter, 'get_feedback_batch', historyQuery, 'ra_read')).error, 'feedback_maintainer_required');
+  const firstPage = await inspect(historyQuery);
   assert.equal(firstPage.matched, 2);
   assert.equal(firstPage.counts.pending, 1);
   assert.equal(firstPage.counts.blocked, 1);
   assert.equal(firstPage.resolution_latency_ms.samples, 1);
   assert.ok(firstPage.next_cursor);
-  const nextPage = (await invoke(maintainer, 'feedback_batch', {
-    ...historyQuery, cursor: firstPage.next_cursor, client_request_id: 'history-fixture-next',
-  })).result;
+  const page = firstPage.next_call;
+  assert.deepEqual(page.arguments.params, { ...historyQuery, cursor: firstPage.next_cursor });
+  const nextPage = await invoke(maintainer, page.arguments.action, page.arguments.params, page.name);
   assert.notEqual(nextPage.reports[0].id, firstPage.reports[0].id);
   assert.equal(nextPage.next_cursor, undefined);
   const search = (await invoke(maintainer, 'feedback_batch', {
@@ -385,11 +396,32 @@ test('a forwarded feedback flush reuses its receipt and emits one batch and one 
   })).result;
   assert.deepEqual(search.reports.map(report => report.id), [id]);
   assert.equal(historical.result.batch, undefined);
-  assert.equal(historical.work_subscription, undefined);
+  assert.equal(historical.feedback_subscription, undefined);
   assert.equal(historical.next_call, undefined);
   assert.deepEqual(historical.result.resolution, {
     disposition: 'blocked', summary: 'Original maintenance run did not deliver', resolved_at: delivered[1].at,
   });
+});
+
+test('unconfigured feedback is stored once without waiting or promising delivery', async t => {
+  const taskPort = await historicalPort();
+  const core = { request: historicalCore.call };
+  t.after(installRustHostJournal(core));
+  t.after(startSelfAdaptation(core, null, computerId, () => true));
+  const invoke = async (action, params) => toolPayload((await dispatchHubFrame({
+    type: 'call', tool: action === 'feedback' ? 'ra_control' : 'ra_read', arguments: { action, params },
+  }, { access: { ...access, hub_event_owner: 'local-only' }, authorized: () => true, pairedAuthority: true, taskPort })).result);
+  const saved = await invoke('feedback', { description: 'local storage only', client_request_id: 'no-maintainer-test' });
+  assert.equal(saved.result?.processing_state, 'maintainer_unconfigured', JSON.stringify(saved));
+  for (const view of [saved, await invoke('operation_status', { operation_id: saved.operation_id, wait_ms: 100 })]) {
+    assert.equal(view.next_call, undefined);
+    assert.equal(view.feedback_subscription, undefined);
+    assert.equal(view.host_subscription, undefined);
+    assert.equal(view.result.result_event, undefined);
+    assert.equal(view.callback_available, false);
+    assert.match(view.hint, /Saved on this node/);
+  }
+  assert.equal((await invoke('get_feedback_batch', {})).error, 'feedback_maintainer_unconfigured');
 });
 
 test('Rust validation failures reserve the original request key without creating a task', async () => {

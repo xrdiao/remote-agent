@@ -6,8 +6,15 @@
 <span role="status">Ready</span>
 <script>
   const button = document.querySelector('button');
-  const note = document.querySelector('input');
+  let note = document.querySelector('input');
   const result = document.querySelector('span');
+  // Modern forms may replace the DOM node immediately after editing.
+  note.oninput = () => {
+    if (!note.value.endsWith('!')) return;
+    const current = note.cloneNode(true);
+    note.replaceWith(current);
+    note = current;
+  };
   button.onclick = () => {
     if (button.textContent === 'Save draft') {
       setTimeout(() => {

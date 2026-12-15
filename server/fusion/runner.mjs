@@ -21,7 +21,7 @@ import { COLLABORATION_MESSAGE, collaborateWithActiveTurns, communicate, mainCol
 import { FUSION_READ_ACTIONS, FusionControlError, normalizeFusionRead, validateFusionAction, waitsInlineForFusionControl } from './contract.mjs';
 import { fusionAttention, fusionWorkClosed, pendingFusionPlan } from './attention.mjs';
 import { staleRunCandidate, staleRunReason, unfinishedFusionAttempt } from './reconcile.mjs';
-import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionWorkerProject, dispatchFusionTasks, currentPlan, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
+import { applyFusionControl, fusionActor, fusionEventView, fusionPendingReviews, fusionReviewQueue, authorizeFusionTask, assertScopedFusionProject, fusionWorkerProject, dispatchFusionTasks, currentPlan, reviewedFailure, recordWorkDelivery, fusionDeliveryIssue, fusionDeliveryReady, unconfirmedControlDiagnostic } from './control.mjs';
 import { fusionState, stateOfFusionRun, fusionEvent, fusionEffect, commitFusion, fusionAttemptWorkIds, newFusionAttempt,
   fusionReviewBatch, fusionReviewKey, recordFusionReceipt, recordFusionEventDelivery, fusionUnsentMainFailure, flushFusion, NATIVE_UNSETTLED } from './state.mjs';
 
@@ -70,6 +70,8 @@ export function fusionWakePrompt(run, pending, decisions, delivery) {
   return [
     '本次新事件',
     messages.length && '协作消息（info / help / proposal）\n' + JSON.stringify(messages),
+    run.projectScoped && results.some(row => row.worker_result?.status === 'failed')
+      && '明确失败也可用 deliver 和 summary 交付失败报告，不会将失败任务标记为成功。未授权时不要重试。',
     results.length && '任务结果\n' + JSON.stringify(results),
     otherEvents.length && '其他事件\n' + JSON.stringify(otherEvents),
     delivery.length && '可交付工作项\n' + JSON.stringify(delivery.map(work => work.workId)),
@@ -255,11 +257,11 @@ export class FusionRunner {
       const authorized = () => !this.closed && !run.stopRequested
         && this.agent.authorizeDispatch?.(run.externalAuthority) === true
         && run.attempts.some(row => row.id === actor.attemptId && row.status === 'running' && !row.endedAt && !row.nativeTerminal)
-        && run.works.some(row => row.id === actor.workId && !['stopped', 'stopping', 'completed'].includes(row.status));
+        && run.works.some(row => row.id === actor.workId && !fusionWorkClosed(row));
       const channel = fusionWorkerPeerTools({ grants: work.peerGrants, access: 'write', transport,
         deviceId: run.deviceId, clientId: run.externalAuthority.principal_id,
         delegation:run.externalAuthority.hub_grant,
-        refreshAuthority:()=>this.authorizeDispatch?.(run.externalAuthority,'fusion_submit',true),
+        refreshAuthority: report => this.authorizeDispatch?.(run.externalAuthority,'fusion_submit',true,report),
         local: { id: 'main:' + work.id, root: work.project.root, scope: plan.scope }, authorized,
         audit: entry => this.commit(next => {
           const attempt = next.attempts.find(row => row.id === actor.attemptId);
@@ -484,8 +486,12 @@ export class FusionRunner {
         && attempt.delivery?.some(row => row.workId === work.workId && row.planId === work.planId)));
       const messages = this.pendingPlanDecisions();
       const priority = event => event.type !== COLLABORATION_MESSAGE ? 2 : collaborationKind(event) === 'info' ? 1 : 0;
-      const decisions = run.projectScoped ? messages.sort((a, b) => priority(a) - priority(b)).slice(0, 24) : messages;
-      return { pending, delivery, decisions, key, blocked };
+      // A batch terminal callback has a single work owner. Leave other events
+      // pending for the next wake instead of consuming them under the wrong batch.
+      const focus = run.projectScoped && pending[0]?.workId;
+      const decisions = run.projectScoped ? messages.filter(row => !focus || row.data.workId === focus)
+        .sort((a, b) => priority(a) - priority(b)).slice(0, 24) : messages;
+      return { pending: focus ? pending.filter(row => row.workId === focus) : pending, delivery, decisions, key, blocked };
     };
     const actionable = batch => batch && (batch.pending.length || batch.delivery.length || batch.decisions.length);
     const current = ready();
@@ -510,6 +516,7 @@ export class FusionRunner {
       const decisionIds = new Set(decisions.map(event => event.id));
       if (pending.length && !run.projectScoped) fusionReviewBatch(attempt, [...reviewIds]).key = key;
       Object.assign(attempt, { origin: 'events', bindingId: next.main.bindingId,
+        ...(next.projectScoped && reviewIds.size && { batchReview: true }),
         eventIds: next.events.filter(row => decisionIds.has(row.id)
           || reviewIds.has(row.data.attemptId) && ['task_result', 'native_error'].includes(row.type)).map(row => row.id),
         ...(delivery.length ? { delivery } : {}),
@@ -801,6 +808,11 @@ export class FusionRunner {
           : remaining.length < ids.size || batch.key !== fusionReviewKey(next, pending) ? 'progress' : 'incomplete';
       }
       if (turn.supersededBy) return;
+      if (next.projectScoped) for (const id of fusionAttemptWorkIds(next, main)) {
+        const work = next.works.find(row => row.id === id);
+        const failures = work && reviewedFailure(next, work, main);
+        if (failures) recordWorkDelivery(work, main, main.result.text, [], failures);
+      }
       if (!next.stopRequested && !stopped && (turn.error || !turn.completed)) {
         delete next.reviewBlock;
         next.status = 'blocked'; next.blockedReason = turn.error || '主控原生轮次被中断或未完成，等待用户继续';
@@ -960,7 +972,18 @@ export class FusionRunner {
     const unresolved = run.attempts.filter(row => row.status === 'unknown' && row.bindingId
       && row.submission !== 'not_submitted' && !row.endedAt && matches(row));
     // A work-scoped check must never stop unrelated work in the same controller.
-    if (!unresolved.length) return workId ? undefined : this.reconcileStale();
+    if (!unresolved.length) {
+      if (!workId) return this.reconcileStale();
+      const work = run.works.find(row => row.id === workId);
+      const main = run.attempts.findLast(row => row.kind === 'main' && matches(row));
+      if (work && reviewedFailure(run, work, main)) this.commit(next => {
+        const current = next.works.find(row => row.id === workId);
+        const review = next.attempts.find(row => row.id === main.id);
+        const failures = reviewedFailure(next, current, review);
+        if (failures) recordWorkDelivery(current, review, review.result.text, [], failures);
+      });
+      return;
+    }
     // Reopen only the original native bindings. Recovery never resubmits an attempt.
     for (const row of unresolved) {
       if (row.kind !== 'main' || row.origin === 'events') this.schedule(row.id, true);

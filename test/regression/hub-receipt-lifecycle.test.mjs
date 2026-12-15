@@ -22,6 +22,7 @@ import { mobileProofMessage } from '../../server/hub/mobile-admin.mjs';
 import { hubAdminRequest, listenHubAdmin } from '../../server/hub/admin-ipc.mjs';
 import { openHubStore } from '../../server/hub/storage.mjs';
 import { openRustExecutionCore } from '../../server/core/lifecycle.mjs';
+import { fusionWorkerPeerTools, resolveFusionPeerGrants } from '../../server/fusion/hub-worker-tools.mjs';
 import { createRustHubAuthority, createRustMcpTaskPort } from '../../server/core/mcp.mjs';
 
 const root = process.env.RA_MCP_TEST_ROOT;
@@ -165,7 +166,7 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
   const status = (invoke, params) => invoke('ra_read', 'operation_status', params).then(packet => toolPayload(packet));
   const send = WebSocket.prototype.send;
   const writes = [], transferBlocks = [];
-  let lastAuthority,sourceDelegation,lastActor,targetSocket;
+  let lastAuthority,sourceDelegation,lastActor,targetSocket, omitChecks = 0;
   const reported = new Map();
   let omittedResponse, hidePreflightProof, mixedWrites = 0;
   t.mock.method(WebSocket.prototype, 'send', function (data, ...args) {
@@ -175,6 +176,7 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       return send.call(this, data, ...args);
     }
     const frame = JSON.parse(data);
+    if (frame.type === 'authority_result' && omitChecks > 0) { omitChecks--; return; }
     if(frame.type==='invoke' && frame.payload.computer_id===target) targetSocket=this;
     if(frame.type==='invoke'&&frame.payload.computer_id===source&&frame.payload.arguments?.action==='list_files')
       sourceDelegation=frame.payload.actor.authority;
@@ -492,6 +494,29 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
     const wrong=toolPayload(await rpc('tools/call',{name:'ra_control',arguments:{action:'create_file',target:'source',params:other}}));
     assert.equal(wrong.error,'operation_id_conflict');
     assert.equal(writes.filter(row=>row.client_request_id===other.client_request_id).length,1);
+  });
+
+  await t.test('Fusion verifies again after two dropped Hub replies and sends one original write', async () => {
+    const transport = adapters[0];
+    const grants = resolveFusionPeerGrants({ [target]: 'write' }, transport, device);
+    const verify = createRustHubAuthority({ verify: (authority, fresh, onUnavailable) =>
+      transport.authorizeGrant(authority.hub_grant, { fresh, onUnavailable }) });
+    const auth = { hub_grant: sourceDelegation };
+    const channel = fusionWorkerPeerTools({ grants, access: 'write', transport, deviceId: device.id,
+      clientId: 'a'.repeat(43), delegation: sourceDelegation, audit: () => {},
+      refreshAuthority: report => verify.permits(auth, true, report), authorized: () => verify.permits(auth) });
+    omitChecks = 2;
+    const before = writes.length;
+    const params = { path: 'recovered.txt', content: 'verified', client_request_id: 'c2-proof' };
+    const result = toolPayload(await channel.invoke({ tool: 'rd_control', arguments: { action: 'create_file', target, params } }));
+    assert.equal(result.state, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(omitChecks, 0);
+    assert.equal(writes.length, before + 1);
+    const replay = toolPayload(await channel.invoke({ tool: 'rd_control', arguments: { action: 'create_file', target, params } }));
+    assert.ok(result.operation_id);
+    assert.equal(replay.operation_id, result.operation_id);
+    assert.equal(writes.length, before + 1);
+    assert.equal(fs.readFileSync(path.join(root, params.path), 'utf8'), params.content);
   });
 
   await t.test('live execution authority is revalidated by the Hub and revoked by current policy',async()=>{

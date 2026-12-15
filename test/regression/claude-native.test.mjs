@@ -352,25 +352,32 @@ test('Claude refuses an ambiguous launcher failure even with an unsupported-opti
   assert.deepEqual(await readClaudeAgents(script, project), { state: 'unknown' });
 });
 
-// Superseded by claude-profile.test.mjs: v565 profile admission moved from UID equality to OS access checks.
-test.skip('Claude checks the selected native profile before SDK readers and exact submission', async t => {
+test('Claude validates the selected profile before SDK readers and exact submission', async () => {
   const { state, calls, session } = harness();
-  const env = process.env.CLAUDE_CONFIG_DIR;
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  const profile = await fs.mkdtemp(path.join(root, 'restricted-profile-'));
+  const sessions = path.join(profile, 'sessions');
+  await fs.mkdir(sessions, { mode: 0o700 });
   try {
-    process.env.CLAUDE_CONFIG_DIR = 'relative-profile';
-    await assert.rejects(state.list(project), { code: 'claude_profile_path_invalid' });
-    await assert.rejects(state.info(session), { code: 'claude_profile_path_invalid' });
-    if (process.geteuid) {
-      const uid = process.geteuid();
-      process.env.CLAUDE_CONFIG_DIR = env;
-      const foreignUid = t.mock.method(process, 'geteuid', () => uid + 1);
-      try {
-        await assert.rejects(state.history(session), { code: 'claude_profile_unavailable' });
-        await assert.rejects(state.start(session, { created: true }), { code: 'claude_profile_unavailable' });
-      } finally { foreignUid.mock.restore(); }
+    for (const [selection, code] of [['relative-profile', 'claude_profile_path_invalid'],
+      [profile, 'claude_profile_unavailable']]) {
+      process.env.CLAUDE_CONFIG_DIR = selection;
+      // Admission follows actual OS access, including a changed profile in a warm process.
+      if (selection === profile) await fs.chmod(sessions, 0o000);
+      await assert.rejects(state.list(project), { code });
+      await assert.rejects(state.info(session), { code });
+      await assert.rejects(state.history(session), { code });
+      await assert.rejects(state.start(session, { created: true }), { code });
+      assert.deepEqual(calls, []);
     }
-    assert.deepEqual(calls, []);
-  } finally { process.env.CLAUDE_CONFIG_DIR = env; }
+    await fs.chmod(sessions, 0o700);
+    await state.history(session);
+    assert.equal(calls.filter(([action]) => action === 'read').length, 1);
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previous;
+    await fs.chmod(sessions, 0o700);
+  }
 });
 
 test('Claude list and read honor the requester ACL and do not read a denied transcript', async () => {

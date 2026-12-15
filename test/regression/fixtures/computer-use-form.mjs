@@ -5,7 +5,9 @@ import { ui } from './computer-use-client.mjs';
 const {screen} = await ui({view:'active',image:'auto',wait_for:'Ready'},false,false);
 const note = screen.elements.find(e=>e.name==='Note' && e.editable);
 assert.ok(note?.ref);
-const value = 'Example 测试';
+const ordinary = process.env.RD_FORM_MODE==='--chrome-window';
+if (ordinary) assert.ok(screen.elements.some(e=>e.role==='page tab'));
+const value = ordinary ? 'RallyDeck 你好!' : 'Example 测试';
 
 const params = {view_id:screen.view_id,image:'auto',client_request_id:randomUUID(),steps:[
   {action:'fill',name:'Note',text:value},

@@ -62,14 +62,17 @@ function workObservation(run, workId, selected, needsInput = false, checked = fa
   let nextCall;
   const unknown = run.attempts.some(row => !row.endedAt && row.status === 'unknown'
     && fusionAttemptWorkIds(run, row).includes(workId));
-  if (unknown) nextCall = checked ? undefined : reconcile;
+  if (unknown || selected?.failure_report_ready) nextCall = checked ? undefined : reconcile;
   else if (!needsInput && selected?.main_result?.truncated)
     nextCall = { name: 'ra_read', arguments: { action: 'fusion_status', params: { work_id: workId, detail: true } } };
   else if (!needsInput && selected?.status === 'running' && selected.phase !== 'blocked') nextCall = nextRead;
   return {
     ...(selected && { status: selected.status, run_status: run.status, work_id: workId,
       work_status: selected.status, work_phase: selected.phase }),
-    ...(selected?.phase === 'delivery_missing' && { recovery: {
+    ...(selected?.phase === 'delivery_missing' && { recovery: selected.failure_report_ready ? {
+      reason: 'worker_failure_reported', action: 'reconcile', work_id: workId,
+      hint: 'Reconcile the existing negative result. No worker or controller will be resubmitted.',
+    } : {
       reason: 'main_ended_without_delivery', action: 'fusion_submit', work_id: workId,
       hint: 'Review works[0].main_result and any artifacts. If a formal delivery is needed, continue this work_id with a new prompt asking the controller to verify and deliver. Waiting or reconciling cannot create a delivery.',
     } }),
@@ -92,7 +95,7 @@ function workObservation(run, workId, selected, needsInput = false, checked = fa
 function waitForWork(run, id, duration, signal) {
   const ready = () => {
     const work = run.works.find(row => row.id === id);
-    if (!work || ['completed', 'stopping', 'stopped', 'awaiting_user'].includes(work.status)
+    if (!work || ['completed', 'failed', 'stopping', 'stopped', 'awaiting_user'].includes(work.status)
       || ['blocked', 'stopping', 'stopped'].includes(run.status)
       || run.attempts.some(row => !row.endedAt && row.status === 'unknown'
         && fusionAttemptWorkIds(run, row).includes(id))) return true;
@@ -552,7 +555,7 @@ export async function updateFusion(device, args, options) {
     && (!workId || fusionAttemptWorkIds(run, row).includes(workId)));
   return { run_id: run.id, status: run.status,
     ...workObservation(run, workId, selected, view?.attention.length || view?.nativeInteractions.length, op === 'reconcile'),
-    ...(selected?.main_result && { works: [selected] }),
+    ...((selected?.main_result || selected?.delivery) && { works: [selected] }),
     ...(unknown.length && { unresolved: 'fusion_native_unknown' }),
     ...(unknown.some(row => row.error === 'stop_unknown') && { error: 'stop_unknown' }) };
 }

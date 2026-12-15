@@ -828,6 +828,9 @@ test('Hub routes feedback to its authorized maintainer and preserves cross-node 
     async request(_frame, actor) {
       captured = actor.feedback_context;
       return { result: hubPacket({ operation: 'feedback', operation_id: feedbackId, state: 'SUCCEEDED',
+        feedback_subscription: { name: 'ra_control', arguments: { action: 'update_event_subscription', target: 'relay-local',
+          params: { op: 'subscribe', task_id: feedbackId, replay: 'retained', client_request_id: 'subscribe-feedback:' + feedbackId } } },
+        host_subscription: { triggers: [{ event: 'feedback.resolved', params: { target: 'relay-local' } }] },
         result: { feedback_id: feedbackId } }) };
     },
   };
@@ -840,11 +843,25 @@ test('Hub routes feedback to its authorized maintainer and preserves cross-node 
   const params = { description: 'The last command produced a confusing validation error.', client_request_id: 'friction' };
   const sent = await call('ra_control', 'feedback', params);
   assert.equal(sent.result?.feedback_id, feedbackId, JSON.stringify(sent));
+  const follow = toolPayload(publicResult(hubPacket(sent))).feedback_subscription;
+  assert.equal(follow.name, 'rd_control');
+  assert.equal(follow.arguments.target, target);
+  assert.equal(sent.host_subscription.triggers[0].params.target, target);
+  const subscribed = toolPayload(await router.dispatch(access, wireToolName(follow.name), follow.arguments, { authorized: () => true }));
+  assert.ok(subscribed.id, JSON.stringify(subscribed));
   assert.deepEqual(captured.map(({ at, ...entry }) => entry), [{
     action: 'run_command', operation_id: failedId, state: 'FAILED', error: 'invalid_command', computer_id: source, build,
   }]);
+  assert.deepEqual((await call('ra_read', 'list_nodes', {})).nodes.filter(n => n.feedback_maintainer).map(n => n.computer_id), [target]);
+  sourcePeer.capabilities.feedback_maintainer = true;
+  const ambiguous = await call('ra_control', 'feedback', { ...params, client_request_id: 'choose-report' });
+  assert.equal(ambiguous.error, 'ambiguous_target');
+  assert.equal(ambiguous.candidates.length, 2);
+  delete sourcePeer.capabilities.feedback_maintainer;
   delete maintenancePeer.capabilities.feedback_maintainer;
-  assert.equal((await call('ra_control', 'feedback', { ...params, client_request_id: 'new-report' })).error, 'feedback_maintainer_unavailable');
+  const offline = await call('ra_control', 'feedback', { ...params, client_request_id: 'new-report' });
+  assert.equal(offline.error, 'feedback_maintainer_unavailable');
+  assert.match(offline.hint, /storage only/);
   assert.equal((await call('ra_control', 'feedback', params)).operation_id, feedbackId);
 });
 

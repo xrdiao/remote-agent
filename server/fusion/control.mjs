@@ -112,6 +112,13 @@ function workSources(controller, workId) {
     .map(attempt => ({ attemptId: attempt.id, kind: attempt.kind, taskId: attempt.taskId, status: attempt.status,
       ...(attempt.taskId ? { read: { action: 'read_task', taskId: attempt.taskId, attemptId: attempt.id } } : { native: attempt.native }) }));
 }
+function deliveredFailure(work, attemptId) {
+  if (!attemptId) return;
+  for (const delivery of work.deliveries) {
+    const evidence = delivery.evidence?.find(row => row.attemptId === attemptId && row.outcome === 'failed');
+    if (evidence) return evidence;
+  }
+}
 export function fusionPendingReviews(controller, index = indexFusionRun(controller)) {
   const tasks = index('tasks');
   const works = index('works');
@@ -124,7 +131,8 @@ export function fusionPendingReviews(controller, index = indexFusionRun(controll
     const task = tasks.get(attempt.taskId), work = works.get(task?.workId);
     const continued = continuedThrough.get(attempt.taskId) >= attempt.endedAt;
     return attempt.kind === 'task' && (attempt.status === 'awaiting_review' || attempt.status === 'failed' && !continued) && attempt.endedAt
-      && task && (!controller.projectScoped || task.attemptIds.at(-1) === attempt.id) && !task.stopRequested && task.status !== 'cancelled' && work && !['completed', 'stopped'].includes(work.status);
+      && task && (!controller.projectScoped || task.attemptIds.at(-1) === attempt.id) && !task.stopRequested && task.status !== 'cancelled' && work && !['completed', 'failed', 'stopped'].includes(work.status)
+      && (attempt.status !== 'failed' || !deliveredFailure(work, attempt.id));
   }).map(attempt => {
     const work = works.get(attempt.workId), plan = work.plans.find(row => row.id === work.planId);
     const questions = controller.questions.filter(row => !row.answeredAt && row.workId === work.id
@@ -294,15 +302,70 @@ function findTask(controller, id) {
   return task;
 }
 export function currentPlan(work) { return work.plans.find(row => row.id === work.planId); }
-export function fusionDeliveryIssue(controller, work, turnId) {
+// A verified negative result is deliverable, but never satisfies a dependency.
+function reportedFailure(task, attempt) {
+  const report = attempt?.workerReport, terminal = attempt?.nativeTerminal;
+  return task && attempt && !task.stopRequested && task.attemptIds.at(-1) === attempt.id
+    && attempt.endedAt && attempt.status === 'failed' && terminal?.completed && !terminal.stopped && !terminal.error
+    && report?.source === 'worker' && report.status === 'failed' && report.dispatch_id === attempt.id
+    && report.task_id === task.id && report.summary?.trim();
+}
+
+function failureEvidence(run, work) {
+  const failures = new Map();
+  for (const task of run.tasks) {
+    if (task.workId !== work.id || task.required === false) continue;
+    const attempt = run.attempts.find(row => row.id === task.attemptIds.at(-1) && row.workId === work.id && row.taskId === task.id);
+    if (reportedFailure(task, attempt) && !deliveredFailure(work, attempt.id)) failures.set(attempt.id, task);
+  }
+  return failures;
+}
+
+// An event-driven review can end after reporting a negative outcome without
+// another tool call. Never infer a success, a missing report, or another work's result.
+export function reviewedFailure(run, work, main) {
+  if (!run.projectScoped || run.stopRequested || work.status !== 'running' || work.candidate
+      || main?.origin !== 'events' || main.status !== 'ended' || !main.acceptedAt || !main.endedAt
+      || !main.native?.turnId || !main.result?.completed || main.result.error || !main.result.text?.trim()
+      || main.nativeTerminal?.supersededBy || fusionAttemptWorkIds(run, main).length !== 1) return;
+  const failures = failureEvidence(run, work);
+  if (!failures.size || fusionDeliveryIssue(run, work, undefined, failures)) return;
+  const seen = new Set();
+  for (const event of run.events) {
+    if (event.data.workId !== work.id) continue;
+    if (!event.deliveredTo && (['user_input', 'task_result', 'native_error'].includes(event.type)
+        || event.type === 'collaboration_message' && event.data.to === 'main')) return;
+    if (event.type === 'task_result' && event.deliveredTo === main.native.turnId
+        && failures.get(event.data.attemptId)?.id === event.data.taskId) seen.add(event.data.attemptId);
+  }
+  if (seen.size === failures.size) return failures;
+}
+
+export function recordWorkDelivery(work, main, summary, evidence, failures) {
+  const now = Date.now();
+  for (const [attemptId, task] of failures) {
+    const item = evidence.find(row => row.attemptId === attemptId);
+    const failure = item ?? { attemptId, outcome: 'failed', reference: 'attempt:' + attemptId };
+    if (!item) evidence.push(failure);
+    if (task.status === 'retryable') failure.retryable = true;
+    task.status = 'failed';
+  }
+  work.deliveries.push({ summary, evidence, planId: work.planId, nativeTurnId: main.native.turnId,
+    mainAttemptId: main.id, created: now, endedAt: now, ...(failures.size && { outcome: 'failed' }) });
+  work.candidate = null;
+  work.status = failures.size ? 'failed' : 'completed';
+}
+
+export function fusionDeliveryIssue(controller, work, turnId, failures = new Map()) {
   if (['stopping', 'stopped'].includes(work.status)) return '该工作项已停止，不能报告完成';
   if (!currentPlan(work)?.confirmed) return '工作项没有已授权的完成标准';
   if (controller.questions.some(question => question.workId === work.id && !question.answeredAt))
     return '该工作项仍有待用户答复的问题';
-  if (fusionPendingReviews(controller).some(row => row.workId === work.id
+  if (fusionPendingReviews(controller).some(row => row.workId === work.id && !failures.has(row.attemptId)
       && (!controller.projectScoped || controller.tasks.find(task => task.id === row.taskId)?.required !== false)))
     return '仍有待核对的必需结果';
-  if (controller.tasks.some(task => task.workId === work.id && task.executor !== 'main' && task.required && task.status !== 'accepted'))
+  if (controller.tasks.some(task => task.workId === work.id && task.executor !== 'main' && task.required && task.status !== 'accepted'
+      && !failures.has(task.attemptIds.at(-1)) && !deliveredFailure(work, task.attemptIds.at(-1))))
     return '仍有未验收的必需任务';
   if (controller.attempts.some(attempt => fusionAttemptWorkIds(controller, attempt).includes(work.id)
       && (NATIVE_UNSETTLED.includes(attempt.status) || attempt.status === 'queued')
@@ -760,7 +823,8 @@ export function applyFusionControl(controller, action, native, { providers = fus
     } else if (action.action === 'continue_task') {
       const task = findTask(next, action.taskId), work = findWork(next, task.workId);
       const lastDispatch = next.attempts.findLast(row => row.taskId === task.id);
-      if (task.status === 'failed' && lastDispatch?.workerReport) throw Error('worker_failure_circuit_open');
+      if (task.status === 'failed' && lastDispatch?.workerReport && !deliveredFailure(work, lastDispatch.id)?.retryable)
+        throw Error('worker_failure_circuit_open');
       if (['stopped', 'cancelled'].includes(task.status) && lastDispatch?.stopRequested) throw Error('task_retry_not_safe');
       if (next.attempts.some(row => row.taskId === task.id && !row.endedAt && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'))) throw new Error('原生执行未结束或结果未知，不能重新提交');
       const unreviewed = next.attempts.find(row => row.taskId === task.id && row.status === 'awaiting_review'
@@ -826,14 +890,19 @@ export function applyFusionControl(controller, action, native, { providers = fus
         && row.native?.threadId === native.threadId && row.native.turnId === native.turnId);
       if (!main || !fusionAttemptWorkIds(next, main).includes(work.id))
         throw new Error('交付须属于当前已绑定的原生工作轮次');
-      if (work.status === 'completed') throw new Error('工作项已经交付。续接新目标后方可更新。');
+      if (['completed', 'failed'].includes(work.status)) throw new Error('工作项已经交付。续接新目标后方可更新。');
       const summary = action.summary === undefined ? null : text(action.summary, '交付摘要');
       const conclusions = action.conclusions ?? [];
       if (!Array.isArray(conclusions) || !summary && !conclusions.length) throw new Error('提供交付摘要或实际核对结论');
       const seen = new Set();
+      const failures = summary ? failureEvidence(next, work) : new Map();
       const evidence = conclusions.map(conclusion => {
         const attempt = next.attempts.find(row => row.id === conclusion?.attemptId && row.workId === work.id && row.kind === 'task');
         const task = attempt && next.tasks.find(row => row.id === attempt.taskId);
+        if (attempt && failures.has(attempt.id) && !seen.has(attempt.id)) {
+          seen.add(attempt.id);
+          return { attemptId: attempt.id, outcome: 'failed', detail: text(conclusion.summary, '失败结论'), reference: 'attempt:' + attempt.id };
+        }
         if (!task || seen.has(attempt.id) || task.attemptIds.at(-1) !== attempt.id || task.stopRequested
             || !attempt.endedAt || attempt.status !== 'awaiting_review' || !attempt.result?.completed || attempt.result?.error)
           throw new Error('只能验收本工作项中最新的、已有真实成功输出且待核对的执行');
@@ -852,15 +921,12 @@ export function applyFusionControl(controller, action, native, { providers = fus
               && (row.endedAt || row.status === 'queued' && row.submission === 'not_submitted'))))
             cancelTask(next, task, '工作项交付时取消尚未提交的可选任务');
         }
-        const issue = fusionDeliveryIssue(next, work, native.turnId);
+        const issue = fusionDeliveryIssue(next, work, native.turnId, failures);
         if (issue) throw new Error(issue);
-        const now = Date.now();
-        work.deliveries.push({ summary, evidence, planId: work.planId, nativeTurnId: native.turnId,
-          mainAttemptId: main.id, created: now, endedAt: now });
-        work.candidate = null;
-        work.status = 'completed';
+        recordWorkDelivery(work, main, summary, evidence, failures);
       }
-      result = { workId: work.id, status: work.status, accepted: [...seen] };
+      result = { workId: work.id, status: work.status, accepted: [...seen].filter(id => !failures.has(id)),
+        ...(failures.size && { failed: [...failures.keys()] }) };
     } else if (action.action === 'finish') {
       const work = findWork(next, action.workId), plan = currentPlan(work);
       const issue = fusionDeliveryIssue(next, work, native.turnId);

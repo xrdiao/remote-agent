@@ -220,7 +220,7 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
     const summary = [!readOnlyHint && 'Use params.client_request_id for writes and params.op for subcommands. SUCCEEDED confirms an operation, ACKNOWLEDGED is pending. Check get_task for task completion.',
       Object.keys(signatures).filter(action => actions.includes(action)).map(action => signatures[action]).join(', '),
-      topology === 'hub' && actions.includes('feedback') && 'Omit target for feedback when one authorized maintainer is available.',
+      topology === 'hub' && actions.includes('feedback') && 'Omit target for feedback when list_nodes shows one feedback_maintainer. Maintainers query get_feedback_batch.',
       readOnlyHint ? 'Follow next_call (wait_ms ≤25000). For help use describe with params.action.'
         : 'On UNKNOWN recover the original request via operation_status.']
       .filter(Boolean).join(' ');
@@ -385,6 +385,8 @@ const quickExamples = {
   mail_ack: [{ goal: 'Explicitly acknowledge a message', params: { message_id: '<message_id>', client_request_id: 'ack-1' } }],
   queue_action: [{ goal: 'Remove a waiting item listed by read_session(view=queue)',
     params: { session_id: sampleSession, op: 'remove', queue_id: '<queue_id>', client_request_id: newRequestId } }],
+  get_feedback_batch: [{ goal: 'Inspect pending feedback without claiming the batch', params: { op: 'status' } },
+    { goal: 'Search retained reports without creating receipts', params: { op: 'history', disposition: 'pending', limit: 5 } }],
   manage_transfer: [{ goal: 'Resume a paused transfer', params: { op: 'resume', transfer_id: sampleId, client_request_id: newRequestId } }],
   manage_session: [
     { goal: 'Rename a Codex backend session if advertised by read_session(view=actions)',
@@ -633,22 +635,33 @@ async function pollObservation(access, { taskId, ms, signal, authorized, read, s
   }
 }
 
+const openFeedbackBatch = (batch_id, request) => ({
+  name: 'ra_control', arguments: { action: 'feedback_batch', params: {
+    op: 'read', batch_id, client_request_id: 'read-feedback:' + batch_id + (request ? ':' + request : ''),
+  } },
+});
+
 // Receipt success confirms the submission. Feedback processing and delivery are separate.
 function feedbackGuidance(view, access, options) {
   if (view.state !== 'SUCCEEDED' || !view.result || !hasControl(access.scope)) return view;
   const { feedback_id, batch_id, processing_state } = view.result;
   if (view.operation === 'feedback_batch' && batch_id && (processing_state === 'batch_already_active'
       || view.result.queue && ['awaiting_work', 'work_batch_read'].includes(processing_state))) {
-    view.next_call = { name: 'ra_control', arguments: { action: 'feedback_batch', params: {
-      op: 'read', batch_id, client_request_id: 'read-feedback:' + batch_id + ':' + view.operation_id,
-    } } };
+    view.next_call = openFeedbackBatch(batch_id, view.operation_id);
   }
   if (view.operation !== 'feedback' || !feedback_id || processing_state === 'resolved') return view;
-  if (options.pairedAuthority && access.hub_event_owner) view.work_subscription = {
-    event: 'feedback.resolved', params: { target: view.computer_id, task_id: feedback_id, replay: 'retained' },
-    run_in_current_thread: true,
-  };
-  Object.assign(view, view.work_subscription ? pendingCallback
+  if (processing_state === 'maintainer_unconfigured' || view.result.maintainer_configured === false && processing_state === 'accepted') {
+    delete view.result.result_event;
+    return Object.assign(view, { callback_available: false, callback_reason: 'maintainer_unconfigured',
+      hint: 'Saved on this node only. No maintainer is configured here. Keep the original receipt. No polling or subscription is needed.' });
+  }
+  if (options.pairedAuthority && access.hub_event_owner) {
+    view.feedback_subscription = { name: 'ra_control', arguments: { action: 'update_event_subscription', target: view.computer_id,
+      params: { op: 'subscribe', task_id: feedback_id, replay: 'retained', client_request_id: 'subscribe-feedback:' + feedback_id } } };
+    view.host_subscription = { tool: 'subscribe_to_events', run_in_current_thread: true,
+      triggers: [{ event: 'feedback.resolved', params: { target: view.computer_id, task_id: feedback_id, replay: 'retained' } }] };
+  }
+  Object.assign(view, view.feedback_subscription ? pendingCallback
     : { callback_available: false, callback_reason: 'relay_pull_only' });
   if (view.operation_id) {
     view.next_call_kind = 'poll_receipt';
@@ -977,6 +990,16 @@ function nextRequestId(purpose, ...identity) {
 }
 
 function actionHint(action, code, params) {
+  if (code === 'feedback_workspace_unauthorized') return {
+    hint: 'The maintenance device lacks its workspace grant. Verify the configured device and project on the Relay before flushing this batch.' };
+  if (code === 'feedback_maintainer_required') return {
+    hint: 'Only the designated Work maintainer can access batches. Node control alone is insufficient. Reporters can use operation_status with their own feedback receipt.' };
+  if (code === 'feedback_maintainer_unconfigured') return {
+    hint: 'This node has no designated Work maintainer for feedback batches. Reporters can use operation_status with their own feedback receipt.' };
+  if (code === 'feedback_maintainer_owner_changed') return {
+    hint: 'The batch belongs to a previous maintainer. Reconcile its ownership before processing it.' };
+  if (action === 'manage_transfer' && code === 'transfer_cancelled') return {
+    hint: 'A cancelled transfer cannot be resumed. Start transfer_file again with the original source and destination and a new client_request_id.' };
   if (code === 'codex_runtime_owner_unverified') return {
     hint: 'Codex could not verify a writable owner for this session. Check the current session and workspace before changing it.',
     next_call: { name: 'ra_read', arguments: { action: 'list_sessions', params: { app: 'codex' } } },
@@ -1539,6 +1562,13 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       result ??= await run();
     }
     if (reading) {
+      if (action === 'get_feedback_batch') {
+        if (result.batch_id && hasControl(access.scope) && ['awaiting_work', 'work_batch_read'].includes(result.processing_state))
+          return respond({ ...result, next_call: openFeedbackBatch(result.batch_id) });
+        if (result.next_cursor) return respond({ ...result, next_call: { name: 'ra_read', arguments: {
+          action, params: { ...params, cursor: result.next_cursor } } } });
+        return respond(result);
+      }
       if (args.task_id) rememberFeedbackContext(access.device.id, access.client, action, { task_id: args.task_id, state: result.state });
       if (!hasControl(access.scope)) {
         if (action === 'list_tasks' && Array.isArray(result.capacity))

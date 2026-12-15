@@ -5,18 +5,22 @@ export const channelNoticeEvent = 'channel_notice';
 
 const str = maxLength => ({ type: 'string', minLength: 1, maxLength });
 const id = { type: 'string', pattern: '^[0-9a-f-]{36}$' };
+const routeId = { ...str(80), pattern: '^[A-Za-z0-9_.-]+$' };
+const listRoutes = (params = {}) => ({ name: 'ra_read', arguments: { action: 'list_channel_routes', params } });
 const request = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$' };
 const schema = (description, properties, required, params) => ({
   description, inputSchema: { type: 'object', additionalProperties: false, properties, required },
   examples: [{ goal: description, params }],
 });
 export const channelNoticeContracts = {
+  list_channel_routes: schema('List external routes you can publish to. Omit target. Use route_id with publish_channel_notice.',
+    { after_route_id: routeId, limit: { type: 'integer', minimum: 1, maximum: 100 } }, [], {}),
   pull_channel_notices: schema('Read your owner-configured channel notification feed without changing task or mailbox state.',
     { agent_id: id, session_key: { type: 'string', pattern: '^[0-9a-f]{64}$' },
       cursor: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } }, ['agent_id','session_key'],
     { agent_id: '00000000-0000-4000-8000-000000000001', session_key: '0'.repeat(64), cursor: 0 }),
-  publish_channel_notice: schema('Publish an external result to your explicitly configured Hub channel route.',
-    { route_id: { ...str(80), pattern: '^[A-Za-z0-9_.-]+$' }, text: str(3200), client_request_id: request,
+  publish_channel_notice: schema('Publish an external result to a Hub route from list_channel_routes. Omit target.',
+    { route_id: routeId, text: str(3200), client_request_id: request,
       artifacts: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false,
         required: ['path','sha256'], properties: { path: str(2048), sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' } } } } },
     ['route_id','text','client_request_id'], { route_id: 'experiment', text: 'Report saved', client_request_id: 'report-1' }),
@@ -35,6 +39,19 @@ function kindOf(event) {
 
 export async function dispatchChannelNotice({ store, events, nodeAccess, actor, action, params, authorized }) {
   try {
+    if (action === 'list_channel_routes') {
+      if (actor.scope !== 'control') return hubPacket({ routes: [], required_scope: 'ra:control',
+        hint: 'Your current access is read-only. Publishing requires control access.' });
+      const { after_route_id = '', limit = 30 } = params;
+      const available = await store.channelRoutes(actor.id);
+      if (!authorized()) return hubPacket({ error: 'authentication_required' });
+      const page = available.filter(row => row.route_id > after_route_id)
+        .sort((a, b) => a.route_id < b.route_id ? -1 : a.route_id > b.route_id ? 1 : 0);
+      const routes = page.slice(0, limit);
+      return hubPacket({ routes,
+        ...(!available.length && { hint: 'No publishable routes. Ask the Hub owner to configure an external route with result sharing for this caller.' }),
+        ...(page.length > limit && { next_call: listRoutes({ after_route_id: routes.at(-1).route_id, limit }) }) });
+    }
     if (action === 'publish_channel_notice') {
       if (actor.scope !== 'control') return hubPacket({ error: 'scope_required', required_scope: 'ra:control' });
       const receipt = await store.publishChannelNotice(actor.id, params);
@@ -77,6 +94,11 @@ export async function dispatchChannelNotice({ store, events, nodeAccess, actor, 
     });
     return hubPacket({ notices, cursor: page.cursor, ...(page.truncated && { truncated: true }) });
   } catch (error) {
+    if (action === 'publish_channel_notice' && ['channel_route_not_found', 'channel_route_scope_denied'].includes(error.message)) {
+      return hubPacket({ error: error.message, fields: ['route_id'], field_scope: 'params',
+        hint: 'No notice was published. Choose a current route_id from list_channel_routes and omit target.',
+        next_call: listRoutes() });
+    }
     return hubPacket({ error: /^[a-z_]+$/.test(error.message) ? error.message : 'channel_notice_unavailable' });
   }
 }

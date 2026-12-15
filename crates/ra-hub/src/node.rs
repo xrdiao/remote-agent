@@ -198,7 +198,8 @@ fn call(s:&Store,m:&str,a:&Value)->Result<Value>{
         "agentMailbox"=>s.agent_mailbox(st(0)?,st(1)?,&a[2]),
         "agentGraph"=>s.agent_graph(a[0].as_i64()),
         "agentGraphHistory"=>s.agent_graph_history(st(0)?,a[1].as_i64()),
-        "channelRoutes"=>s.channel_routes(),
+        "channelRoutes" if a.as_array().is_some_and(Vec::is_empty)=>s.channel_routes(),
+        "channelRoutes"=>s.channel_publish_routes(st(0)?),
         "channelRecipient"=>Ok(json!(s.channel_recipient(st(0)?,st(1)?,st(2)?)?)),
         "publishChannelNotice"=>s.publish_channel_notice(st(0)?,&a[1]),
         _=>Err(Error::Code("unsupported_hub_method"))

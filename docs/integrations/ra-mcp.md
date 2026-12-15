@@ -235,6 +235,7 @@ Hub 用 `list_nodes` 选电脑。未指定节点的 `list_devices` 也显示集�
 ```
 
 - 名称精确匹配当前视图内唯一、可用的控件。可传 role 消歧，仍有多个候选时使用下方的 ref。当前视图内的即时选择器在输入前一并预检，切换窗口后的选择器在新窗口解析，带正数 timeout_ms 的目标到达该步才查找并等待。等待额度与 wait 步骤、拖拽合计最多 5000 ms。最外层 wait_for 单独确认最终结果。
+- X11 上，页面在输入时替换控件，RD 会在同一视图按原控件引用重新核对一次，不会再次输入。向可访问、已聚焦的空输入框 `type` 后紧接回车时，RD 在回车前核对文本。`text_verified:true` 表示全部 `type` 步骤已核对，部分核对时 `verified_type_steps` 给出从零开始的下标。`keyboard` 仍表示按键发送情况，弹窗关闭可用 `wait_closed` 确认。保存是否成功需看应用结果。
 - `fill` 用当前 `ref` 或唯一的 `name` 和可选 `role` 选择可编辑字段。完整活动窗口只有一个可用且可编辑的字段时，`fill` 可以只传 `text`。多个匹配项会停止操作。`type` 和 `key` 的 `keyboard=sent_unverified` 仅表示已发按键，必须再看应用反馈。Linux 优先使用可编辑文本接口，未提供该接口时先确认焦点再使用键盘。写后在本机核对内容，无法确认时停止后续步骤并按 UNKNOWN 处理。Chromium 无可编辑接口时，Linux 使用带焦点校验的键盘输入，含非 ASCII 的组合输入最多 256 个字符。若回读不符，先查看返回画面，不要重发整批。密码字段不在支持范围内。Windows 目前仍用传统子控件、坐标和按键。
 - 匹配失败时查看 result.completed 和从零开始的 result.step_index。自动模式可能随错误附上当前画面，供重新选点。已执行步骤不会回滚，原请求重放不会重做操作。只有确认前序结果后才为剩余动作创建新请求。窗口或焦点改变时先检查回包里的新视图，缺少视图时再重新观察。
 
@@ -265,9 +266,13 @@ Hub 的 `{"action":"list_tasks"}` 只查询本调用者的工作，按节点各�
 
 直接连接已授权 Hub 的 `/mcp`，从 `describe` 查 `register_agent`、`list_agent_sessions`、`update_agent`、`send_agent_message`、`read_inbox` 和 `ack_agent_message`。这些全局调用省略 `target`。首次注册填写 `computer_id`、`app`、`name`，并生成自己的私密 `session_key`（32 个随机字节编码为 64 个小写十六进制字符）。续期或恢复时保留原密钥并更换请求键。通信以独立会话密钥和明确收件人寻址。离线会话仍可收件，退役只停止新的通信，原会话历史可通过游标查回。发送、投递和已读是独立回执。见 [通信契约与图形视图](../repair/agent-mailbox.md)。
 
+## 反馈与批次
+
+用 `rd_control feedback` 记录问题。Hub 的 `list_nodes` 标记 `feedback_maintainer:true`，有唯一维护节点时自动路由。`maintainer_unconfigured` 表示本机保存，暂无处理回调。已配置时可直接执行 `feedback_subscription`。个人进度查原回执，指定维护者用 `rd_read get_feedback_batch` 查状态，或传 `op=history` 查历史并按 `next_call` 翻页。接手批次才执行写入。见[反馈维护](ra-self-adaptation.md)。
+
 ## Hub 渠道通知
 
-机主在已有 Hub 管理入口为渠道 Mailbox 配置收件范围、来源主体、电脑及任务范围。原生和 Fusion 使用现有签名事件发布完成通知，外部程序使用本身已授权的 OAuth 主体调用 `publish_channel_notice`。收件方用自己的 Mailbox 凭据调用 `pull_channel_notices`，并保留返回的游标。显式产物走现有文件传输权限。见 [微信升级和通知配置](../repair/channel-gateway.md)。
+机主在已有 Hub 管理入口为渠道 Mailbox 配置收件范围、来源主体、电脑及任务范围。原生和 Fusion 使用现有签名事件发布完成通知，外部程序先通过 `rd_read list_channel_routes` 选择当前可发布的 `route_id`，然后 `rd_control publish_channel_notice`。两者都省略 `target`。路由页只返回 `route_id` 和 `computer_id`，默认 30 条，按 `next_call` 继续。收件方用自己的 Mailbox 凭据调用 `pull_channel_notices`，并保留返回的游标。显式产物走现有文件传输权限。见 [微信升级和通知配置](../repair/channel-gateway.md)。
 
 ## 协议版本与工具列表刷新
 
@@ -436,7 +441,7 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 `UNKNOWN` 表示副作用尚未确认。使用写回执的 `next_call` 读取原操作，或用原 `task_id` 查看任务证据。收到 `review_unconfirmed_operation` 时核对原连接、请求身份和实际效果，再决定是否有依据执行新操作。原生证据不足会保留 UNKNOWN。直接连接 Hub 的普通写入已派发但未收到回复时，Hub 在同一连接上按原键读取一次权威回执，最多额外等待一秒。经配对源 Relay 发起的 Fusion 写入沿用发起端的原键恢复。若仍无法确认，返回原身份的查询动作。写入等待期间若被撤权，返回当前权限问题。原写可能已经到达目标，仍保留原键，恢复授权后再核对。
 
-传输完成时，`operation_status.state` 为 `SUCCEEDED`，`current_transfer.state` 为 `COMPLETED`，并附已确认的 `offset` 和 `sha256`。失败或取消会给出对应终态。传输中断并保留检查点时，`current_transfer` 为 `PAUSED` 并带已确认偏移。用 `manage_transfer` 的 `resume` 动作和新的稳定请求 ID 续传同一文件。
+传输完成时，`operation_status.state` 为 `SUCCEEDED`，`current_transfer.state` 为 `COMPLETED`，并附已确认的 `offset` 和 `sha256`。失败或取消会给出对应终态。传输中断并保留检查点时，`current_transfer` 为 `PAUSED` 并带已确认偏移。用 `manage_transfer` 的 `resume` 动作和新的稳定请求 ID 续传同一文件。`CANCELLED` 是终态。对它请求续传会返回 `transfer_cancelled`。仍需传输时，保留原源端与目标端参数，用新的 `client_request_id` 调用 `transfer_file`。
 
 普通 MCP/PWA 自动派发按目标电脑、配对设备和软件计数，默认配额 `dispatchConcurrency=3`。Fusion Worker 按宿主和软件使用独立的 `fusionWorkerConcurrency`，默认 3，配置在 Relay 启动时载入。Fusion 主控轮次按 `runId` 串行，保留同轮等待 Worker 的 `wake=inline`。普通任务、主控和 Worker 对同一原生会话仍保持互斥。
 

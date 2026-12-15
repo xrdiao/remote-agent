@@ -46,6 +46,41 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+// A batch is submitted before a controller exists. Only its consumed result
+// events can establish the binding of a later review turn to the original work.
+fn batch_review_work<'a>(run: &'a Value, main: &Value) -> Option<&'a str> {
+    if main["batchReview"] != true || main["origin"] != "events" { return None; }
+    let ids = main["eventIds"].as_array()?;
+    let events = run["events"].as_array()?;
+    let event_for = |id: &Value| events.iter().find(|event| event["id"] == *id);
+    let work_id = event_for(ids.first()?)?["data"]["workId"].as_str()?;
+    if work_id.is_empty() || main["workId"].as_str().is_some_and(|id| !id.is_empty() && id != work_id)
+        || main["workExecutions"].as_array().is_some_and(|rows| rows.iter().any(|row| row["workId"] != work_id)) {
+        return None;
+    }
+    let batch = &run["works"].as_array()?.iter().find(|row| row["id"] == work_id)?["initialBatch"];
+    let receipt = &batch["receipt"];
+    let batch_id = receipt["batch_id"].as_str()?;
+    if batch["requestId"].as_str()?.is_empty() || batch_id.is_empty()
+        || receipt["run_id"] != run["id"] || receipt["work_id"] != work_id { return None; }
+    let mut matched = false;
+    for id in ids {
+        let event = event_for(id)?;
+        let data = &event["data"];
+        if data["workId"] != work_id { return None; }
+        if !matches!(event["type"].as_str(), Some("task_result" | "native_error"))
+            || event["deliveredTo"] != main["native"]["turnId"] { continue; }
+        let task_id = data["taskId"].as_str()?;
+        let dispatch = data["attemptId"].as_str()?;
+        if !task_id.is_empty() && !dispatch.is_empty()
+            && receipt["attempts"].as_array()?.iter().any(|item| item["taskId"] == task_id && item["attemptId"] == dispatch)
+            && run["attempts"].as_array()?.iter().any(|task| task["kind"] == "task" && task["id"] == dispatch
+                && task["taskId"] == task_id && task["batchId"] == batch_id && task["workId"] == work_id
+                && task["endedAt"].is_u64()) { matched = true; }
+    }
+    matched.then_some(work_id)
+}
+
 pub(super) fn write_fusion_outbox(db: &Connection, key: &str, run: &Value) -> Result<()> {
     let (Some(owner), Some(run_id), Some(attempts), Some(works), Some(bindings)) =
         (run["deviceId"].as_str(),run["id"].as_str(),run["attempts"].as_array(),run["works"].as_array(),run["bindings"].as_array())
@@ -53,12 +88,16 @@ pub(super) fn write_fusion_outbox(db: &Connection, key: &str, run: &Value) -> Re
     for attempt in attempts {
         if attempt["kind"] == "main" {
             let authority = &run["externalAuthority"];
+            let work_id = if attempt["externalRequestId"].is_string() {
+                attempt["workId"].as_str()
+            } else {
+                batch_review_work(run, attempt)
+            };
             let (Some(hub_owner), Some(work_id), Some(binding_id), Some(attempt_id), Some(app), Some(at)) = (
-                authority["hub_event_owner"].as_str(), attempt["workId"].as_str(), attempt["bindingId"].as_str(),
+                authority["hub_event_owner"].as_str(), work_id, attempt["bindingId"].as_str(),
                 attempt["id"].as_str(), attempt["app"].as_str(), attempt["endedAt"].as_u64(),
             ) else { continue; };
-            if hub_owner.is_empty() || !run["projectScoped"].as_bool().unwrap_or(false)
-                || !attempt["externalRequestId"].is_string() { continue; }
+            if hub_owner.is_empty() || work_id.is_empty() || run["projectScoped"] != true { continue; }
             let Some(work) = works.iter().find(|row| row["id"] == work_id) else { continue; };
             let project = &work["project"];
             let Some(root) = project["root"].as_str() else { continue; };

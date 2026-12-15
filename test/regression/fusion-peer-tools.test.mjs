@@ -15,7 +15,7 @@ const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const { device } = addDevice('Fusion isolated test', { origin: 'http://127.0.0.1:3939',
   publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url') });
 
-function fixture(access, local, bothWrite = false, select = grants => grants) {
+function fixture(access, local, bothWrite = false, select = grants => grants, refreshAuthority) {
   const calls = [], audit = [];
   const devices = [
     { computer_id: direct, name: 'direct', peer_access: 'control', route: 'paired_direct' },
@@ -37,10 +37,31 @@ function fixture(access, local, bothWrite = false, select = grants => grants) {
     } };
   const grants = resolveFusionPeerGrants({ [direct]: 'write', [hub]: bothWrite ? 'write' : 'read' }, transport, device);
   const tether = fusionWorkerPeerTools({ grants: select(grants), access, transport, deviceId: device.id, clientId: 'a'.repeat(43),
-    local, authorized: () => active, audit: entry => audit.push(entry) });
+    local, refreshAuthority, authorized: () => active, audit: entry => audit.push(entry) });
   const invoke = async (tool, args) => toolPayload(await tether.invoke({ tool, arguments: args }));
   return { calls, audit, devices, transport, invoke, revoke() { active = false; } };
 }
+
+test('unconfirmed Hub checks do not send, and explicit denial is never retried', async () => {
+  let checks = 0;
+  const f = fixture('write', undefined, true, undefined, report => {
+    if (++checks <= 3) report('verification_no_reply');
+    return false;
+  });
+  const result = await f.invoke('rd_control', { action: 'create_file', target: direct,
+    params: { client_request_id: 'original', path: 'proof.txt', content: 'fixture' } });
+  assert.equal(result.error, 'fusion_peer_authorization_unconfirmed');
+  assert.equal(result.retryable, true);
+  assert.equal(result.submission, 'not_submitted');
+  assert.equal(result.diagnostic.checks, 3);
+  assert.equal(f.audit[0].client_request_id, 'original');
+  assert.equal(f.audit[0].computer_id, direct);
+  const denied = await f.invoke('rd_read', { action: 'list_nodes' });
+  assert.equal(denied.error, 'fusion_peer_not_authorized');
+  assert.equal(denied.retryable, false);
+  assert.equal(checks, 4);
+  assert.equal(f.calls.length, 0);
+});
 
 test('Fusion Worker peer permission is the intersection of caller, task and current target grant', async () => {
   const f = fixture('read');
@@ -58,6 +79,24 @@ test('Fusion Worker peer permission is the intersection of caller, task and curr
   f.revoke();
   assert.equal((await f.invoke('rd_read', { target: hub, action: 'list_files' })).error, 'fusion_peer_not_authorized');
   assert.deepEqual(f.calls.map(({ input }) => input.action), ['list_nodes', 'list_files']);
+});
+
+test('lost authority after dispatch withholds the result and points to the original receipt', async () => {
+  const f = fixture('write');
+  let writes = 0;
+  f.transport.invokePeer = () => {
+    writes++;
+    f.revoke();
+    return toolResult({ state: 'SUCCEEDED', result: { content: 'withheld' } });
+  };
+  const result = await f.invoke('rd_control', { target: direct, action: 'create_file',
+    params: { path: 'fixture', content: 'fixture', client_request_id: 'after-send' } });
+  assert.equal(writes, 1);
+  assert.equal(result.state, 'UNKNOWN');
+  assert.equal(result.result, undefined);
+  assert.equal(result.diagnostic.stage, 'after_dispatch');
+  assert.deepEqual(result.next_call.arguments, { target: direct, action: 'operation_status',
+    params: { action: 'create_file', client_request_id: 'after-send' } });
 });
 
 test('Fusion Worker preserves UNKNOWN and the exact Peer request identity without replay', async () => {

@@ -6,7 +6,7 @@ import { insidePath } from '../../lib/platform.mjs';
 import { peerWorkspaceRoot, withPeerWorkspace } from '../agent/task-workspace.mjs';
 import { readOwnedOperation } from '../core/receipts.mjs';
 import { toolPayload, toolResult, publicNames, publicTool, publicResult, wireToolName } from '../../lib/mcp-tool-result.mjs';
-import { hubLocalActor, validPeerInvocation } from '../hub/protocol.mjs';
+import { hubLocalActor, hubUnknown, validPeerInvocation } from '../hub/protocol.mjs';
 import { directoryResult, filterNodeViews, readOnlyNodeView } from '../hub/node-directory.mjs';
 import { hubNativeParameterFailure, workerTargetSchema } from '../hub/action-registry.mjs';
 import { dispatchCompact, forwardedToolDefinitions, describeActions } from '../integrations/ra-mcp/compact.mjs';
@@ -90,14 +90,16 @@ async function invokeHubWorker(transport, device, client, invocation, scope, sig
   ])).digest('hex');
   const params = scoped ? { ...invocation.params, client_request_id: scoped } : invocation.params;
   const context = delegation ? { delegation } : { local_actor: hubLocalActor(device.id, client) };
-  const result = await transport.invokePeer(device, { ...invocation, ...(params && { params }), ...context, task_scope: scope }, { scope, signal });
-  if (!authorized() || signal?.aborted) return toolResult({
-    error: 'fusion_peer_not_authorized', ...(invocation.tool === 'ra_control' && { state: 'UNKNOWN' }),
-  }, true);
+  let result = await transport.invokePeer(device, { ...invocation, ...(params && { params }), ...context, task_scope: scope }, { scope, signal });
+  if (!authorized() || signal?.aborted) {
+    if (invocation.tool !== 'ra_control') return toolResult({ error: signal?.aborted ? 'request_cancelled' : 'fusion_peer_not_authorized' }, true);
+    // Do not expose a result after loss of authority. The original operation may already exist.
+    result = hubUnknown(undefined, invocation, { stage: 'after_dispatch', cause: signal?.aborted ? 'cancelled' : 'authorization_lost' });
+  }
   const value = toolPayload(result), next = value?.next_call;
   if (!next?.arguments) return result;
   if(next.arguments.action==='list_nodes')return toolResult({...value,next_call:{name:'ra_read',arguments:{action:'list_nodes'}}},result.isError);
-  const { target, ...args } = next.arguments;
+  const { target, computer_id, ...args } = next.arguments;
   const nextParams = { ...args.params };
   if (scoped && nextParams.client_request_id === scoped) nextParams.client_request_id = key;
   return toolResult({ ...value, next_call: { ...next, arguments: {
@@ -137,7 +139,6 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
   return { tools: tools.map(publicTool), instructions: publicNames(instructions), async invoke({ tool: requested, arguments: args }, signal) {
     const tool = wireToolName(requested);
     const startedAt = Date.now();
-    if(refreshAuthority && await refreshAuthority()!==true)return toolResult({error:'fusion_peer_not_authorized'},true);
     const invalidInvocation = (field, cause) => toolResult({ error: 'invalid_peer_invocation',
       diagnostic: { field, cause }, hint: 'Use arguments={action,target,params}. Put path and other action inputs inside params. Discover an authorized target with list_nodes.' }, true);
     const rejectEnvelope = (field, cause) => {
@@ -153,6 +154,31 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
     if (args.params !== undefined && (!args.params || typeof args.params !== 'object' || Array.isArray(args.params)))
       return rejectEnvelope('arguments.params', 'object_required');
     const { target: selectedTarget, ...actionArgs } = args;
+    if (refreshAuthority) {
+      // Only the grant check can be repeated here. No peer request has been sent.
+      let cause, verified = false, checks = 0;
+      while (!signal?.aborted && checks < 3) {
+        cause = undefined;
+        checks++;
+        verified = await refreshAuthority(reason => { cause = reason; }) === true;
+        if (verified || cause !== 'verification_no_reply') break;
+      }
+      if (!verified || signal?.aborted) {
+        const cancelled = signal?.aborted;
+        const error = cancelled ? 'request_cancelled' : cause ? 'fusion_peer_authorization_unconfirmed' : 'fusion_peer_not_authorized';
+        const diagnostic = { stage: 'authority_check', cause: cancelled ? 'cancelled' : cause || 'grant_denied', checks };
+        const key = args.params?.client_request_id;
+        audit?.({ tool, action: typeof args.action === 'string' ? args.action.slice(0,160) : undefined,
+          computer_id: permitted.has(selectedTarget) ? selectedTarget : undefined,
+          client_request_id: typeof key === 'string' ? key.slice(0,180) : undefined,
+          state: 'REJECTED', error, diagnostic, duration_ms: Date.now()-startedAt });
+        return toolResult({ error, diagnostic, submission: 'not_submitted', retryable: !!cause && !cancelled,
+          ...(permitted.has(selectedTarget) && { target: selectedTarget }),
+          hint: cancelled ? 'Cancelled before dispatch.' : cause
+            ? 'Hub authorization could not be confirmed. No peer operation was sent. Retry the same call with its original request ID after reconnection.'
+            : 'No peer operation was sent. Check the current grant with the controller before continuing.' }, true);
+      }
+    }
     const device = clientId && authorized() && listDevices().find(row => row.id === deviceId);
     const targets = device ? pairedTargets(transport, device).filter(row => permitted.has(row.computer_id)) : [];
     const targetId = targets.some(row => row.computer_id === selectedTarget) ? selectedTarget
@@ -194,6 +220,7 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
         const strict = params.verified_only || params.model;
         const eligible = strict ? selected.filter(row => mode(row.computer_id) === 'write') : selected;
         const remote = await discover(eligible, params.detail, params);
+        if (remote.error) return toolResult(remote, true);
         const excluded = { ...remote.excluded };
         if (eligible.length < selected.length) excluded.no_control = (excluded.no_control ?? 0) + selected.length - eligible.length;
         const nodes = remote.nodes;
@@ -207,7 +234,9 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
         if(Object.keys(args).some(key=>!['action','computer_id','params'].includes(key)))return fail('invalid_peer_invocation');
         const selected=targetId===undefined?undefined:allowed(targetId);
         if(targetId!==undefined&&!selected&&targetId!==localId)return fail('fusion_peer_not_authorized');
-        const { nodes } = await discover(selected ? [selected] : !targetId ? targets : [], Boolean(selected));
+        const remote = await discover(selected ? [selected] : !targetId ? targets : [], Boolean(selected));
+        if (remote.error) return toolResult(remote, true);
+        const { nodes } = remote;
         const current = selected && nodes.find(row => row.computer_id === targetId);
         if (selected && !current) return fail('fusion_peer_not_authorized');
         const writes = nodes.some(row => row.effective_access === 'control');

@@ -61,6 +61,10 @@ const taskListInput = {
   cursor: { ...text(75), pattern: '^[1-9][0-9]{0,9}\\.[a-f0-9]{64}$' },
 };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
+const feedbackSearch = {
+  query: text(180), disposition: { type: 'string', enum: ['pending', 'candidate', 'explained', 'duplicate', 'blocked'] },
+  limit: integer(1, 25), cursor: { ...text(64), pattern: '^[0-9]{1,15}:[0-9a-f-]{36}$' },
+};
 const operation={operation_id:{type:'string',pattern:mcpOperationUuid.source}};
 const routeTicket = { ...text(12000), pattern: '^[A-Za-z0-9_-]+$' };
 export const clientRequestIdSchema = { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,160}$',
@@ -235,10 +239,11 @@ export const definitions=[
   tool('open_terminal','Open an RD terminal in the requested directory; shell commands can access other OS paths.',{cwd:text(1024),...operation},mutation),
   taskTool('feedback', 'Describe a real RD defect, friction, redundancy or missing capability encountered during your work. RD attaches recent operation references and the running build. Optional, continue your original work after reporting.',
     { ...operation, description: text(2000) }, ['description', 'operation_id'], mutation),
-  taskTool('feedback_batch', 'Work maintainers use op=status for the active batch and queue, or op=history to search retained reports and count dispositions. Use a fresh client_request_id with each page and pass next_cursor as cursor. Use op=read or complete with the original batch_id. Use op=flush without batch_id to emit feedback.batch_ready early. Feedback reporters use operation_status with their original feedback receipt to read their own progress.',
+  taskTool('get_feedback_batch', 'Designated Work maintainer only. Inspect the queue (default status) or search reports (history). Follow next_call to page without a request ID. Reporters use operation_status with their own feedback receipt.',
+    { op: { type: 'string', enum: ['status', 'history'], default: 'status' }, ...feedbackSearch }),
+  taskTool('feedback_batch', 'Designated Work maintainer only. Use read to mark the batch opened, complete with its results, or flush to emit feedback.batch_ready early. For status and history use ra_read get_feedback_batch. Legacy write receipts remain valid.',
     { ...operation, op: { type: 'string', enum: ['status', 'history', 'read', 'complete', 'flush'] }, batch_id: operation.operation_id,
-      query: text(180), disposition: { type: 'string', enum: ['pending', 'candidate', 'explained', 'duplicate', 'blocked'] },
-      limit: integer(1, 25), cursor: { ...text(64), pattern: '^[0-9]{1,15}:[0-9a-f-]{36}$' },
+      ...feedbackSearch,
       results: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false,
         required: ['id', 'disposition', 'summary'], properties: { id: operation.operation_id,
           disposition: { type: 'string', enum: ['candidate', 'explained', 'duplicate', 'blocked'] }, summary: text(1200) } } } },
