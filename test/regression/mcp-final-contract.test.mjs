@@ -43,7 +43,7 @@ function assertPublicGuidance(result) {
 const rows = { tasks: [], operations: [], bindings: [] };
 const ids = {
   legacy: randomUUID(), wait: randomUUID(), unknown: randomUUID(), complete: randomUUID(),
-  cancelled: randomUUID(), failed: randomUUID(),
+  cancelled: randomUUID(), interrupted: randomUUID(), failed: randomUUID(),
 };
 const baseTask = { app: 'agy', device: device.id, project: home, project_scope: home, prompt: 'isolated fixture',
   created: Date.now(), updated: Date.now(), when: 'idle', thread_id: '', window_id: '', mode: 'new_native_session' };
@@ -52,6 +52,7 @@ for (const [key, fields] of Object.entries({
   unknown: { state: 'UNKNOWN', note: 'native_submit_unconfirmed' },
   complete: { state: 'COMPLETED', output: 'fixture terminal output' },
   cancelled: { state: 'CANCELLED', note: 'native_turn_interruption_confirmed' },
+  interrupted: { state: 'CANCELLED', cancel_operation_id: randomUUID(), worker_native_state: 'CANCELLED' },
   failed: { state: 'FAILED', error: 'agy_wrapper_unavailable' },
 })) {
   const task_id = ids[key];
@@ -436,9 +437,17 @@ test('retry watches original terminal proof and creates just one attempt on its 
   const ledgerIds = () => database.prepare('SELECT id FROM tasks WHERE device=? ORDER BY id').all(device.id).map(row => row.id);
   const initialLedger = ledgerIds();
   const retry = async params => toolPayload(await local('ra_control', 'retry_task', params, { taskPort }));
-  for (const key of ['unknown', 'wait', 'complete']) {
+  for (const key of ['unknown', 'wait', 'complete', 'interrupted']) {
     const rejected = await retry({ task_id: ids[key], client_request_id: 'reject-' + key });
     assert.equal(rejected.error, 'task_retry_not_safe', key);
+    assert.equal(rejected.original_task_id, ids[key]);
+    assert.equal(rejected.reason, ({ unknown: 'outcome_unconfirmed', wait: 'retry_not_eligible',
+      complete: 'already_completed', interrupted: 'native_cancelled' })[key]);
+    assert.equal(rejected.next_call.arguments.action, 'get_task');
+    assert.equal(rejected.next_call.arguments.params.task_id, ids[key]);
+    const recovered = await readRust('operation_status', { operation_id: rejected.operation_id });
+    assert.equal(recovered.reason, rejected.reason);
+    assert.deepEqual(recovered.next_call, rejected.next_call);
     assertPublicGuidance(rejected);
     assert.deepEqual(ledgerIds(), initialLedger, key);
   }
@@ -566,6 +575,7 @@ test('only current task reads act on a complete output preview from the same sna
   const nativeCompleted = storedTaskView({ ...baseTask, state: 'FAILED', output: 'exact native output',
     worker_native_state: 'COMPLETED', worker_result: { source: 'fallback', status: 'failed' }, worker_task_status: 'retryable' });
   assert.equal(nativeCompleted.result_evidence, 'worker_report_missing');
+  assert.equal(nativeCompleted.worker_result.status, 'awaiting_review');
   assert.equal(nativeCompleted.next_action, 'verify_task_output');
   assert.equal(storedTaskView({ ...nativeCompleted, worker_native_state: 'FAILED' }).next_action, 'retry_task');
   assert.equal((await readRust('get_task', { task_id: ids.cancelled })).next_action, 'review_cancellation');

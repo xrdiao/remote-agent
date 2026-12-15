@@ -14,6 +14,7 @@ import { dispatchQueueChanged, dispatchRecovery, nextDispatchWaiter,
 import { workspaceAllowsSession } from '../../agent/task-workspace.mjs';
 const same = (a, b) => a.deviceId === b.deviceId && a.projectPath === b.projectPath && a.threadId === b.threadId;
 export const isAcpQueuePredecessor = row => row.state === 'QUEUED' || row.state === 'SUBMITTING';
+const inQueue = row => isAcpQueuePredecessor(row) || row.state === 'UNKNOWN';
 const activityBinding = ({ deviceId, projectPath, threadId, windowId, transportId }) => ({
   owner: deviceId, project: projectPath, threadId, windowId, transportId,
 });
@@ -122,8 +123,7 @@ export function createPersistentPromptQueue({
           || row.binding.transportId !== binding.transportId || row.binding.windowId !== binding.windowId) return null;
       return { exact: true, native_queue_id: id, state: 'CANCELLED', occupancy: 'queue_cancelled' };
     },
-    list: binding => [...load().values()].filter(row => same(row.binding, binding) &&
-      ['QUEUED','SUBMITTING','UNKNOWN'].includes(row.state)).map(view),
+    list: binding => [...load().values()].filter(row => same(row.binding, binding) && inQueue(row)).map(view),
     action(binding, id, action, text) {
       if (action === 'clear') {
         const pending = [...load().values()].filter(row =>
@@ -133,9 +133,10 @@ export function createPersistentPromptQueue({
         return { removedIds: pending.map(row => row.id), state: 'CONFIRMED' };
       }
       const row = load().get(id);
-      if (!row || !same(row.binding, binding)) reject('native_project_context_mismatch');
+      if (!row || !same(row.binding, binding)) reject('queue_item_not_found');
       if (action === 'read') return view(row);
       authorize(row);
+      if (!inQueue(row)) reject('queue_item_not_found');
       if (row.state !== 'QUEUED' || promoting.has(id)) reject('session_busy_or_waiting');
       if (action === 'remove') return store({ ...row, state: 'CANCELLED' });
       if (action === 'edit' && validText(text)) return store({ ...row, text });

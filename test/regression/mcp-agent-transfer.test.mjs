@@ -1508,6 +1508,14 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert.equal((await invoke({ ...read, params: missingKind.example.params })).error, undefined);
     assert.equal((await invoke({ ...read, target: src.id })).error, 'target_mismatch');
     assert.equal((await invoke({ ...read, params: { ...read.params, thread_id: thread } })).error, 'invalid_session_ref');
+    const rename = { tool: 'ra_control', action: 'manage_session', params: {
+      session_id, op: 'rename', name: 'By canonical ID', client_request_id: randomUUID(),
+    } };
+    assert.equal((await invoke({ ...rename, target: src.id })).error, 'target_mismatch');
+    const renamed = await invoke(rename);
+    assert.equal(renamed.state, 'SUCCEEDED', JSON.stringify(renamed));
+    assert.equal(native.sessions.get(thread).info.title, rename.params.name);
+    assert.equal((await invoke(rename)).operation_id, renamed.operation_id);
     const message = { tool: 'ra_control', action: 'send_message', params: {
       session_id, message: 'Isolated direct message using a session ID', client_request_id: randomUUID(),
     } };

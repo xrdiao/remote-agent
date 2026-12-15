@@ -79,7 +79,7 @@ const codes = new Set([
   'feedback_batch_not_found', 'native_creation_adapter_unavailable', 'native_creation_identity_mismatch', 'native_creation_window_ambiguous', 'native_creation_window_missing_or_ambiguous',
   'native_independent_session_unconfirmed', 'native_project_context_mismatch', 'native_project_context_pending', 'native_project_context_unavailable',
   'native_question_option_not_exact',
-  'codex_backend_unavailable', 'codex_backend_native_owner', 'native_queue_unavailable',
+  'codex_backend_unavailable', 'codex_backend_native_owner', 'codex_runtime_owner_unverified', 'native_queue_unavailable', 'queue_item_not_found',
   'native_compaction_completion_unconfirmed', 'native_opencode_submission_failed', 'native_receipt_missing', 'native_receipt_task_mismatch', 'native_request_absent', 'native_request_ambiguous',
   'native_request_changed', 'native_request_expired', 'native_request_identity_mismatch', 'native_request_turn_mismatch',
   'native_request_unverifiable', 'native_selection_adapter_unavailable', 'native_send_failed', 'native_send_not_enabled_for_app',

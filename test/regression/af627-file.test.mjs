@@ -109,6 +109,10 @@ test('Core releases the original lease after its parent disappears and replays c
   assert.equal(repeated.error, 'parent_not_found');
   const original = await write('lease_file', { project_path, path: leasedPath }, options);
   assert.ok(original.result?.lease_id, JSON.stringify(original));
+  assert.equal(original.state, 'SUCCEEDED');
+  assert.equal((await read('operation_status', { operation_id: original.operation_id }, options)).state, 'SUCCEEDED');
+  assert.equal((await read('operation_status', { operation_id: original.operation_id },
+    { ...options, pairedAuthority: true })).state, 'SUCCEEDED');
   fs.renameSync(path.join(project, 'parent'), path.join(project, 'moved'));
   const release = { project_path, path: leasedPath, lease_id: original.result.lease_id };
   assert.equal((await write('release_file', release, options, { ...access, client: 'other' })).error, 'file_lease_not_found');
@@ -123,6 +127,14 @@ test('Core releases the original lease after its parent disappears and replays c
   assert.notEqual(newLease.result.lease_id, release.lease_id);
   assert.equal((await write('release_file', release, options)).error, 'file_lease_not_found');
   assert.equal((await write('lease_file', { project_path, path: leasedPath }, options)).error, 'file_lease_held');
+  const idOnly = { lease_id: newLease.result.lease_id };
+  assert.equal((await write('release_file', idOnly, options, { ...access, client: 'other' })).error, 'file_lease_not_found');
+  const unlock = { ...idOnly, client_request_id: randomUUID() };
+  const done = await write('release_file', unlock, options);
+  assert.equal(done.state, 'SUCCEEDED');
+  assert.equal(done.result.released, true);
+  assert.equal((await write('release_file', unlock, options)).operation_id, done.operation_id);
+  assert.equal((await write('release_file', idOnly, options)).error, 'file_lease_not_found');
   t.diagnostic(JSON.stringify({ release_operation_id: results[0].operation_id, released_after_rename: true }));
 
   const uninstall = installRustHostJournal(core);

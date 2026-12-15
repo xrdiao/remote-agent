@@ -13,9 +13,9 @@ import { resolveHubWorkerTargets } from './hub-worker.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveFusionPeerGrants } from './hub-worker-tools.mjs';
 import { boundedFusionPeerGrants } from './control.mjs';
-import { fusionCanResumeRecoveredWork, fusionRunner, fusionRuntime } from './runner.mjs';
-import { fusionNativeAgentObservations, fusionNativeCollaboration, fusionWorkflowAttention, fusionWorkflowView } from './presenter.mjs';
-import { assertFusionReady, savedFusion, fusionProject, fusionState, flushFusion, newFusionRun, fusionAttemptWorkIds, fusionUnsentMainFailure, NATIVE_UNSETTLED } from './state.mjs';
+import { fusionRunner, fusionRuntime } from './runner.mjs';
+import { fusionNativeAgentObservations, fusionNativeCollaboration, fusionWorkflowAttention, fusionWorkflowView, fusionUndeliveredMain } from './presenter.mjs';
+import { assertFusionReady, localDispatchActivity, savedFusion, fusionProject, fusionState, flushFusion, newFusionRun, fusionAttemptWorkIds, fusionUnsentMainFailure, NATIVE_UNSETTLED } from './state.mjs';
 
 function localProject(value) {
   const root = workspaceRoot();
@@ -47,24 +47,32 @@ function summary(run) {
     ...(run.blockedReason && { blocked_reason: run.blockedReason }) };
 }
 
-function workObservation(run, workId) {
+function workObservation(run, workId, selected, needsInput = false, checked = false) {
   if (!workId) return {};
   const work = run.works.find(row => row.id === workId);
   const current = run.attempts.filter(row => row.kind === 'main' && !row.endedAt
     && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued') && fusionAttemptWorkIds(run, row).includes(workId));
   const nextRead = { name: 'ra_read', arguments: { action: 'fusion_status',
     params: { run_id: run.id, work_id: workId, wait_ms: FUSION_STATUS_WAIT_MS } } };
-  const update = (op, scoped) => ({ name: 'ra_control', arguments: { action: 'fusion_update',
-    params: { run_id: run.id, op, ...(scoped && { work_id: workId }),
-      client_request_id: `fusion-${op}:${scoped ? workId : run.id}:${run.revision}` } } });
+  const reconcile = { name: 'ra_control', arguments: { action: 'fusion_update',
+    params: { run_id: run.id, op: 'reconcile', work_id: workId,
+      client_request_id: `fusion-reconcile:${workId}:${run.revision}` } } };
   const refusal = work?.status === 'running' && fusionUnsentMainFailure(run, workId);
   const authorizationRecovery = refusal?.error === 'durable_dispatch_not_authorized' && !run.stopRequested && !current.length;
   let nextCall;
-  if (current.some(row => row.status === 'unknown')) nextCall = update('reconcile', false);
-  else if (work?.status === 'stopped') nextCall = update('resume', !run.stopRequested || fusionCanResumeRecoveredWork(run));
-  else if (work && ['running', 'stopping'].includes(work.status)
-    && (current.length || work.status === 'stopping')) nextCall = nextRead;
+  const unknown = run.attempts.some(row => !row.endedAt && row.status === 'unknown'
+    && fusionAttemptWorkIds(run, row).includes(workId));
+  if (unknown) nextCall = checked ? undefined : reconcile;
+  else if (!needsInput && selected?.main_result?.truncated)
+    nextCall = { name: 'ra_read', arguments: { action: 'fusion_status', params: { work_id: workId, detail: true } } };
+  else if (!needsInput && selected?.status === 'running' && selected.phase !== 'blocked') nextCall = nextRead;
   return {
+    ...(selected && { status: selected.status, run_status: run.status, work_id: workId,
+      work_status: selected.status, work_phase: selected.phase }),
+    ...(selected?.phase === 'delivery_missing' && { recovery: {
+      reason: 'main_ended_without_delivery', action: 'fusion_submit', work_id: workId,
+      hint: 'Review works[0].main_result and any artifacts. If a formal delivery is needed, continue this work_id with a new prompt asking the controller to verify and deliver. Waiting or reconciling cannot create a delivery.',
+    } }),
     main_activity: current.map(row => ({
       attempt_id: row.id, status: row.status, submission: row.submission,
       origin: row.externalRequestId ? 'submitted' : row.origin === 'events' ? 'event' : row.origin,
@@ -89,7 +97,7 @@ function waitForWork(run, id, duration, signal) {
       || run.attempts.some(row => !row.endedAt && row.status === 'unknown'
         && fusionAttemptWorkIds(run, row).includes(id))) return true;
     const view = fusionWorkflowAttention(run, id);
-    return view.nativeInteractions.length > 0 || view.attention.length > 0;
+    return view.nativeInteractions.length > 0 || view.attention.length > 0 || Boolean(fusionUndeliveredMain(run, work));
   };
   if (ready() || signal?.aborted) return;
   return new Promise(resolve => {
@@ -214,16 +222,41 @@ export function resolveFusionResponse(runId, args, attention, nativeInteractions
   return { ...fields, native_action: { ...nativeAction, ...(text !== undefined && { text }), ...(answers && { answers }) } };
 }
 
-export async function readFusion(device, args, signal, controllerClient) {
+function listWorkbenches(rows, capacity) {
+  // Counts come from the host Core. Only expose identifiers from this caller's filtered runs.
+  const byRun = rows.map(run => ({ run, seats: localDispatchActivity(run)
+    .filter(row => row.pool === 'fusion' && row.occupies !== false) }));
+  const page = byRun.sort((a, b) => Number(!!b.seats.length) - Number(!!a.seats.length)
+    || b.run.updated - a.run.updated).slice(0, 20);
+  const listed = new Map();
+  const runs = page.map(({ run, seats }) => {
+    const workers = seats.map(row => {
+      if (!listed.has(row.app)) listed.set(row.app, new Set());
+      listed.get(row.app).add(row.threadId || row.id);
+      return { app: row.app, state: row.status, attempt_id: row.attemptId || row.id,
+        work_id: run.tasks.find(task => task.id === row.taskId)?.workId };
+    });
+    return { ...summary(run), ...(workers.length && { occupied_workers: workers }) };
+  });
+  const pools = capacity.flatMap(({ app, fusion_workers: pool }) => {
+    const visible = listed.get(app)?.size || 0;
+    if (!pool || !pool.in_use && !visible) return [];
+    return [{ app, host_in_use: pool.in_use, listed_in_use: visible, host_limit: pool.limit,
+      ...(pool.in_use !== visible && { hint: 'The pool is shared by all callers on this host. Only authorized matching workbenches are listed. Do not infer a stale seat from this list.' }) }];
+  });
+  return { runs, ...(rows.length > page.length && { runs_total: rows.length }),
+    ...(pools.length && { worker_pools: pools }) };
+}
+
+export async function readFusion(device, args, signal, controllerClient, dispatchSlots) {
   const { run_id, work_id, project_path, detail, wait_ms } = args;
   if (wait_ms && !work_id) throw Error('fusion_target_required');
   if (!run_id && !work_id) {
     const project = project_path && localProject(project_path);
-    const runs = ownedRuns(device,controllerClient).filter(run => !project || run.project.id === project.id)
-      .sort((a, b) => b.updated - a.updated).slice(0, 20).map(summary);
     const agent = new FusionAgent({ adapterRegistry: fusionRuntime.adapterRegistry });
-    const resources = await agent.softwareCapabilities();
-    return { runs, controllers: resources.filter(row => row.controller && row.connected).map(row => row.app),
+    const [resources, capacity] = await Promise.all([agent.softwareCapabilities(), dispatchSlots?.() ?? []]);
+    const runs = ownedRuns(device,controllerClient).filter(run => !project || run.project.id === project.id);
+    return { ...listWorkbenches(runs, capacity), controllers: resources.filter(row => row.controller && row.connected).map(row => row.app),
       workers: resources.filter(row => row.worker && row.connected).map(row => row.app), apps: resources };
   }
   const run = run_id ? ownedRun(device,run_id,controllerClient) : ownedRuns(device,controllerClient).find(row => row.works.some(work => work.id === work_id));
@@ -235,12 +268,12 @@ export async function readFusion(device, args, signal, controllerClient) {
   const selected = work_id && view.works[0];
   if (work_id && !selected) throw Error('fusion_work_not_found');
   const nativeCollaboration = fusionNativeCollaboration(run);
-  const snapshot = { ...summary(run), revision: run.revision, ...view, ...workObservation(run, work_id) };
+  const snapshot = { ...summary(run), revision: run.revision, ...view,
+    ...workObservation(run, work_id, selected, attention.length || nativeInteractions.length) };
   // A condition wait already consumed the caller's wait budget. Use the live transcript there.
   const nativeAgents = await fusionNativeAgentObservations(run, new Set(view.works.map(work => work.id)), { cachedOnly: Boolean(wait_ms) });
   if (signal?.aborted) throw Error('request_cancelled');
   return { ...snapshot,
-    ...(selected && { run_status: snapshot.status, work_id: selected.id, work_status: selected.status, work_phase: selected.phase }),
     attention: fusionInteractionCalls(run.id, attention, nativeInteractions),
     ...(nativeAgents.length && { native_agents: nativeAgents }),
     ...(nativeCollaboration && { native_collaboration: nativeCollaboration }),
@@ -483,11 +516,15 @@ export async function updateFusion(device, args, options) {
     attempt_id: attemptId, native_action: nativeAction, operation_id: requestId } = args;
   const replies = [questionId, planId, nativeAction].filter(Boolean).length;
   if (op === 'answer' ? replies !== 1 || !!attemptId !== !!nativeAction
-    : replies || attemptId || args.text || args.decision || !['stop', 'resume'].includes(op) && (workId || taskId))
+    : replies || attemptId || args.text || args.decision || !['stop', 'resume', 'reconcile'].includes(op))
     throw Error('fusion_invalid_update');
+  if (workId && !run.works.some(work => work.id === workId)) throw Error('fusion_work_not_found');
+  if (op === 'reconcile' && taskId)
+    throw fusionReceiptFailure(new FusionControlError('fusion_invalid_update', 'task_id',
+      { instructions: 'Reconcile the original run_id or work_id. Omit task_id.' }), run);
   if (op === 'stop') await runner.stop({ workId, taskId });
   if (op === 'resume') await runner.resume({ workId, taskId });
-  if (op === 'reconcile') await runner.reconcile();
+  if (op === 'reconcile') await runner.reconcile(workId);
   if (op === 'answer') {
     if (questionId && !args.text || planId && !args.decision) throw Error('fusion_invalid_update');
     if (questionId) {
@@ -509,7 +546,13 @@ export async function updateFusion(device, args, options) {
     }
   }
   await flushFusion(run);
-  return { run_id: run.id, status: run.status, ...workObservation(run, workId),
-    ...(run.attempts.some(row => row.status === 'unknown' && !row.endedAt) && { unresolved: 'fusion_native_unknown' }),
-    ...(run.attempts.some(row => row.status === 'unknown' && !row.endedAt && row.error === 'stop_unknown') && { error: 'stop_unknown' }) };
+  const view = workId && fusionWorkflowView(run, { workId });
+  const selected = view?.works[0];
+  const unknown = run.attempts.filter(row => row.status === 'unknown' && !row.endedAt
+    && (!workId || fusionAttemptWorkIds(run, row).includes(workId)));
+  return { run_id: run.id, status: run.status,
+    ...workObservation(run, workId, selected, view?.attention.length || view?.nativeInteractions.length, op === 'reconcile'),
+    ...(selected?.main_result && { works: [selected] }),
+    ...(unknown.length && { unresolved: 'fusion_native_unknown' }),
+    ...(unknown.some(row => row.error === 'stop_unknown') && { error: 'stop_unknown' }) };
 }

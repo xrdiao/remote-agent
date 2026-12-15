@@ -165,6 +165,10 @@ impl Store {
                 let cursor=if intent["replay"]=="retained"{0}else{self.sequence()?};
                 let mut row=json!({"id":id,"owner":owner,"tasks":intent["tasks"],"cursor":cursor});
                 if let Some(target)=intent["target"].as_str(){row["computer_id"]=json!(target)}
+                if intent["terminal_only"] == true {
+                    row["terminal_only"] = json!(true);
+                    if let Some(run) = intent["run_id"].as_str() { row["run_id"] = json!(run); }
+                }
                 self.put_subscription(&row)?;
                 json!({"id":id,"cursor":cursor})
             }else if op=="ack"||op=="unsubscribe"{

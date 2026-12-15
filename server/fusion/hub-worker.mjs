@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { listDevices } from '../../lib/auth.mjs';
-import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { toolPayload, workerReportView } from '../../lib/mcp-tool-result.mjs';
 import { hubLocalActor, validComputerId, validOperationId } from '../hub/protocol.mjs';
 import { timing } from '../task-timing.mjs';
 import { fusionProject } from './state.mjs';
@@ -231,6 +231,8 @@ export async function executeHubWorker({ call, project, app, model, effort, atte
       nativeThread = threadId;
       acknowledged = true;
     }
+    if (row.worker_result && !isolated && !row.isolated_workspace)
+      row = { ...row, worker_result: workerReportView(row.worker_result, row.worker_native_state === 'COMPLETED') };
     const waiting = row.state === 'WAITING' && row.pending?.native ? row.pending : null;
     if (waiting) onWaiting(waiting);
     else onWaiting(null);

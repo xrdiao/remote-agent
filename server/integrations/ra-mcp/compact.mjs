@@ -18,7 +18,7 @@ import { phoneBlockReasons } from '../../phone/safety.mjs';
 import { RA_MCP_GUIDANCE } from '../../fusion/contract.mjs';
 import { actionCatalogMetadata, canonicalObject } from './protocol.mjs';
 import { toolPayload, toolResult } from '../../../lib/mcp-tool-result.mjs';
-import { canObserveReceipt, canObserveTask, conditionalResult, observationCall, presentReceipt, presentResult } from './result-view.mjs';
+import { canObserveReceipt, canObserveTask, conditionalResult, observationCall, presentReceipt, presentResult, retryGuidance } from './result-view.mjs';
 import { normalizeMcpPaths, withPeerWorkspace, workspaceAllowsSession, workspaceRoot } from './workspace.mjs';
 import { localFilePath } from '../../../lib/platform.mjs';
 import { hubLocalActor, hubUnknown, isDesktopAction } from '../../hub/protocol.mjs';
@@ -50,6 +50,16 @@ const sampleSession = projectSessionId('0123456789abcdef', {
   app: 'codex', thread_id: 'sample-thread', window_id: 'backend', workspace: '/project',
 }).session_id;
 
+const operationAliases = new Set(['manage_session', 'queue_action', 'manage_transfer']);
+
+// Map both public spellings to the legacy driver key *before* hashing the request.
+export function normalizeOperation(action, params) {
+  if (!operationAliases.has(action) || !obj(params) || params.op === undefined
+      || params.action !== undefined && params.op !== params.action) return params;
+  const { op, ...input } = params;
+  return { ...input, action: op };
+}
+
 function schemaFor(def) {
   const input = def.inputSchema, rules = actionPolicy(def.name);
   const properties = { ...input.properties };
@@ -69,6 +79,12 @@ function schemaFor(def) {
         properties: { op: { const: eventOps[index] }, action: { const: eventOps[index] } },
         allOf: [{ anyOf: [{ required: ['op'] }, { required: ['action'] }] }] })) };
   }
+  const aliases = operationAliases.has(def.name);
+  if (aliases) {
+    properties.op = properties.action;
+    properties.action = { ...properties.action, deprecated: true, description: 'Legacy spelling of op. Use one spelling.' };
+    required = required.filter(key => key !== 'action');
+  }
   if (rules.projection === 'session') delete properties.summary;
   if (rules.newTask) {
     delete properties.new_session;
@@ -79,6 +95,14 @@ function schemaFor(def) {
   if (submit) required = required.filter(key => key !== 'app' && key !== 'project_path');
   if (rules.longPoll) properties.wait_ms = wait;
   if (rules.receipt === 'task' || rules.receipt === 'process') properties.detail = detail;
+  if (def.name === 'release_file') return { ...input, properties, required, allOf: [
+    { if: { required: ['path'] }, then: { required: ['project_path'] } },
+    { if: { required: ['project_path'] }, then: { required: ['path'] } },
+  ] };
+  if (def.name === 'list_app_capabilities') return { ...input, properties, required, allOf: [
+    { if: { required: ['include_models'], properties: { include_models: { const: true } } }, then: { required: ['app'] } },
+    { if: { required: ['settings_check'] }, then: { required: ['app'] } },
+  ] };
   if (def.name === 'gate_create' || def.name === 'gate_status') {
     const selectors = def.name === 'gate_create' ? ['task_id', 'work_id'] : ['gate_id', 'task_id', 'work_id'];
     return { ...input, properties, required, oneOf: selectors.map(key => ({ required: [key] })) };
@@ -97,6 +121,17 @@ function schemaFor(def) {
   ] };
   const schema = publicSessionSchema(def.name, { ...input, properties, required,
     ...(submit && { allOf: [{ anyOf: [{ required: ['app', 'project_path'] }, { required: ['continue_task_id'] }] }] }) });
+  if (aliases) {
+    schema.anyOf = [{ required: ['op'] }, { required: ['action'] }];
+    schema.allOf = properties.op.enum.map(op => ({
+      if: { required: ['op', 'action'], properties: { op: { const: op } } },
+      then: { properties: { action: { const: op } } },
+    }));
+  }
+  if (def.name === 'queue_action') schema.allOf.push({
+    if: { anyOf: ['op', 'action'].map(key => ({ required: [key], properties: { [key]: { const: 'clear' } } })) },
+    then: {}, else: { required: ['queue_id'] },
+  });
   if (!supportsSessionId(def.name)) return schema;
   const address = ['app', 'thread_id', 'window_id', 'project_path', 'continue_task_id', 'transport'];
   const sessionOnly = { if: { required: ['session_id'] }, then: {
@@ -112,7 +147,7 @@ function schemaFor(def) {
     { if: { required: ['view'], properties: { view: { enum: ['summary', 'settings', 'queue', 'actions'] } } },
       then: { not: { anyOf: [{ required: ['before'] }, { required: ['limit'] }] } } },
   ] : [];
-  return { ...withSession, required: schema.required.filter(key => !address.includes(key)), allOf: [sessionOnly, ...viewRules],
+  return { ...withSession, required: schema.required.filter(key => !address.includes(key)), allOf: [...(schema.allOf ?? []), sessionOnly, ...viewRules],
     oneOf: [...schema.oneOf.map(branch => ({ ...branch,
       required: [...new Set([...schema.required, ...(branch.required ?? [])])],
     })), sessionRequired],
@@ -131,7 +166,7 @@ const addressing = {
     devicesGoal: 'Read this computer’s identity and file root',
   },
   hub: {
-    guidance: 'This Hub can address multiple computers. Put target (alias or computer_id) beside action and params. Omit target for Hub-wide discovery and auto-routed session, task or receipt IDs.',
+    guidance: 'This Hub can address multiple computers. Put target (alias or computer_id) beside action and params. Use list_nodes for the cluster, list_devices with target for one Relay. Omit target for Hub-wide discovery and indexed session, task, gate, lease or receipt IDs. Task mail_* uses its Relay. Independent agent mail uses register_agent and read_inbox without target.',
     devicesGoal: 'Read the selected Hub computer and its file root',
   },
   worker: {
@@ -159,10 +194,10 @@ const signatures = {
   get_task: 'get_task(task_id,if_version?,wait_ms?)',
   read_task_output: 'read_task_output(task_id,if_version?)',
   operation_status: 'operation_status(operation_id or action+client_request_id,if_version?,wait_ms?)',
-  mail_wait: 'mail_wait(mailbox?,if_version?,wait_ms?)',
+  mail_wait: 'mail_wait(mailbox?,limit?,if_version?,wait_ms?)',
   send_message: 'send_message(session_id,message,when?)',
-  computer_observe: 'computer_observe(view?,image?,if_frame?) auto for controls',
-  computer_act: 'computer_act(view_id,steps,wait_for?) fill/activate by name',
+  computer_observe: 'computer_observe(view?,image?,windows?,if_frame?) auto for controls',
+  computer_act: 'computer_act(view_id,steps,wait_for?) steps include fill, activate, wait_window, focus_window and wait_closed',
   run_command: 'run_command(cwd,command,timeout_ms?)',
   submit_task: 'submit_task(prompt,session_id or continue_task_id or app+project_path) defaults to reuse',
   fusion_submit: 'fusion_submit(prompt,project_path or run_id or work_id,batch.tasks=[{goal}]?)',
@@ -183,7 +218,7 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       && (includeEvents || !eventActions.has(action)) && (includePhones || !phoneNames.has(action))
       && (topology === 'hub' || process.platform === 'linux' || !actionPolicy(action).transfer));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
-    const summary = [!readOnlyHint && 'Put a stable client_request_id in params for writes.',
+    const summary = [!readOnlyHint && 'Use params.client_request_id for writes and params.op for subcommands. SUCCEEDED confirms an operation, ACKNOWLEDGED is pending. Check get_task for task completion.',
       Object.keys(signatures).filter(action => actions.includes(action)).map(action => signatures[action]).join(', '),
       topology === 'hub' && actions.includes('feedback') && 'Omit target for feedback when one authorized maintainer is available.',
       readOnlyHint ? 'Follow next_call (wait_ms ≤25000). For help use describe with params.action.'
@@ -228,7 +263,7 @@ function addressingForTools(tools) {
 function recipeTarget(entry, params, tools) {
   const surface = addressingForTools(tools);
   if (surface === addressing.relay || entry.execution === 'hub' || entry.action === 'describe') return {};
-  if (surface === addressing.hub && entry.action === 'list_app_capabilities' && !Object.keys(params).length) return {};
+  if (surface === addressing.hub && (params?.gate_id || params?.lease_id || params?.session_id || entry.action === 'list_app_capabilities' && !Object.keys(params).length)) return {};
   return { target: '<target from list_nodes>' };
 }
 
@@ -274,7 +309,7 @@ const quickCalls = [
   ['Acquire a short advisory lease', 'lease_file',
     { project_path: '<target project>', path: 'src/example.js', ttl_ms: 120000, client_request_id: newRequestId }],
   ['Release your original lease', 'release_file',
-    { project_path: '<target project>', path: 'src/example.js', lease_id: sampleId, client_request_id: newRequestId }],
+    { lease_id: sampleId, client_request_id: newRequestId }],
   ['Submit an authorized task. RD reuses a matching idle session by default', 'submit_task',
     { app: 'codex', project_path: '<project path>', prompt: '<goal and acceptance>', client_request_id: newRequestId }],
   ['Read current ledger states and the same app’s scheduler slots', 'list_tasks',
@@ -310,7 +345,7 @@ const quickExamples = {
   read_session: [{ goal: 'Read a listed session',
     params: { session_id: sampleSession, view: 'summary' } }],
   set_session_setting: [{ goal: 'Set a native session setting using the value from read_session(view=settings)',
-    params: { app: 'codex', project_path: '<project path>', thread_id: '<thread_id>', kind: 'fast',
+    params: { session_id: sampleSession, kind: 'fast',
       value: '<native value>', client_request_id: newRequestId } }],
   submit_task: [
     { goal: 'Submit work', params: { app: 'codex', project_path: '<project path>',
@@ -341,16 +376,19 @@ const quickExamples = {
       params: { task_id: sampleId, request_id: '<pending.id>', kind: 'question',
         answers_json: '[["<answer to the first question>"]]', client_request_id: newRequestId } },
   ],
-  mail_peek: [{ goal: 'Inspect your OAuth inbox', params: {} }],
+  mail_peek: [{ goal: 'Preview up to five unread Task Mailbox messages', params: {} }],
   mail_wait: [{ goal: 'Wait for unread mail', params: { wait_ms: 25000 } }],
   mail_status: [{ goal: 'Recover the sent receipt', params: { write_action: 'mail_send', client_request_id: 'question-1' } }],
   mail_send: [{ goal: 'Ask a dispatched task a question', params: {
     to: 'task:<task_id>', kind: 'question', body: 'Did the build finish?', client_request_id: 'question-1' } }],
-  mail_read: [{ goal: 'Consume your oldest unread message', params: { client_request_id: 'read-1' } }],
+  mail_read: [{ goal: 'Claim up to five unread messages', params: { limit: 5, client_request_id: 'read-1' } }],
   mail_ack: [{ goal: 'Explicitly acknowledge a message', params: { message_id: '<message_id>', client_request_id: 'ack-1' } }],
+  queue_action: [{ goal: 'Remove a waiting item listed by read_session(view=queue)',
+    params: { session_id: sampleSession, op: 'remove', queue_id: '<queue_id>', client_request_id: newRequestId } }],
+  manage_transfer: [{ goal: 'Resume a paused transfer', params: { op: 'resume', transfer_id: sampleId, client_request_id: newRequestId } }],
   manage_session: [
     { goal: 'Rename a Codex backend session if advertised by read_session(view=actions)',
-      params: { action: 'rename', app: 'codex', window_id: 'backend', thread_id: '<thread_id>',
+      params: { op: 'rename', session_id: sampleSession,
         name: '<new title>', client_request_id: newRequestId } },
   ],
 };
@@ -368,6 +406,8 @@ function surfaceDescriptions(tools, allowed = () => true) {
   for (const entry of native) entries.set(entry.action, entry);
   const surface = addressingForTools(tools);
   return [...entries.values()].filter(entry => names.has(entry.action) && allowed(entry.action)).map(entry => {
+    if (entry.action === 'list_devices' && surface === addressing.hub) return { ...entry,
+      description: 'With target, show that Relay and its paired root. Without target, return the cluster directory (list_nodes).' };
     if (entry.action === 'transfer_file' && surface === addressing.hub) return {
       ...entry,
       description: 'Copy a file to target. Both target and source_computer_id accept a Hub alias or computer ID. Direct Hub calls require caller read on the source and control on target. Fusion calls also require a valid work delegation. For replacement, expected_sha256 is the current destination SHA-256. Omit it for a new file. Missing destination parents are created for new files unless create_parents=false. Follow next_call to verify the transferred source digest.',
@@ -673,6 +713,13 @@ function parameterError(action, input, params) {
     if (typeof params.client_request_id !== 'string' || !requestIdPattern.test(params.client_request_id))
       fail('invalid_client_request_id', ['client_request_id']);
   }
+  if (operationAliases.has(action)) {
+    if (params.op === undefined && params.action === undefined) fail('missing_required_argument', ['op']);
+    if (params.op !== undefined && (params.action !== undefined && params.action !== params.op || !input.properties.op.enum.includes(params.op)))
+      fail('invalid_op', ['op']);
+    if (action === 'queue_action' && (params.op ?? params.action) !== 'clear' && params.queue_id === undefined)
+      fail('missing_required_argument', ['queue_id']);
+  }
   if (action === eventUpdate) {
     if (!Object.hasOwn(params, 'op') && !Object.hasOwn(params, 'action')) fail('missing_required_argument', ['op']);
     if (params.op !== undefined && params.action !== undefined && params.op !== params.action) fail('invalid_op', ['op']);
@@ -684,6 +731,12 @@ function parameterError(action, input, params) {
     const missing = required.filter(key => params[key] === undefined);
     if (missing.length) fail('missing_required_argument', missing);
   }
+  if (action === 'list_app_capabilities' && (params.include_models === true || params.settings_check !== undefined) && params.app === undefined)
+    fail('missing_required_argument', ['app'], { hint: 'Choose app from this node’s capabilities. For model catalogs and settings, include target on the Hub.',
+      next_call: { name: 'ra_read', arguments: { action: 'list_app_capabilities' } } });
+  if (action === 'release_file' && (params.path === undefined) !== (params.project_path === undefined))
+    fail('missing_required_argument', [params.path === undefined ? 'path' : 'project_path'],
+      { hint: 'Omit both path fields to release by lease_id alone, or supply both to verify the path.' });
   const nativeRequired = supportsSessionId(action) && !Object.hasOwn(params, 'session_id')
     ? [...input.required, ...publicActionDefinition(action).inputSchema.required.filter(key => key === 'thread_id' || key === 'app' && action !== 'submit_task')]
     : undefined;
@@ -765,7 +818,8 @@ function parameterFeedback(error, code, action, inputSchema, params) {
     ...((code === 'missing_required_argument' || code === 'client_request_id_required') && { missing_fields: fields }),
     ...error[feedback],
     ...(inputSchema && parameterProblem && { ...(action && { action }),
-      required_fields: inputSchema.required, allowed_fields: Object.keys(inputSchema.properties),
+      ...(error[feedback]?.next_call && error[feedback]?.hint ? {} :
+        { required_fields: inputSchema.required, allowed_fields: Object.keys(inputSchema.properties) }),
       ...(Object.keys(rules).length && { field_rules: rules }) }),
     ...(recipe && { example: { action, params: recipe } }),
     ...session,
@@ -811,7 +865,7 @@ export function forwardedParameterFailure(action, params, original = params) {
 function definitionArgs(def, input) {
   const args = Object.fromEntries(Object.keys(def.inputSchema.properties)
     .filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
-  if (def.name === eventUpdate) args.action = input.op ?? input.action;
+  if (def.name === eventUpdate || operationAliases.has(def.name)) args.action = input.op ?? input.action;
   if (def.name === 'approve_task') {
     if (args.decision !== undefined) args.decision = approvalAliases.get(args.decision) ?? args.decision;
     else if (args.kind === 'question' && args.answers_json !== undefined) args.decision = 'once';
@@ -872,7 +926,7 @@ export function needsPathIdentity(action, params) {
 
 export function forwardedControlIdentity(action, params, transferIntent, session = params) {
   const { detail, client_request_id, ...input } = params;
-  const canonical = normalizeMcpPaths(action, declaredSessionAddress(action, input));
+  const canonical = normalizeMcpPaths(action, declaredSessionAddress(action, normalizeOperation(action, input)));
   if (usesImplicitSessionAddress(action) && session.window_id !== undefined) canonical.window_id = session.window_id;
   if (transferIntent) {
     canonical.source_path = transferIntent.source_path;
@@ -923,6 +977,20 @@ function nextRequestId(purpose, ...identity) {
 }
 
 function actionHint(action, code, params) {
+  if (code === 'codex_runtime_owner_unverified') return {
+    hint: 'Codex could not verify a writable owner for this session. Check the current session and workspace before changing it.',
+    next_call: { name: 'ra_read', arguments: { action: 'list_sessions', params: { app: 'codex' } } },
+  };
+  if (action === 'queue_action' && code === 'queue_item_not_found') {
+    const { app, window_id, thread_id, project_path } = params ?? {};
+    return { hint: 'This item is no longer in the queue. It may already have been consumed. Refresh the queue before choosing another item.',
+      ...(app && thread_id && { next_call: { name: 'ra_read', arguments: { action: 'read_session',
+        params: { app, window_id, thread_id, project_path, view: 'queue' } } } }) };
+  }
+  if (action === 'computer_act' && code === 'computer_field_selector_required')
+    return { hint:computerHints[code], next_call:{name:'ra_read',arguments:{action:'computer_observe',params:{view:'active',image:'auto'}}} };
+  if (action === 'computer_act' && ['computer_window_missing','computer_window_timeout','computer_window_still_open'].includes(code))
+    return { hint:computerHints[code], next_call:{name:'ra_read',arguments:{action:'computer_observe',params:{windows:true,image:'auto'}}} };
   if (['computer_observe','computer_act'].includes(action) && (code?.startsWith('computer_element')
       || ['computer_fill_unavailable','computer_focus_unconfirmed','computer_no_window'].includes(code)))
     return { hint:computerHints[code], next_call:{name:'ra_read', arguments:{action:'computer_observe',params:{elements:true}}} };
@@ -1084,7 +1152,8 @@ async function rejectedWriteReceipt(access, action, params, code, hint, options)
     return null;
   const fingerprint = createHash('sha256').update(JSON.stringify(['mcp rejected write', params], canonicalObject)).digest('hex');
   if (options.taskPort?.handles(action)) {
-    return options.taskPort.rejectPublicWrite?.(access, { action, client_request_id, fingerprint, error: code, hint }, options);
+    return options.taskPort.rejectPublicWrite?.(access, { action, client_request_id, fingerprint, error: code, hint,
+      ...(action === 'retry_task' && code === 'task_retry_not_safe' && { task_id: params.task_id }) }, options);
   }
   const args = { operation_id: options.id || randomUUID(), rejected_input_sha256: fingerprint };
   let id = options.id;
@@ -1169,7 +1238,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const session = expandSessionId(action, params);
     if (session.error) fail(session.error, ['session_id']);
     if (session.computer && session.computer !== computerId()) fail('invalid_session_ref', ['session_id']);
-    params = session.params;
+    params = normalizeOperation(action, session.params);
     validateDetail(params);
     if (params.recovery_ticket !== undefined && params.write_ticket === undefined) fail('invalid_receipt_reference');
     if (delegatedWrite(action, params)) {
@@ -1408,7 +1477,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (action === 'computer_act') options.onComputerFrame = frame => { computerFrame = frame; };
     if (action === 'fusion_submit' && taskPort?.fusionAuthority)
       options.fusionAuthority = () => taskPort.fusionAuthority(access, options);
-    if (taskPort?.dispatchSlots && ['get_host_resources', 'list_cluster_overview', 'list_app_capabilities'].includes(action))
+    if (taskPort?.dispatchSlots && ['get_host_resources', 'list_cluster_overview', 'list_app_capabilities', 'fusion_status'].includes(action))
       options.dispatchSlots = app => taskPort.dispatchSlots(access, app, options);
     if (action === 'list_app_capabilities' && (args.project_path !== undefined || args.settings_check)) {
       if (!taskPort?.resolveProject) fail('kernel_unavailable');
@@ -1453,7 +1522,16 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
           ? responseView(taskReadView(task)).unchanged
           : task.state !== 'WAITING' && !task.retry_reason && !task.waiting && !task.approval_blocker && task.worker_health?.phase !== 'escalated'),
       }) : await run();
-      if (action.startsWith('mail_')) return toolResult(result);
+      if (action.startsWith('mail_')) {
+        if (result?.operation_id)
+          return toolResult(presentReceipt(safeReceipt({ ...result, computer_id: computerId() }), params.detail));
+        // The native CLI still consumes the first-message alias. MCP always uses the page.
+        if (Array.isArray(result?.messages)) {
+          const { message, ...page } = result;
+          return toolResult(page);
+        }
+        return toolResult(result);
+      }
       if (!reading) id = result.id;
     } else {
       const run = () => tools.runTool(access.device, access.scope, action, args, options);
@@ -1477,6 +1555,11 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       if (action === 'list_sessions')
         return respond({ ...result, sessions: result.sessions.map(row => projectSessionId(computerId(), row)) });
       if (action === 'list_tasks') return respond({ ...result, tasks: result.tasks.map(safeReceipt) });
+      if (action === 'computer_observe' && params.image === false && result.screen?.elements_status && !result.screen.elements?.length) {
+        const { view, max_edge, region } = params;
+        return respond({ ...result, hint:'No visible controls. Use the image for pixel actions or image=auto for adaptive observation.',
+          next_call:{name:'ra_read',arguments:{action,params:{view,max_edge,region,image:true}}} });
+      }
       if ((action === 'phone_screenshot' || action === 'computer_observe') && result.image) {
         return toolResult({ screen: result.screen }, false, [{ type: 'image', mimeType: 'image/jpeg', data: result.image }]);
       }
@@ -1527,7 +1610,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         response.screen = screen;
         if (failed && response.next_call?.arguments?.action === 'computer_observe') delete response.next_call;
       }
-      else response.next_call = { name:'ra_read', arguments:{action:'computer_observe',params:{}} };
+      else if (!response.result?.window_closed) response.next_call = { name:'ra_read', arguments:{action:'computer_observe',params:{}} };
       if (capture_error) response.capture_error = capture_error;
       if (image) return toolResult(response,failed,[{type:'image', mimeType:'image/jpeg',data:image}]);
     }
@@ -1537,7 +1620,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     const topLevel = !inputSchema || error[feedback]?.field_scope === 'arguments';
     const envelopeSchema = describedTools.find(tool => tool.name === name)?.inputSchema;
     let operationId = id || (code === 'operation_id_conflict' ? error.operationId : undefined);
-    let recorded = false;
+    let recorded = false, retrySubject;
     if (def && name === 'ra_control' && isReceiptAction(def.name) && !def.name.startsWith('mail_')
         && (!kernelWriteStarted || error.retry === 'none') && (code !== 'operation_id_conflict' || !operationId)) {
       const hint = actionHint(def.name, code, envelope.params).hint ?? workspaceHint(def.name, code).hint ?? recoveryHint(code)
@@ -1549,6 +1632,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
         });
         if (outcome) {
           operationId = outcome.id;
+          retrySubject = outcome.retry_subject;
           if (outcome.conflict) code = 'operation_id_conflict';
           else recorded = true;
         }
@@ -1599,6 +1683,8 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       ...candidateReferences(code, error.candidates),
       ...workspaceHint(def?.name, code),
       ...actionHint(def?.name, code, envelope?.params),
+      ...(def?.name === 'retry_task' && code === 'task_retry_not_safe'
+        && retryGuidance(retrySubject ?? { task_id: envelope.params.task_id })),
       ...(next_call && { next_call }),
       ...(code === 'task_cursor_stale' || code === 'session_cursor_stale'
         ? { hint: 'Restart from the first page without cursor; keep the intended filters.' } : {}),

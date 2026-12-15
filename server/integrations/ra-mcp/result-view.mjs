@@ -1,3 +1,4 @@
+import { conversationMessages } from './session-summary.mjs';
 import { callbackDelivery } from './action-guidance.mjs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -61,9 +62,30 @@ function settingsView(data) {
   return isDeepStrictEqual(data.items, nativeItems) ? { ...data, fast } : data;
 }
 
+export function retryGuidance(subject) {
+  const { task_id, state, missing_report } = subject ?? {};
+  const [reason, hint] = state === 'CANCELLED'
+    ? ['native_cancelled', 'The native turn was interrupted after dispatch. Cancellation does not undo side effects. Check the original output and files before submitting any remaining work as a new task.']
+    : missing_report ? ['worker_report_missing', 'Native execution completed without a worker report. Verify the original output and artifacts before deciding whether more work is needed.']
+    : state === 'COMPLETED' ? ['already_completed', 'The original task completed. Check its output before submitting a new goal.']
+    : state === 'UNKNOWN' ? ['outcome_unconfirmed', 'The original execution is unconfirmed. Verify its identity and output before any new submission.']
+    : ['retry_not_eligible', 'Inspect the original task. Only failed work or a cancellation before native dispatch is eligible for retry.'];
+  return { reason, hint, ...(state && { original_state: state }),
+    ...(task_id && { original_task_id: task_id, next_call: { name: 'ra_read', arguments: { action: 'get_task', params: { task_id } } } }) };
+}
+
+// Core also uses COMPLETED for synchronous writes. On MCP, keep that word
+// for tasks, and leave acknowledgements and transfer progress untouched.
+const synchronousWrites = new Set(['gate_create','gate_resolve','lease_file','release_file','mail_send','mail_read','mail_ack']);
+function operationState(receipt) {
+  return receipt.state === 'COMPLETED' && synchronousWrites.has(receipt.operation ?? receipt.name)
+    ? { ...receipt, state: 'SUCCEEDED' } : receipt;
+}
+
 export function presentReceipt(row, detail) {
+  row = operationState(row);
   const { id: operation_id, name: operation, hash, device, owner, kernel_rollback, task_id, result, current_task,
-    observed_receipt, current_transfer, ...fields } = row;
+    observed_receipt, current_transfer, retry_subject, ...fields } = row;
   const state_source = row.original_receipt ? 'reconciled_operation_receipt' : 'operation_receipt';
   const displayed = row.state === 'STARTED' ? { ...fields, state: 'UNKNOWN', error: 'unconfirmed_outcome' } : fields;
   const base = detail ? { operation_id, operation, state_source, ...displayed }
@@ -81,6 +103,14 @@ export function presentReceipt(row, detail) {
     delete snapshot.fresh;
     if (!detail && snapshot.state === row.state) delete snapshot.state;
     if (!detail && snapshot.updated === row.completedAt) delete snapshot.updated;
+  }
+  if (operation?.startsWith('mail_')) {
+    const count = row.unread_count ?? result?.unread_count;
+    if (count !== undefined) base.unread_count = count;
+    if (result?.unread_count !== undefined) {
+      const { unread_count, ...batch } = result;
+      snapshot = batch;
+    }
   }
   if (receipt === 'process' && result) {
     const { exit_code, exit_signal, timed_out } = result;
@@ -106,10 +136,11 @@ export function presentReceipt(row, detail) {
     (current_transfer.state === 'PAUSED' || current_transfer.state === 'UNKNOWN' && Number.isSafeInteger(current_transfer.offset));
   const resume = canResume && current_transfer.state === 'PAUSED' && Number.isSafeInteger(current_transfer.diagnostic?.at)
     ? { name: 'ra_control', arguments: { action: 'manage_transfer', params: {
-      action: 'resume', transfer_id: current_transfer.transfer_id,
+      op: 'resume', transfer_id: current_transfer.transfer_id,
       client_request_id: 'resume-transfer-' + current_transfer.transfer_id + '-' + current_transfer.diagnostic.at,
     } } } : undefined;
   return { ...base,
+    ...(operation === 'retry_task' && displayed.error === 'task_retry_not_safe' && retryGuidance(retry_subject)),
     ...(!detail && operation === 'transfer_file' && displayed.diagnostic && { diagnostic: displayed.diagnostic }),
     ...(operation === 'update_event_subscription' && result?.id && result.refresh_before && callbackDelivery(true, result.id)),
     ...(id && { task_id: id }), ...(snapshot !== undefined && { result: snapshot }),
@@ -123,7 +154,7 @@ export function presentReceipt(row, detail) {
     ...(transfer && { current_transfer: transfer }),
     ...(observed_receipt && { observed_receipt }),
     ...(canResume ? { next_action: 'resume_transfer',
-      hint: 'Call manage_transfer with action=resume, the original transfer_id and a new client_request_id.' }
+      hint: 'Call manage_transfer with op=resume, the original transfer_id and a new client_request_id.' }
       : displayed.state === 'UNKNOWN' && !snapshot?.next_action && { waiting_reason: 'operation_outcome_unconfirmed',
         next_action: id ? 'get_task' : operation === 'send_message' && snapshot?.request_id === operation_id
           ? 'operation_status' : 'review_unconfirmed_operation' }) };
@@ -159,7 +190,7 @@ export function presentResult(action, data, detail, selection = {}) {
     const session = omitObservationDetails(data);
     if (!Array.isArray(data.messages) || data.history_status === 'unavailable' || data.preview_only) return session;
     const { text, last, ...history } = session;
-    return history;
+    return { ...history, messages: conversationMessages(history.messages) };
   }
   if (projection === 'taskOutput') {
     const { native_error, fresh, state_source, ...output } = data;

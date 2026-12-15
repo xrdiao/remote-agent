@@ -434,10 +434,11 @@ export class FusionAgent {
       target: binding.remote.target };
     return { call: this.hubCommands(run), target: verifyHubWorkerProject(binding.project) };
   }
-  async reconcileRemoteEffects(run) {
+  async reconcileRemoteEffects(run, matches = () => true) {
     for (const entry of run.effects.filter(row => row.status === 'outcomeUnknown')) {
       if (!['native-input', 'native-stop'].includes(entry.kind)) continue;
       const attempt = run.attempts.find(row => row.id === entry.data.attemptId);
+      if (!attempt || !matches(attempt)) continue;
       const binding = run.bindings.find(row => row.id === attempt?.bindingId);
       if (!binding?.remote) continue;
       const { call, target } = this.workerCoreRoute(run, binding);

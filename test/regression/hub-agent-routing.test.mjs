@@ -11,7 +11,7 @@ import { once } from 'node:events';
 import net from 'node:net';
 import { listenHubAdmin, hubAdminRequest } from '../../server/hub/admin-ipc.mjs';
 import { hubDigest, hubKeyPair, hubPacket, validPeerInvocation } from '../../server/hub/protocol.mjs';
-import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { publicResult, toolPayload, wireToolName } from '../../lib/mcp-tool-result.mjs';
 import { openHubStore } from '../../server/hub/storage.mjs';
 import { createHubRouter } from '../../server/hub/router.mjs';
 import { evaluateAccess } from '../../server/hub/access.mjs';
@@ -168,6 +168,44 @@ test('durable receipt fences survive retention and restart while snapshot routes
     ['tag:lab']);
 });
 
+test('ordinary tasks separate host triggers from executable Hub pull subscriptions', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'worker', inbound: 'control' });
+  const principal = await enrollFixture(store, 'agent', 'task-route', { scope: 'control' },
+    { label: 'Task observer', scope: 'ra:read ra:control' });
+  const access = { device: { id: principal.id }, scope: 'ra:read ra:control', client: 'task-route' };
+  const task_id = randomUUID(), operation_id = randomUUID();
+  const peer = {
+    busy: () => false,
+    capabilities: { ra_read: ['operation_status'], ra_control: ['submit_task'], canonical_write: true },
+    async request(frame) {
+      if (frame.type === 'canonical_write') return { canonical_input: 'a'.repeat(64) };
+      return { result: hubPacket({ operation: 'submit_task', operation_id, task_id, state: 'ACKNOWLEDGED' }) };
+    },
+  };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const call = async (name, args) => toolPayload(publicResult(await router.dispatch(access, wireToolName(name), args,
+    { authorized: () => true })));
+  const task = await call('rd_control', { action: 'submit_task', target: 'worker', params: {
+    app: 'codex', project_path: '/workspace', prompt: 'Check work', client_request_id: 'job' } });
+  assert.equal(task.task_id, task_id, JSON.stringify(task));
+  const watch = task.terminal_subscription;
+  assert.equal(watch.name, 'rd_control');
+  assert.equal(watch.arguments.target, target);
+  assert.equal(watch.arguments.params.target, undefined);
+  assert.deepEqual(task.host_subscription.triggers, ['task.completed','task.failed','task.cancelled'].map(event =>
+    ({ event, params: { target, task_id, replay: 'retained' } })));
+  await router.events.push(target, 'task_event', { task_id, name: 'task.queued', state: 'queued' });
+  await router.events.push(target, 'task_event', { task_id, name: 'task.completed', state: 'completed' });
+  const subscription = await call(watch.name, watch.arguments);
+  assert.ok(subscription.id, JSON.stringify(subscription));
+  const event = await call('rd_read', { action: 'pull_events', params: { id: subscription.id } });
+  assert.deepEqual(event.events.map(e => e.data.name), ['task.completed']);
+  assert.deepEqual(event.next_call, { name: 'rd_read', arguments: { action: 'get_task', target, params: { task_id } } });
+  const restored = await call('rd_read', { action: 'operation_status', params: { operation_id } });
+  assert.deepEqual(restored.terminal_subscription, watch);
+});
+
 test('Fusion submit receipts route their suggested observation to the original node', async t => {
   const { store, enroll } = fixture(t);
   await enroll(target, { alias: 'worker', inbound: 'control' });
@@ -198,8 +236,19 @@ test('Fusion submit receipts route their suggested observation to the original n
   assert.equal(sent.operation_id, operation_id);
   assert.equal(sent.callback_available, 'unknown');
   assert.equal(sent.callback_reason, 'host_subscription_unconfirmed');
-  assert.deepEqual(sent.main_terminal_subscription, { event: 'fusion.main_terminal',
-    params: { target, task_id: work_id, run_id, replay: 'retained' }, run_in_current_thread: true });
+  assert.deepEqual(sent.host_subscription, { tool: 'subscribe_to_events', run_in_current_thread: true,
+    triggers: [{ event: 'fusion.main_terminal', params: { target, task_id: work_id, run_id, replay: 'retained' } }] });
+  const watch = sent.main_terminal_subscription;
+  assert.equal(watch.arguments.target, target);
+  assert.equal(watch.arguments.params.target, undefined);
+  const sub = await call(watch.name, watch.arguments);
+  assert.ok(sub.id, JSON.stringify(sub));
+  assert.equal((await call(watch.name, watch.arguments)).id, sub.id);
+  await router.events.push(target, 'task_event', { task_id: work_id, run_id:randomUUID(), name:'fusion.main_terminal', state:'completed' });
+  await router.events.push(target, 'task_event', { task_id: work_id, run_id, name: 'fusion.main_terminal', state: 'completed' });
+  const page = await call(sub.next_call.name, { ...sub.next_call.arguments, params: { id: sub.id, wait_ms: 15 } });
+  assert.deepEqual(page.events.map(e => e.data.run_id), [run_id]);
+  assert.deepEqual(page.next_call.arguments, { action: 'fusion_status', target, params: { work_id, run_id } });
   const restored = await call('ra_read', { action: 'operation_status', params: { operation_id } });
   assert.deepEqual(restored.main_terminal_subscription, sent.main_terminal_subscription);
   const next = sent.result.next_call;
@@ -298,11 +347,15 @@ test('cluster capability and task queries preserve per-node readiness and caller
     snapshot: { observed_at: Date.now(), agents: [{ app: 'opencode', ready: true }] },
     build: { package_version: '1.0.0', source: 'server_source_snapshot', sha256: 'a'.repeat(64),
       release_commit: 'b'.repeat(40) },
-    capabilities: { ra_read: ['list_tasks', 'list_app_capabilities'], ra_control: [] },
+    capabilities: { ra_read: ['list_tasks', 'list_app_capabilities', 'list_sessions', 'read_session'], ra_control: [] },
     async request(frame) {
+      if (frame.arguments.action === 'list_sessions') return { result:hubPacket({ sessions:[
+        { app:'codex', thread_id:'thread-1', window_id:'backend', workspace:'/workspace', session_id:'wrong' },
+      ] }) };
+      if (frame.arguments.action === 'read_session') return { result:hubPacket({ thread_id:frame.arguments.params.thread_id }) };
       return { result: hubPacket(frame.arguments.action === 'list_tasks'
         ? { matched: 0, complete: true, tasks: [], capacity: [{ app: 'codex', limit: 3, remaining_slots: 3 }] }
-        : { apps: { codex: { available: false } }, partial: false }) };
+        : { computer_id: source, alias: 'wrong', online: false, apps: { codex: { available: false } }, partial: false }) };
     },
   };
   const router = createHubRouter(store, id => id === target ? peer : undefined);
@@ -315,6 +368,10 @@ test('cluster capability and task queries preserve per-node readiness and caller
   assert.match(nodes.hub_build.sha256, /^[a-f0-9]{64}$/);
   assert.equal(nodes.nodes.find(row => row.computer_id === target).build.release_commit, 'b'.repeat(40));
   assert.equal(nodes.nodes.find(row => row.computer_id === source).build, undefined);
+  const sessionList = await call('list_sessions', { app:'codex' });
+  const { session_id } = sessionList.nodes.find(row => row.computer_id === target).sessions[0];
+  const history = await call('read_session', { session_id });
+  assert.equal(history.thread_id, 'thread-1', JSON.stringify(history));
   const catalog = await call('list_app_capabilities', { app: 'codex' });
   assert.equal(catalog.nodes.find(row => row.computer_id === target).apps.codex.available, false);
   assert.equal(catalog.nodes.find(row => row.computer_id === source).state, 'target_offline');
@@ -328,6 +385,36 @@ test('cluster capability and task queries preserve per-node readiness and caller
   assert.equal(blocked.nodes.find(row=>row.computer_id===target).capacity[0].remaining_slots, 0);
   assert.equal((await call('list_tasks', {}, 'worker')).scope, 'caller_only');
   assert.equal((await call('list_app_capabilities', { app: 'codex', include_models: true })).error, 'target_required');
+});
+
+test('Hub returns usable gate, lease and operation references on the first reply', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias: 'receiver', inbound: 'control' });
+  const scope = 'ra:read ra:control';
+  const principal = await enrollFixture(store, 'agent', 'route-client', { scope:'control' }, { label:'routing', scope });
+  const access = { device:{ id:principal.id }, scope, client:'route-client' };
+  const gate_id = randomUUID(), lease_id = randomUUID();
+  const peer = {
+    busy: () => false,
+    capabilities: { ra_read:['gate_status'], ra_control:['gate_create','gate_resolve','lease_file','release_file'], canonical_write:true },
+    async request(frame) {
+      if (frame.type === 'canonical_write') return { canonical_input:'a'.repeat(64) };
+      const { action } = frame.arguments;
+      if (action === 'gate_status') return { result:hubPacket({ gate_id, status:'pending' }) };
+      return { result:hubPacket({ operation:action, operation_id:randomUUID(), state:'SUCCEEDED', computer_id:source,
+        result:action.startsWith('gate_') ? { gate_id } : { lease_id } }) };
+    },
+  };
+  const router = createHubRouter(store, id => id === target ? peer : undefined);
+  const call = (action, params, target) => router.dispatch(access, action === 'gate_status' ? 'ra_read' : 'ra_control',
+    { action, params, ...(target && { target }) }, { authorized:() => true }).then(toolPayload);
+  const gate = await call('gate_create', { task_id:randomUUID(), question:'Which?', options:['A','B'], client_request_id:'ask' }, 'receiver');
+  assert.equal(gate.computer_id, target, JSON.stringify(gate));
+  assert.equal((await call('gate_status', { gate_id })).status, 'pending');
+  assert.equal((await call('gate_resolve', { gate_id, answer:'B', client_request_id:'answer' })).state, 'SUCCEEDED');
+  const lock = await call('lease_file', { project_path:os.homedir(), path:'note.txt', client_request_id:'lock' }, 'receiver');
+  assert.equal(lock.result?.lease_id, lease_id, JSON.stringify(lock));
+  assert.equal((await call('release_file', { lease_id, client_request_id:'unlock' })).state, 'SUCCEEDED');
 });
 
 test('peer_invoke intersects original principal, source-node policy, task scope and target inbound policy', async t => {
@@ -681,8 +768,10 @@ test('Hub routes an indexed Fusion work and provides an exact native terminal su
   const value = await call();
   assert.equal(value.work_status, 'completed');
   assert.equal(value.run_status, 'waiting');
-  assert.deepEqual(value.main_terminal_subscription, { event: 'fusion.main_terminal',
-    params: { target, task_id: workId, run_id: runId, replay: 'retained' }, run_in_current_thread: true });
+  assert.deepEqual(value.host_subscription.triggers, [{ event: 'fusion.main_terminal',
+    params: { target, task_id: workId, run_id: runId, replay: 'retained' } }]);
+  assert.equal(value.main_terminal_subscription.arguments.target, target);
+  assert.equal(value.main_terminal_subscription.arguments.params.task_id, workId);
   await store.setNode(target, { inbound: 'off' });
   const denied = await call();
   assert.equal(denied.error, 'node_inbound_disabled');
@@ -713,7 +802,7 @@ test('Hub follows Fusion discovery to a run and its listed work without a prefil
   for (const { id } of run.works) {
     const found = await read({ work_id: id });
     assert.equal(found.works?.[0].id, id, JSON.stringify(found));
-    assert.equal(found.main_terminal_subscription.params.task_id, id);
+    assert.equal(found.main_terminal_subscription.arguments.params.task_id, id);
   }
   assert.equal((await read({ work_id: randomUUID() })).error, 'target_required');
 });

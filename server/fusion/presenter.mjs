@@ -65,15 +65,33 @@ function taskSummaries(run, index, attention) {
   });
 }
 
-function fusionWorkPhase(run, work, tasks, attention) {
+// A successful native turn is evidence for review. Only Fusion deliver can close the work.
+// Derive this on read so recovered runs and later continuations use the same evidence.
+export function fusionUndeliveredMain(run, work) {
+  if (!run.projectScoped || work?.status !== 'running' || work.candidate || run.stopRequested
+      || !['waiting', 'running'].includes(run.status)) return;
+  const main = run.attempts.findLast(row => row.kind === 'main' && fusionAttemptWorkIds(run, row).includes(work.id));
+  if (!main?.endedAt || main.status !== 'ended' || !main.result?.completed || main.result.error) return;
+  if (run.attempts.some(row => !row.endedAt && (row.status === 'queued' || NATIVE_UNSETTLED.includes(row.status))
+      && fusionAttemptWorkIds(run, row).includes(work.id))) return;
+  // A fresh result can still wake the controller before the next attempt has been queued.
+  if (run.events.some(row => !row.deliveredTo && row.data.workId === work.id
+      && (['task_result', 'native_error', 'user_input'].includes(row.type)
+        || row.type === 'collaboration_message' && row.data.to === 'main'))) return;
+  return main;
+}
+
+function fusionWorkPhase(run, work, tasks, attention, undelivered) {
   if (work.status === 'completed') return 'delivered';
   if (['stopped', 'stopping'].includes(work.status)) return work.status;
+  if (run.stopRequested) return run.status === 'stopped' ? 'stopped' : 'stopping';
   if (work.status === 'awaiting_user' || attention.some(row => !row.workId || row.workId === work.id)) return 'awaiting_input';
   if (tasks.some(task => task.status === 'unknown')
       || run.attempts.some(attempt => attempt.kind === 'main' && attempt.status === 'unknown' && !attempt.endedAt && fusionAttemptWorkIds(run, attempt).includes(work.id)))
     return 'blocked';
   if (tasks.some(task => ['queued', 'preparing', 'submitting', 'running', 'stopping'].includes(task.status))) return 'executing';
   if (run.status === 'blocked' || work.status === 'running' && fusionUnsentMainFailure(run, work.id)) return 'blocked';
+  if (undelivered) return 'delivery_missing';
   if (tasks.length) return 'verifying';
   return 'planning';
 }
@@ -213,13 +231,22 @@ export function fusionWorkflowView(run, { workId, detail = false } = {}, runner 
   });
   const blockers = [...attention, ...interactions.map(({ workId, taskId }) => ({ workId, taskId, kind: 'native' }))];
   return {
-    works: works.map(work => ({ id: work.id, title: work.title, goal: work.goal?.slice(0, 800), status: work.status,
-      phase: fusionWorkPhase(run, work, selected.filter(task => task.workId === work.id), blockers),
-      ...(detail && work.peerGrants?.length && { peer_grants: work.peerGrants.map(({ computer_id, access }) => ({ computer_id, access })) }),
-      ...(work.deliveries.length > 0 && { delivery: detail ? work.deliveries.at(-1) : {
-        summary: work.deliveries.at(-1).summary, main_attempt_id: work.deliveries.at(-1).mainAttemptId,
-      } }),
-    })),
+    works: works.map(work => {
+      const main = fusionUndeliveredMain(run, work);
+      const phase = fusionWorkPhase(run, work, selected.filter(task => task.workId === work.id), blockers, main);
+      const status = phase === 'delivery_missing' ? 'awaiting_delivery'
+        : ['stopped', 'stopping'].includes(phase) ? phase : work.status;
+      const text = main?.result.text || '';
+      const delivery = work.deliveries.at(-1);
+      return { id: work.id, title: work.title, goal: work.goal?.slice(0, 800), status, phase,
+        ...(phase === 'delivery_missing' && { main_result: { attempt_id: main.id, native_status: 'completed', ended_at: main.endedAt,
+          output: detail ? text : text.slice(0, 1200), truncated: !detail && text.length > 1200 } }),
+        ...(detail && work.peerGrants?.length && { peer_grants: work.peerGrants.map(({ computer_id, access }) => ({ computer_id, access })) }),
+        ...(delivery && { [status === 'completed' ? 'delivery' : 'previous_delivery']: detail ? delivery : {
+          summary: delivery.summary, main_attempt_id: delivery.mainAttemptId,
+        } }),
+      };
+    }),
     tasks, attention, nativeInteractions: interactions,
     messages: collaborationMessages(run, workId).filter(row => workIds.has(row.data.workId)).slice(-24)
       .map(event => {

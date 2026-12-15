@@ -1,6 +1,6 @@
 // A selector for the existing native address. All ownership and workspace
 // checks still run on the receiving Relay.
-const actions = new Set(['send_message', 'read_session', 'submit_task']);
+const actions = new Set(['send_message', 'read_session', 'submit_task', 'set_session_setting', 'manage_session', 'queue_action']);
 const addressFields = ['app', 'thread_id', 'window_id', 'project_path'];
 const prefix = 'ras1.';
 export const supportsSessionId = action => actions.has(action);

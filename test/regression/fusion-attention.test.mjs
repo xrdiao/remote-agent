@@ -238,3 +238,56 @@ test('bound model mismatch and stop text report exact recovery without a mutatio
     && error.fusionReceipt.next_call.arguments.params.run_id === run.id);
   assert.equal(run.revision, revision);
 });
+
+test('native completion without deliver wakes a scoped reader and preserves the original result through reconcile', async () => {
+  const w = { ...work(randomUUID()), status: 'running', plans: [], deliveries: [{ summary: 'old delivery' }] };
+  const device = { id: 'fixture-owner' };
+  const { run, runner } = workspace({ projectScoped: true, status: 'waiting', works: [w] }, 'agy', randomUUID());
+  const scope = { run_id: run.id, work_id: w.id };
+  const result = { completed: true, text: 'latest result' };
+  runner.commit(next => next.attempts.push({ id: randomUUID(), kind: 'main', workId: w.id, app: 'agy', status: 'running' }));
+  const pending = readFusion(device, { ...scope, wait_ms: 25000 }, AbortSignal.timeout(1500));
+  runner.commit(next => Object.assign(next.attempts.at(-1), { result, endedAt: Date.now(), status: 'ended' }));
+  const observed = await pending;
+  assert.equal(observed.status, 'awaiting_delivery');
+  assert.equal(observed.work_phase, 'delivery_missing');
+  assert.equal(observed.run_status, 'waiting');
+  assert.equal(observed.next_call, undefined);
+  assert.equal(observed.works[0].main_result.output, result.text);
+  assert.equal(observed.works[0].delivery, undefined);
+  assert.equal(observed.works[0].previous_delivery.summary, 'old delivery');
+  const checked = await updateFusion(device, { ...scope, op: 'reconcile' }, {});
+  assert.equal(checked.recovery.reason, 'main_ended_without_delivery');
+  assert.equal(checked.works[0].main_result.output, result.text);
+  runner.commit(next => { next.attempts.at(-1).result.text = 'x'.repeat(2400); });
+  const more = await readFusion(device, scope);
+  assert.equal(more.works[0].main_result.truncated, true);
+  assert.equal(more.next_call.arguments.params.detail, true);
+  const full = await readFusion(device, more.next_call.arguments.params);
+  assert.equal(full.works[0].main_result.output.length, 2400);
+  assert.equal(full.next_call, undefined);
+  const stopped = await updateFusion(device, { ...scope, op: 'stop' }, {});
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.run_status, 'waiting');
+  assert.equal(stopped.next_call, undefined);
+  assert.equal((await readFusion(device, scope)).status, 'stopped');
+});
+
+test('Fusion status distinguishes host worker occupancy from caller-visible runs without leaking other bindings', async () => {
+  const device = { id: 'fixture-owner' };
+  const w = { ...work(randomUUID()), status: 'running', plans: [] };
+  const id = randomUUID(), taskId = randomUUID(), principal = randomUUID();
+  const { run } = workspace({ projectScoped: true, status: 'waiting', externalAuthority: {principal_id:principal},
+    works:[w], tasks:[{id:taskId, workId:w.id, status:'running', dependsOn:[], inputs:[], reviews:[], attemptIds:[id]}],
+    attempts:[{id, taskId, app:'agy', workId:w.id, kind:'task', status:'running'}] }, 'agy', randomUUID());
+  const slots = async () => [{ app:'agy', fusion_workers:{in_use:1,remaining_slots:2} }];
+  const hidden = await readFusion(device, {}, undefined, randomUUID(), slots);
+  assert.equal(hidden.runs.length, 0);
+  assert.equal(hidden.worker_pools[0].host_in_use, 1);
+  assert.equal(hidden.worker_pools[0].listed_in_use, 0);
+  assert.ok(!JSON.stringify(hidden).includes(id));
+  const visible = await readFusion(device, {}, undefined, principal, slots);
+  assert.equal(visible.worker_pools[0].listed_in_use, 1);
+  assert.equal(visible.runs[0].run_id,run.id);
+  assert.equal(visible.runs[0].occupied_workers[0].work_id,w.id);
+});

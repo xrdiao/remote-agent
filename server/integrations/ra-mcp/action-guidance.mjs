@@ -44,11 +44,12 @@ export function callbackDelivery(pull, id) {
 
 export function orchestrationHint(action) {
   if (typeof action === 'string' && action.startsWith('gate_'))
-    return 'Use one subject on the original node. The first answer stands. Human escalations need a paired operator reply.';
+    return 'Create with task_id or work_id. Use gate_id alone to check or answer an indexed gate. The first answer stands. Human escalations need a paired operator reply.';
   if (typeof action === 'string' && action.startsWith('mail_'))
     return 'The authenticated principal already has an inbox. Keep the same node for waiting and receipt recovery.';
   if (action === 'worker_result') return 'Use the original task and dispatch IDs. Report completion even when the result contains findings.';
   if (action === 'task_abandon') return 'Use the IDs of an owned UNKNOWN dispatch. This releases occupancy without proving process exit.';
-  if (action === 'release_file' || action === 'lease_file')
+  if (action === 'release_file') return 'Use lease_id with a new client_request_id. Include the original node if the Hub has no route.';
+  if (action === 'lease_file')
     return 'Use the original project and relative path. Save and patch still require expected_sha256.';
 }

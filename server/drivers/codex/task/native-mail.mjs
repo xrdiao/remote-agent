@@ -1,15 +1,16 @@
 const string = { type: 'string' };
 const request = { client_request_id: string };
+const limit = { type: 'integer', minimum: 1, maximum: 10 };
 const definitions = {
   gate_create: ['Pause this task for a coordinator decision. Use requires_human only when a human must decide. Wait for the answer before reporting a result.',
     { ...request, question:string, options:{type:'array',items:string}, requires_human:{type:'boolean'} }, ['question','client_request_id']],
   gate_status: ['Read the most recent decision for this task.', {}],
-  mail_peek: ['Inspect the oldest unread RD message without consuming it.', {}],
+  mail_peek: ['Preview unread messages and unread_count without consuming them. Use next_after_message_id for the next page.', { limit, after_message_id: string }],
   mail_status: ['Recover a prior native mailbox write using its original request ID.',
     { ...request, write_action: { type: 'string', enum: ['mail_send','mail_read','mail_ack'] } },
     ['client_request_id','write_action']],
-  mail_read: ['Read and consume the oldest unread RD message.', request, ['client_request_id']],
-  mail_ack: ['Acknowledge a delivered RD message.', { ...request, message_id: string }, ['client_request_id','message_id']],
+  mail_read: ['Claim the oldest unread RD message. Pass limit for result.messages and unread_count.', { ...request, limit }, ['client_request_id']],
+  mail_ack: ['Acknowledge message_id or multiple message_ids in one atomic operation.', { ...request, message_id: string, message_ids: { type:'array', items:string, minItems:1, maxItems:10, uniqueItems:true } }, ['client_request_id']],
   mail_send: ['Send mail to your RD dispatcher. To reply to a specific message, include its message_id as reply_to_message_id.',
     { ...request, reply_to_message_id: string, kind: { type: 'string',
       enum: ['progress','result','question','escalation','heartbeat','note'] }, body: string },

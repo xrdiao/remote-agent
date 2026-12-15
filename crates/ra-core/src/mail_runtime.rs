@@ -22,7 +22,7 @@ pub(super) async fn wait(core: &Arc<Core>, params: &Value) -> Result<Value> {
             })
             .await?;
         let changed = result["unchanged"] == false && input["if_version"].is_string();
-        if changed || result["message"].is_object() || Instant::now() >= deadline {
+        if changed || (result["unchanged"] == false && result["unread_count"].as_u64().unwrap_or(0) > 0) || Instant::now() >= deadline {
             return Ok(result);
         }
         input["if_version"] = result["version"].clone();

@@ -70,6 +70,15 @@ pub(super) fn report_fields(args: &Value) -> Result<(&str, &str)> {
     Ok((status, summary))
 }
 
+// Only Core can assign awaiting_review. A worker may report success or failure only.
+fn fallback(completed: bool) -> (&'static str, &'static str, &'static str) {
+    if completed {
+        ("awaiting_review", "Native execution completed. The worker report is missing. Verify the task output.", "fallback")
+    } else {
+        ("failed", "Native execution ended before a worker result was reported.", "fallback")
+    }
+}
+
 pub(super) fn ordinary_terminal<'a>(
     db: &Connection,
     auth: Authority<'_>,
@@ -83,10 +92,8 @@ pub(super) fn ordinary_terminal<'a>(
     let id = required(task, "task_id")?;
     let dispatch = required(operation, "dispatch_attempt_id")?;
     let owner = json!({"principal_id":operation["controller_client"], "device_id":task["device"], "task_id":id});
-    let summary = if native_state == "COMPLETED" && task["isolated_workspace"].is_null() {
-        "Native execution completed. The worker report is missing. Verify the task output."
-    } else { "Native execution ended before a worker result was reported." };
-    let result = publish(db, &owner, id, dispatch, "failed", summary, "fallback")?;
+    let (status, summary, source) = fallback(native_state == "COMPLETED" && task["isolated_workspace"].is_null());
+    let result = publish(db, &owner, id, dispatch, status, summary, source)?;
     task["worker_result"] = result;
     task["worker_native_state"] = json!(native_state);
     let task_status = ordinary_task_status(db, auth, task)?;
@@ -267,12 +274,19 @@ impl Ledger {
                     string(terminal, "text").and_then(|text| super::worker_fallback::parse_report(text, task, dispatch))
                 } else { None };
                 let report = &observation["worker_result"];
+                let completed = if remote_terminal {
+                    observation["isolated_workspace"].is_null() &&
+                        (observation["state"] == "COMPLETED" || observation["native_state"] == "COMPLETED")
+                } else {
+                    terminal["completed"] == true && terminal["stopped"] != true
+                };
+                // Recreate a remote fallback from native evidence, including older Relays
+                // whose synthetic missing-report receipts used status=failed.
                 if saved.is_none() && remote_terminal && report["task_id"] == attempt["remoteTaskId"] && string(report,"dispatch_id").is_some()
-                    && matches!(string(report,"source"), Some("worker" | "native_report" | "fallback"))
+                    && matches!(string(report,"source"), Some("worker" | "native_report"))
                 {
                     let (status, summary) = report_fields(report)?;
                     (status, summary, match string(report, "source") {
-                        Some("fallback") => "fallback",
                         Some("native_report") => "native_report",
                         _ => "worker",
                     })
@@ -280,7 +294,7 @@ impl Ledger {
                     let (status, summary) = report_fields(report)?;
                     (status, summary, "native_report")
                 } else {
-                    ("failed","Native execution ended before a worker result was reported.","fallback")
+                    fallback(completed)
                 }
             }
             _ => return Err(Error::invalid("invalid_worker_result")),
@@ -476,6 +490,7 @@ mod tests {
             let reply = ledger.fusion_worker_result(&json!({"device_id":"device","run_id":"run",
                 "task_id":"task","dispatch_id":dispatch,"mode":"terminal"})).unwrap();
             assert_eq!(reply["result"]["source"],source);
+            assert_eq!(reply["result"]["status"], if source == "fallback" { "awaiting_review" } else { "succeeded" });
         }
     }
 

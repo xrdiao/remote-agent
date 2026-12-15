@@ -345,7 +345,7 @@ impl Ledger {
             let id = required(&saved, "id")?;
             let row = row_operation(&tx, auth, id)?;
             if let Some(task) = string(&row, "task_id") { row_task(&tx, auth, task)?; }
-            return Ok(json!({"id": id, "conflict": saved["fingerprint"] != fingerprint}));
+            return Ok(json!({"id": id, "conflict": saved["fingerprint"] != fingerprint, "retry_subject":row["retry_subject"]}));
         }
         let id = uuid::Uuid::new_v4().to_string();
         let now = timestamp();
@@ -355,10 +355,18 @@ impl Ledger {
         });
         if let Some(owner) = auth.operation_owner() { row["operation_owner"] = json!(owner); }
         if let Some(hint) = string(args, "hint") { row["hint"] = json!(hint); }
+        // The rejected attempt created no task. Bind recovery to the original authorized row
+        // without publishing its id as a new submission.
+        if action == "retry_task" && error == "task_retry_not_safe" {
+            let id = required(args, "task_id")?;
+            let (task, _) = row_task(&tx, auth, id)?;
+            row["retry_subject"] = json!({"task_id":id, "state":task["state"],
+                "missing_report":worker_results::missing_report_after_completion(&task)});
+        }
         tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![key,request_binding(&id,fingerprint,args).to_string()])?;
         tx.execute("INSERT INTO operations VALUES (?1,?2,'mcp','FAILED',?3)", params![id,auth.device_id,row.to_string()])?;
         tx.commit()?;
-        Ok(json!({"id": id, "conflict": false}))
+        Ok(json!({"id": id, "conflict": false, "retry_subject":row["retry_subject"]}))
     }
 
     pub fn receipt_binding(&self, auth: Authority<'_>, args: &Value) -> Result<Value> {
@@ -628,7 +636,8 @@ impl Ledger {
         let mut operation = json!({
             "id":op, "device":auth.device_id, "controller_client":auth.principal_id, "name":"retry_task",
             "hash":hash(&json!([auth.device_id,"retry_task",{"task_id":id,"operation_id":op}])),
-            "state":"FAILED", "at":now, "completedAt":now, "error":"task_retry_not_safe"
+            "state":"FAILED", "at":now, "completedAt":now, "error":"task_retry_not_safe",
+            "retry_subject":{"task_id":id, "state":"UNKNOWN"}
         });
         if let Some(owner) = auth.operation_owner() { operation["operation_owner"] = json!(owner); }
         tx.execute("INSERT INTO request_keys VALUES (?1,?2)", params![bind_id,request_binding(&op,&digest,args).to_string()])?;

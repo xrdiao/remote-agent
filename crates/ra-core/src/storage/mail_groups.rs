@@ -190,7 +190,17 @@ impl Ledger {
                 if let Some(value)=input.get(field) {request[field]=value.clone();}
             }
         }
-        if op=="mail_ack" {request["message_id"]=json!(required(input,"message_id")?);}
+        if matches!(op,"mail_read"|"mail_peek") {
+            if let Some(limit)=input.get("limit") {request["limit"]=limit.clone();}
+            if op=="mail_peek" && input.get("after_message_id").is_some() {
+                request["after_message_id"]=input["after_message_id"].clone();
+            }
+        }
+        if op=="mail_ack" {
+            for key in ["message_id","message_ids"] {
+                if let Some(value)=input.get(key) {request[key]=value.clone();}
+            }
+        }
         if op=="mail_status" {request["write_action"]=json!(required(input,"write_action")?);}
         self.mail(Authority::read(op,&request)?,&request)
     }

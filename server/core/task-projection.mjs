@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { workerReportView } from '../../lib/mcp-tool-result.mjs';
 import { textFromBytes } from '../../lib/versioned-text.mjs';
 import { IS_WIN, insidePath as inside } from '../../lib/platform.mjs';
 import { matchesStoredWindowsProject, windowsProjectPath } from '../../lib/platform/windows.mjs';
@@ -171,6 +172,8 @@ export function publicTask(row, { waitingReason, nativeObservedAt } = {}) {
   const {prompt='',native_submission,codex_submit,approval_native_command,automatic_route,routing_settings,event_approval_keys,dispatch_intent,rust_dispatch,rust_native_checkpoint,rust_awaiting_dispatch,desktop_callback,outbound_events,pending_continuation,route_diagnostic,unknown_settlement,exclusive_approval_client, ...rest}=row;
   const route = taskTransport(agentDefinitions[row.app]?.task, row.window_id, row.thread_id);
   const phase = row.state === 'QUEUED' && (rust_dispatch || rust_awaiting_dispatch) ? 'awaiting_dispatch' : ledgerTaskPhase(row);
+  if (row.worker_result)
+    rest.worker_result = workerReportView(row.worker_result, row.worker_native_state === 'COMPLETED' && !row.isolated_workspace);
   return {...rest, phase, ...(route && { transport: route.transportId }),...(dispatch_intent ? {dispatch_operation_id:dispatch_intent.operation_id} : {}),
     ...(exclusive_approval_client ? {exclusive_approval:true} : {}),
     ...(row.state === 'UNKNOWN' && { unknown_origin: describeUnknown(row) }),

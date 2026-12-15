@@ -80,8 +80,9 @@ const rowView = row => ({ id: row.id, t: row.text, state: row.state, queue: row.
   ...(row.terminal_state && { terminal_state: row.terminal_state }),
   ...(row.reason && { reason: row.reason }) });
 export const watchClaudeQueue = notify => { listeners.add(notify); return () => listeners.delete(notify); };
+const inQueue = row => ['QUEUED', 'SUBMITTING', 'UNKNOWN', 'NATIVE_SUBMITTING', 'NATIVE_QUEUED', 'NATIVE_RUNNING'].includes(row.state);
 export const claudeQueueRows = binding => [...load().values()].filter(row => sameClaudeConversation(row.binding, binding)
-  && ['QUEUED', 'SUBMITTING', 'UNKNOWN', 'NATIVE_SUBMITTING', 'NATIVE_QUEUED', 'NATIVE_RUNNING'].includes(row.state)).map(rowView);
+  && inQueue(row)).map(rowView);
 
 export function nativeAppendReceipt(binding, id, prompt) {
   const row = load().get(id);
@@ -137,12 +138,13 @@ export function readQueueCancellation(binding, task) {
 
 export function claudeQueueAction(binding, id, action, value) {
   const row = load().get(id);
-  if (!row || !sameClaudeConversation(row.binding, binding)) throw unavailable('native_project_context_mismatch');
+  if (!row || !sameClaudeConversation(row.binding, binding)) throw unavailable('queue_item_not_found');
   if (action === 'read') return rowView(row);
   if (row.native && row.state === 'NATIVE_QUEUED' && action === 'remove') {
     assertOwner(row);
     return claudeCode.cancelNativeAppend(binding, id).then(() => rowView(load().get(id)));
   }
+  if (!inQueue(row)) throw unavailable('queue_item_not_found');
   if (row.state !== 'QUEUED' || pending.has(row.id)) throw unavailable('session_busy_or_waiting');
   assertOwner(row);
   if (action === 'edit') return rowView(store({ ...row, text: text(value) }));

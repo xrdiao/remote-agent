@@ -12,7 +12,7 @@ const { CodexState, codexBackend } = await load('server/drivers/codex/app-server
 const { overviewSession, overviewSnapshot, mcpOverviewSnapshot } = await load('server/overview.mjs');
 const { readSessionHistory } = await load('server/integrations/ra-mcp/session-history.mjs');
 const { codexOverview } = await load('server/drivers/codex/overview.mjs');
-const { adapter: codexAdapter } = await load('server/drivers/codex/ui/index.mjs');
+const { adapter: codexAdapter, nativeCapabilities } = await load('server/drivers/codex/ui/index.mjs');
 const { favoriteSession, publishSessionChange, readLibrary, subscribeLibrary } = await load('lib/session-library.mjs');
 const cwd = homedir(), thread = { id: 'test-thread', cwd, name: 'original', status: { type: 'notLoaded' } };
 
@@ -160,6 +160,7 @@ test('MCP Codex history keeps the original App Server IDs across editor and back
     return { thread: row.threadId, items: [
       { k: 'human', i: 'native-user', t: 'synthetic user item' },
       { k: 'assistant', i: 'native-reply', t: 'synthetic assistant item' },
+      ...Array.from({ length: 35 }, (_, i) => ({ k: 'assistant', i: 'empty-' + i, t: ' ' })),
     ] };
   };
   try {
@@ -170,6 +171,10 @@ test('MCP Codex history keeps the original App Server IDs across editor and back
     assert.deepEqual(window.messages, backend.messages);
     assert.deepEqual(window.messages.map(row => row.id), ['native-user', 'native-reply']);
     assert.deepEqual(reads, [{ id: thread.id, limit: 120 }, { id: thread.id, limit: 120 }]);
+    const latest = await readSessionHistory(address, { limit: 1 });
+    assert.equal(latest.messages[0].id, 'native-reply');
+    assert.equal((await readSessionHistory(address, { before: latest.next_before })).messages[0].id, 'native-user');
+    assert.equal((await readSessionHistory(address, { limit: 1, detail: true })).messages[0].id, 'empty-34');
   } finally { codexOverview.readTranscript = originalRead; }
 });
 
@@ -205,4 +210,47 @@ test('overview Codex status uses App Server evidence and ignores desktop rows', 
     assert.equal(row.run.id, 'original-turn');
     assert.equal(row.waiting, 'approval');
   } finally { codexBackend.records.delete(id); codexBackend.states = states; }
+});
+
+test('a consumed Codex queue item is a confirmed miss before mutation, even with stale cached data', async t => {
+  const id = 'consumed-turn';
+  const view = { threadId: id };
+  t.mock.method(codexBackend, 'withWriter', (_, fn) => fn());
+  t.mock.method(codexBackend, 'readQueue', async () => { codexBackend.queues.set(id, []); });
+  const rpc = t.mock.method(codexBackend.client, 'request', () => assert.fail('unexpected write'));
+  codexBackend.queues.set(id, [{ id: 'old' }]);
+  t.after(() => codexBackend.queues.delete(id));
+  await assert.rejects(nativeCapabilities.backend.routes.queue.call(view, { action: 'remove', id: 'old' }),
+    { code: 'queue_item_not_found', outcomeUnknown: false });
+  assert.equal(rpc.mock.callCount(), 0);
+});
+
+test('history preserves attachments, tool evidence and real user text, with raw placeholders on demand', async () => {
+  const { presentResult } = await load('server/integrations/ra-mcp/result-view.mjs');
+  const user = { role: 'user', text: 'Explain RA dispatch: task_id=sample' };
+  const media = { role: 'user', text: '', attachments: [{ type: 'image' }] };
+  const tool = { role: 'assistant', text: '', tool: { id: 'check', status: 'failed' } };
+  const data = { messages: [user, media, { role: 'assistant', text: ' ' }, tool] };
+  assert.deepEqual(presentResult('read_session', data).messages, [user, media, tool]);
+  assert.equal(presentResult('read_session', data, true).messages.length, 4);
+});
+
+test('OpenCode history shows the task and answer, preserving unrelated output and detail', async () => {
+  const { presentResult } = await load('server/integrations/ra-mcp/result-view.mjs');
+  const { workerPrompt } = await load('lib/worker-prompt.mjs');
+  const task_id = '00000000-0000-4000-8000-000000000001', dispatch_id = '00000000-0000-4000-8000-000000000002';
+  const report = { task_id, dispatch_id, status:'succeeded', client_request_id:'report', summary:'done' };
+  const reply = { role:'assistant', text:'done\nRA_WORKER_RESULT ' + JSON.stringify(report) };
+  for (const socketPath of [undefined, '/tmp/test socket']) for (const file of [undefined, { file:'/tmp/test only' }]) {
+    const text = workerPrompt('Say done', task_id, dispatch_id, { url:'http://localhost', socketPath }, file);
+    const messages = [{ role:'user', text }, reply];
+    const view = rows => presentResult('read_session', { messages:rows }).messages;
+    assert.deepEqual(view(messages), [{ role:'user', text:'Say done' }, { role:'assistant', text:'done', worker_status:'succeeded' }]);
+    assert.deepEqual(presentResult('read_session', { messages }, true).messages, messages);
+    assert.deepEqual(view([reply]), [reply]);
+    const quoted = [{ role:'user', text:text + '\nexplain this' }, reply];
+    assert.deepEqual(view(quoted), quoted);
+    const mismatch = { ...reply, text:reply.text.replace(dispatch_id, task_id) };
+    assert.deepEqual(view([messages[0], mismatch])[1], mismatch);
+  }
 });

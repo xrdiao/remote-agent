@@ -47,6 +47,8 @@ export const collaborationInput = {
     to: { ...text, description: 'A different teammate in the current work item. Workers default to main. Main must name a Worker ID; for user attention use ask_user.' },
     clientRequestId: { ...text, description: 'Stable request ID for send.' },
     body: { ...text, maxLength: 4096 }, message_id: text, reply_to_message_id: text,
+    limit: { type:'integer', minimum:1, maximum:10 }, after_message_id:text,
+    message_ids: { type:'array', items:text, minItems:1, maxItems:10, uniqueItems:true },
     write_action: { ...text, enum: ['mail_read', 'mail_send', 'mail_ack'] },
     kind: { type: 'string', enum: [...messageKinds, ...mailKinds], description: 'info shares updates or references, help requests assistance, proposal suggests a task or coordination change.' },
     text: { ...text, maxLength: 4096 }, references, ack,
@@ -59,7 +61,7 @@ export const collaborationInput = {
 };
 export const collaborationTool = {
   name: 'rd_fusion_collaborate',
-  description: 'Discover teammates and read the inbox with read. Use send for progress (info), help or proposals. Pass ack with received message IDs. Use mail_send with to=work:<id> or dispatch:<id>, kind and body. Use mail_read to consume oldest, mail_peek to inspect and mail_ack with message_id to acknowledge. Mail writes require client_request_id. Recover by mail_status with write_action and original ID. Use gate_create with question, optional options and requires_human to pause this work. Read gate_status. Only main can gate_resolve with gate_id and answer on agent gates. Gate writes require client_request_id. References are data and carry no access grant.',
+  description: 'Discover teammates and read the inbox with read. Use send for progress (info), help or proposals. Pass ack with received message IDs. Use mail_send with to=work:<id> or dispatch:<id>, kind and body. Preview with mail_peek (after_message_id for pagination), claim with mail_read (limit for batches), acknowledge with mail_ack and message_id or message_ids. Mail writes require client_request_id. Recover by mail_status with write_action and original ID. Use gate_create with question, optional options and requires_human to pause this work. Read gate_status. Only main can gate_resolve with gate_id and answer on agent gates. Gate writes require client_request_id. References are data and carry no access grant.',
   inputSchema: collaborationInput,
 };
 

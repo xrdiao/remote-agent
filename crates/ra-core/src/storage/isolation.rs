@@ -65,16 +65,25 @@ impl Ledger {
     pub fn isolated_file_lease(&mut self, auth: Authority<'_>, args: &Value) -> Result<Value> {
         let key = binding_id(auth, auth.action, request_key(args)?);
         let scope = auth.workspace_scope.ok_or(Error::invalid("invalid_authority"))?;
-        let project = Path::new(required(args, "project_path")?);
-        let relative = Path::new(required(args, "path")?);
-        if relative.as_os_str().is_empty() || relative.components().any(|component| !matches!(component, Component::Normal(_))) {
-            return Err(Error::invalid("invalid_lease_file_path"));
-        }
-        let project_input = project.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
-        let root = super::resolve_task_project(project_input, scope)?;
-        let root = Path::new(required(&root, "root")?);
-        let requested = root.join(relative);
-        let digest = hash(&json!([scope, root, relative, args["lease_id"], args["ttl_ms"]]));
+        // A lease is already bound to this principal, device, operation owner and workspace.
+        // Keep checking the path for callers that supplied one, even after a rename.
+        let file = if auth.action == "release_file" && args.get("project_path").is_none() && args.get("path").is_none() {
+            None
+        } else {
+            let project = Path::new(required(args, "project_path")?);
+            let relative = Path::new(required(args, "path")?);
+            if relative.as_os_str().is_empty() || relative.components().any(|component| !matches!(component, Component::Normal(_))) {
+                return Err(Error::invalid("invalid_lease_file_path"));
+            }
+            let project_input = project.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
+            let root = super::resolve_task_project(project_input, scope)?;
+            let root = Path::new(required(&root, "root")?);
+            let requested = root.join(relative);
+            let digest = hash(&json!([scope, root, relative, args["lease_id"], args["ttl_ms"]]));
+            Some((root.to_owned(), requested, digest))
+        };
+        let digest = file.as_ref().map(|(_, _, digest)| digest.clone())
+            .unwrap_or_else(|| hash(&json!([scope, "by_lease_id", args["lease_id"]])));
         let owner = hash(&json!([auth.principal_id, auth.device_id, auth.operation_owner(), scope]));
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(saved) = binding(&tx, &key)? {
@@ -83,16 +92,17 @@ impl Ledger {
             if operation["lease_scope"] != scope { return Err(Error::invalid("operation_not_found")); }
             return Ok(json!({"operation_id":operation["id"]}));
         }
-        let requested_path = requested.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
         let now = timestamp();
         let id = Uuid::new_v4().to_string();
         let (state, result, error) = if auth.action == "lease_file" {
+            let (root, requested, _) = file.as_ref().ok_or(Error::invalid("invalid_lease_file_path"))?;
+            let requested_path = requested.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
             let ttl = match args.get("ttl_ms") {
                 Some(value) => value.as_u64().ok_or(Error::invalid("invalid_file_lease_ttl"))?,
                 None => 120000,
             };
             if !(1000..=3600000).contains(&ttl) { return Err(Error::invalid("invalid_file_lease_ttl")); }
-            match canonical_lease_file(root, &requested) {
+            match canonical_lease_file(root, requested) {
                 Err(error) => ("FAILED", json!({}), Some(error.code)),
                 Ok(file) => {
                     let path = file.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
@@ -111,11 +121,17 @@ impl Ledger {
             }
         } else {
             let lease = required(args,"lease_id")?;
-            let canonical = canonical_lease_file(root, &requested).ok();
-            let canonical_path = canonical.as_deref().and_then(Path::to_str);
-            let released = tx.execute("DELETE FROM workspace_file_leases WHERE lease_id=?1 AND owner=?2 AND expires>?3
-                AND (requested_path=?4 OR path=?5 OR (requested_path IS NULL AND path=?4))",
-                params![lease,owner,now,requested_path,canonical_path])? > 0;
+            let released = if let Some((root, requested, _)) = file.as_ref() {
+                let canonical = canonical_lease_file(root, requested).ok();
+                let canonical_path = canonical.as_deref().and_then(Path::to_str);
+                let requested_path = requested.to_str().ok_or(Error::invalid("invalid_lease_file_path"))?;
+                tx.execute("DELETE FROM workspace_file_leases WHERE lease_id=?1 AND owner=?2 AND expires>?3
+                    AND (requested_path=?4 OR path=?5 OR (requested_path IS NULL AND path=?4))",
+                    params![lease,owner,now,requested_path,canonical_path])? > 0
+            } else {
+                tx.execute("DELETE FROM workspace_file_leases WHERE lease_id=?1 AND owner=?2 AND expires>?3",
+                    params![lease,owner,now])? > 0
+            };
             if released { ("COMPLETED", json!({"released":true,"lease_id":lease}), None) }
             else { ("FAILED", json!({"released":false}), Some("file_lease_not_found")) }
         };

@@ -214,7 +214,7 @@ export const assertFusionReady = () => fusionState.assertReady();
 export const allFusionRuns = options => fusionState.all(options);
 export const commitFusion = (run, edit) => stateOfFusionRun(run).commit(run, edit);
 
-function localDispatchActivity(run) {
+export function localDispatchActivity(run) {
   if (run.removedAt) return [];
   const pending = run.agents.flatMap(agent => (agent.creations || [])
     .filter(creation => creation.status === 'creating')

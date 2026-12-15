@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 #[path = "mail_groups.rs"]
 mod groups;
+#[path = "mail_page.rs"]
+mod page;
 pub(super) use groups::{belongs,coordinator};
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
@@ -133,11 +135,10 @@ fn inbox(db: &Connection, auth: Authority<'_>, args: &Value) -> Result<String> {
     }
 }
 
-fn view(db: &Connection, recipient: &str, message_id: Option<&str>) -> Result<Option<Value>> {
+fn view(db: &Connection, recipient: &str, message_id: &str) -> Result<Option<Value>> {
     let raw = db.query_row(
         "SELECT message,read_at,ack_at,wake FROM mail_inbox
-         WHERE recipient=?1 AND ((?2 IS NULL AND read_at IS NULL) OR id=?2)
-         ORDER BY seq LIMIT 1",
+         WHERE recipient=?1 AND id=?2",
         params![recipient,message_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<u64>>(1)?,r.get::<_,Option<u64>>(2)?,r.get::<_,Option<String>>(3)?)),
     ).optional()?;
     raw.map(|(raw, read, ack, wake)| {
@@ -149,19 +150,11 @@ fn view(db: &Connection, recipient: &str, message_id: Option<&str>) -> Result<Op
     }).transpose()
 }
 
-fn receipt(action: &str, key: &str, operation: &Value) -> Value {
+fn receipt(action: &str, operation: &Value) -> Value {
     let mut outcome = crate::contract::mcp_operation_row(operation);
     outcome["operation_id"] = operation["id"].clone();
     outcome["operation"] = json!(action);
-    outcome["next_call"] = json!({"name":"ra_read","arguments":{"action":"operation_status",
-        "params":{"action":action,"client_request_id":key}}});
     outcome
-}
-
-fn next_wait(args: &Value, version: &str) -> Value {
-    let mut params = json!({"if_version":version,"wait_ms":25000});
-    if let Some(address) = string(args,"mailbox") { params["mailbox"] = json!(address); }
-    json!({"name":"ra_read","arguments":{"action":"mail_wait","params":params}})
 }
 
 impl Ledger {
@@ -172,12 +165,10 @@ impl Ledger {
             return Err(Error::invalid("invalid_args"));
         }
         if matches!(auth.action,"mail_wait"|"mail_peek") {
-            let address = inbox(&self.db,auth,args)?;
-            let message = view(&self.db,&address,None)?;
-            let version = hash(&json!([address,message]));
-            let unchanged = args["if_version"] == version.as_str();
-            let mut outcome = json!({"version":version,"unchanged":unchanged,"next_call":next_wait(args,&version)});
-            if !unchanged { outcome["message"] = json!(message); }
+            let tx = self.db.transaction()?;
+            let address = inbox(&tx,auth,args)?;
+            let outcome = page::peek(&tx,&address,args)?;
+            tx.commit()?;
             return Ok(outcome);
         }
         if auth.action == "mail_status" {
@@ -191,7 +182,7 @@ impl Ledger {
             if operation["name"] != action {
                 return Err(Error::invalid("operation_not_found"));
             }
-            return Ok(receipt(action,key,&operation));
+            return Ok(receipt(action,&operation));
         }
         let key = request_key(args)?;
         let receipt_key = binding_id(auth,auth.action,key);
@@ -206,7 +197,7 @@ impl Ledger {
                 return Err(Error::invalid("operation_id_conflict"));
             }
             let operation = row_operation(&tx,auth,required(&saved,"id")?)?;
-            return Ok(receipt(auth.action,key,&operation));
+            return Ok(receipt(auth.action,&operation));
         }
         let id = Uuid::new_v4().to_string();
         let address = inbox(&tx,auth,args)?;
@@ -220,7 +211,7 @@ impl Ledger {
                     (Some(to),None) if to.starts_with("work:") || to.starts_with("node:") => to.to_owned(),
                     (Some(to),None) => task_recipient(&tx,auth,to)?,
                     (None,Some(reply_id)) => {
-                        let original = view(&tx,&address,Some(reply_id))?.ok_or(Error::invalid("mail_not_found"))?;
+                        let original = view(&tx,&address,reply_id)?.ok_or(Error::invalid("mail_not_found"))?;
                         let sender = required(&original,"from")?;
                         if sender == "ra" { return Err(Error::invalid("mailbox_not_found")); }
                         sender.to_owned()
@@ -234,27 +225,19 @@ impl Ledger {
                     insert(&tx,&id,&to,&address,kind,body)?
                 }
             }
-            "mail_read" if args["peek"] == true => json!(view(&tx,&address,None)?),
-            "mail_read" | "mail_ack" => {
-                let current = view(&tx,&address,string(args,"message_id"))?;
-                match current {
-                    None if auth.action == "mail_read" => Value::Null,
-                    None => return Err(Error::invalid("mail_not_found")),
-                    Some(message) => {
-                        let message_id = required(&message,"message_id")?;
-                        let at = timestamp();
-                        tx.execute("UPDATE mail_inbox SET read_at=coalesce(read_at,?2),
-                            ack_at=CASE WHEN ?3 THEN coalesce(ack_at,?2) ELSE ack_at END WHERE id=?1",
-                            params![message_id,at,auth.action=="mail_ack"])?;
-                        json!(view(&tx,&address,Some(message_id))?)
-                    }
-                }
-            }
+            "mail_read" => page::read(&tx,&address,args)?,
+            "mail_ack" => page::ack(&tx,&address,args)?,
             _ => return Err(Error::invalid("unsupported_method")),
         };
         let at = timestamp();
         let mut operation = json!({"id":id,"name":auth.action,"state":"COMPLETED","result":result,
             "at":at,"completedAt":at,"device":auth.device_id,"controller_client":auth.principal_id,"hash":digest});
+        if auth.action != "mail_send" {
+            operation["unread_count"] = match operation["result"]["unread_count"].as_u64() {
+                Some(n) => json!(n),
+                None => json!(page::count(&tx,&address)?),
+            };
+        }
         if let Some(owner) = auth.operation_owner() {
             operation["operation_owner"] = json!(owner);
         }
@@ -265,7 +248,7 @@ impl Ledger {
             params![id,auth.device_id,operation.to_string()])?;
         tx.execute("INSERT INTO request_keys VALUES (?1,?2)",
             params![receipt_key,request_binding(&id,&digest,args).to_string()])?;
-        let outcome = receipt(auth.action,key,&operation);
+        let outcome = receipt(auth.action,&operation);
         tx.commit()?;
         Ok(outcome)
     }

@@ -1,10 +1,10 @@
-import { TASK_TERMINALS } from '../integrations/ra-mcp/events.mjs';
+import { FUSION_MAIN_TERMINAL, TASK_TERMINALS } from '../integrations/ra-mcp/events.mjs';
 import { retiredAction, pendingCallback, callbackDelivery } from '../integrations/ra-mcp/action-guidance.mjs';
-import { expandSessionId } from '../integrations/ra-mcp/session-id.mjs';
+import { expandSessionId, projectSessionId } from '../integrations/ra-mcp/session-id.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
 import { recentFeedbackContext, rememberFeedbackContext } from '../core/mcp.mjs';
 import { FUSION_STATUS_WAIT_MS } from '../fusion/contract.mjs';
-import { hubToolDefinitions as relayForwardingDefinitions, describeActions, delegatedWrite, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, isReceiptAction, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
+import { hubToolDefinitions as relayForwardingDefinitions, describeActions, delegatedWrite, normalizeOperation, fieldFeedback, forwardedParameterFailure, hasControl, hasRead, isReceiptAction, needsPathIdentity, unexpectedFields } from '../integrations/ra-mcp/compact.mjs';
 import { declaredSessionAddress, needsSessionWindow } from '../integrations/ra-mcp/schemas.mjs';
 import { RESOURCE_QUERY_TIMEOUT_MS } from '../integrations/ra-mcp/cluster-overview.mjs';
 import { hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, matchRoutedSubmitReceipt, routedSubmitLookup,
@@ -48,6 +48,22 @@ function generatedOperationId(result, action) {
   if (receipt?.operation === action && validOperationId(receipt.operation_id)) return receipt.operation_id;
 }
 
+// Native trigger filters and pull subscriptions belong to different tools.
+// Only the latter is an RD action. Replay the same request after a lost reply.
+function terminalSubscription(target, task_id, run_id, canSubscribe) {
+  const events = run_id ? [FUSION_MAIN_TERMINAL] : TASK_TERMINALS;
+  const filter = { target, task_id, ...(run_id && { run_id }), replay: 'retained' };
+  return { ...pendingCallback,
+    ...(canSubscribe && { [run_id ? 'main_terminal_subscription' : 'terminal_subscription']: {
+      name: 'ra_control', arguments: { action: 'update_event_subscription', target,
+        params: { op: 'subscribe', task_id, terminal_only: true, ...(run_id && { run_id }), replay: 'retained',
+          client_request_id: 'watch-' + hubDigest(JSON.stringify([target, task_id, run_id, 'terminal'])) } },
+    } }),
+    host_subscription: { tool: 'subscribe_to_events', run_in_current_thread: true,
+      triggers: events.map(event => ({ event, params: filter })) },
+  };
+}
+
 function boundedObservation(action, params) {
   if (action !== 'fusion_status' || !Number.isSafeInteger(params?.wait_ms) || params.wait_ms <= FUSION_STATUS_WAIT_MS)
     return params;
@@ -57,6 +73,17 @@ function boundedObservation(action, params) {
 function withRecoveryTarget(result, computer_id, describe = false) {
   const payload = toolPayload(result);
   let changed = false;
+  // Receipts must use the same routable Hub identity on initial dispatch and replay.
+  if (payload?.operation_id && payload.computer_id && payload.computer_id !== computer_id) {
+    payload.computer_id = computer_id;
+    changed = true;
+  }
+  // A Relay's local ID can differ from its Hub pairing ID. Return selectors
+  // that can be passed back through this connection without manual decoding.
+  if (Array.isArray(payload?.sessions)) {
+    payload.sessions = payload.sessions.map(row => projectSessionId(computer_id, row));
+    changed = true;
+  }
   function route(row) {
     if (Array.isArray(row)) return row.forEach(route);
     const { next_call: next } = row ?? {};
@@ -293,7 +320,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       ticketIntent = identity.ticket_intent;
     }
     const pathIdentity = !reading && !isDelegated && !invalidWrite && needsPathIdentity(action, params);
-    if (!reading) params = declaredSessionAddress(action, params);
+    if (!reading) params = declaredSessionAddress(action, normalizeOperation(action, params));
     const windowLookup = !reading && !isDelegated && !invalidWrite && needsSessionWindow(action, params);
     const existing = pathIdentity || windowLookup ? await store.findOperation(computer, receiptClient, action, undefined, request) : undefined;
     if (existing && pathIdentity && action === 'set_session_setting' && input.window_id) {
@@ -458,23 +485,29 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     const workId = submission?.work_id ?? (params.work_id && works.find(row => row?.id === params.work_id)?.id);
     const indexed = [result?.task_id, ...(Array.isArray(result?.tasks) ? result.tasks.map(task => task?.task_id) : []),
       ...[fusion?.work_id, fusion?.run_id, ...runs.map(run => run?.run_id), ...works.map(row => row?.id)].filter(validOperationId)];
-    void Promise.resolve().then(() => indexTasks(indexed, computer)).catch(() => {});
+    // Route references through the existing durable index. Index before returning an ID:
+    // the very next request may use it without a node selector.
+    const sourceAction = action === 'operation_status' ? result?.operation : action;
+    const ref = sourceAction === 'lease_file' ? result?.result?.lease_id
+      : ['gate_create', 'gate_status', 'gate_resolve'].includes(sourceAction)
+        ? result?.result?.gate_id ?? result?.gate_id : undefined;
+    if (validOperationId(ref)) indexed.push((sourceAction === 'lease_file' ? 'lease:' : 'gate:') + ref);
+    if (ref) {
+      // A missing index must not turn a committed write into an apparent failure.
+      try { await indexTasks(indexed, computer); } catch {}
+    } else void Promise.resolve().then(() => indexTasks(indexed, computer)).catch(() => {});
     const deniedAfterJournal = authorizationFailure(true);
     if (deniedAfterJournal) return deniedAfterJournal;
     if (unapplied) return withRecoveryTarget(packet({ ...result, state: 'FAILED', preflight_rejected: true }), computer);
     let projected = response.result;
+    const canSubscribe = actorPolicy.scope === 'control' && hasControl(access.scope);
     if (!fromPeer && ['submit_task', 'retry_task'].includes(action === 'operation_status' ? result?.operation : action)
-        && result?.task_id && !result.unchanged)
-      projected = packet({ ...result, ...pendingCallback, terminal_subscription: {
-        events: TASK_TERMINALS, params: { target: computer, task_id: result.task_id, replay: 'retained' },
-      } });
+        && result?.task_id && !result.unchanged && !result.error)
+      projected = packet({ ...result, ...terminalSubscription(computer, result.task_id, undefined, canSubscribe) });
     if (validOperationId(workId) && validOperationId(fusion?.run_id)) projected = packet({ ...result,
-      ...pendingCallback,
-      ...(!result.next_call && !result.result?.next_call && { next_call: { name: 'ra_read', arguments: {
+      ...(!fromPeer && terminalSubscription(computer, workId, fusion.run_id, canSubscribe)),
+      ...(submission && !result.next_call && !result.result?.next_call && { next_call: { name: 'ra_read', arguments: {
         action: 'fusion_status', params: { work_id: workId, wait_ms: FUSION_STATUS_WAIT_MS } } } }),
-      main_terminal_subscription: { event: 'fusion.main_terminal',
-        params: { target: computer, task_id: workId, run_id: fusion.run_id, replay: 'retained' },
-        run_in_current_thread: true },
     });
     if (action === 'run_command' && params.detail === true && result?.result) projected = packet({ ...result,
       hub_timing: { dispatch_ms: Math.round(performance.now() - started), initial_forwarding_ms: forwardingMs },
@@ -595,6 +628,12 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (nativeWrites.includes(action) && actor.scope !== 'control')
       return packet({ error: 'scope_required', required_scope: 'ra:control',
         hint: 'Use an existing control authorization or ask the owner to grant ra:control.' });
+    const mailbox = Object.hasOwn(mailboxContracts, action);
+    const notices = Object.hasOwn(channelNoticeContracts, action);
+    if ((mailbox || notices) && (target !== undefined || Object.hasOwn(params, 'target')))
+      return packet({ error: 'invalid_args', fields: ['target'], field_scope: target !== undefined ? 'arguments' : 'params',
+        hint: 'Hub-wide communication. Omit target from both arguments and params. Keep the same request and session keys.',
+        next_call: describeCall(action) });
     const nativeFailure = hubNativeParameterFailure(action, params);
     if (nativeFailure) {
       if (['list_agent_sessions', 'pull_channel_notices'].includes(action) && params.agent_id === undefined
@@ -614,14 +653,14 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         return packet({ ...nativeFailure, hint: 'Put the subscription target beside action and params.',
           ...(next_call && { next_call }) });
       }
-      return packet({ ...nativeFailure, next_call: describeCall(action) });
+      const hint = mailbox && nativeFailure.fields?.includes('session_key')
+        ? 'Use your original private session_key (64 lowercase hex characters). Generate 32 random bytes only for a new agent.' : undefined;
+      return packet({ ...nativeFailure, ...(hint && { hint }), next_call: describeCall(action) });
     }
-    if (Object.hasOwn(channelNoticeContracts, action)) {
-      if (target !== undefined) return packet({ error: 'invalid_args', fields: ['target'], field_scope: 'arguments' });
+    if (notices) {
       return dispatchChannelNotice({ store, events, nodeAccess, actor, action, params, authorized: options.authorized });
     }
-    if (Object.hasOwn(mailboxContracts, action)) {
-      if (target !== undefined) return packet({ error: 'invalid_args', fields: ['target'], field_scope: 'arguments' });
+    if (mailbox) {
       if (name === 'ra_control' && (!hasControl(access.scope) || actor.scope === 'read'))
         return packet({ error: 'scope_required', required_scope: 'ra:control' });
       return dispatchAgentMailbox(actor, action, params, options);
@@ -644,7 +683,9 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (failure) return failure;
     }
     params = session.params;
-    if (action === 'list_nodes') {
+    const clusterDevices = action === 'list_devices' && !selected;
+    if (clusterDevices && Object.keys(params).length) return forwardedParameterFailure(action, params) ?? packet({ error: 'invalid_args' });
+    if (action === 'list_nodes' || clusterDevices) {
       const subset = selected ? [selected] : params.targets?.map(value => store.resolve(value));
       if (subset?.includes(undefined)) return targetFailure(actor, 'unknown_target');
       const views = nodeViews(actor, params.detail === true || Boolean(subset), subset);
@@ -656,6 +697,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       const directory = await resolveDirectory(views, params, access, options);
       if (!options.authorized()) return packet({ error: 'authentication_required' });
       return packet({ ...directoryResult(directory, detailed),
+        ...(clusterDevices && { hint: 'Use list_nodes for the cluster. list_devices with target shows one paired Relay.' }),
         ...(detailed && { hub_build: await observeMcpServerBuild() }) });
     }
     if (action === 'hub_manage') {
@@ -688,7 +730,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         if (op === 'ack' && (!Number.isSafeInteger(cursor) || cursor < 0))
           return packet({ error: 'invalid_args', fields: ['cursor'] });
         const intent=stableOrder(op==='subscribe'
-          ? {op,target:node?.id,tasks:[...new Set(tasks)].sort(),replay}
+          ? {op,target:node?.id,tasks:[...new Set(tasks)].sort(),replay,
+            ...(params.terminal_only && {terminal_only:true,...(params.run_id && {run_id:params.run_id})})}
           : {op,id:params.id,...(op==='ack'&&{cursor})});
         try {
           const result=await control.mutateSubscription(actor.id,request,intent);
@@ -713,6 +756,9 @@ export function createHubRouter(store, connection, changed = () => {}, authority
           const task = event.data.task_id, owner = event.data.hub_event_owner;
           if ((row.computer_id && row.computer_id !== event.computer_id) || (row.tasks.length && !row.tasks.includes(task)))
             return false;
+          if (row.terminal_only && (row.run_id
+            ? event.data.name !== FUSION_MAIN_TERMINAL || event.data.run_id !== row.run_id
+            : !TASK_TERMINALS.includes(event.data.name))) return false;
           const legacyOwner = task && owner === undefined && actor.role !== 'owner'
             ? await store.ownsTask(event.computer_id, receiptOwner(actor), task) : false;
           return currentPolicy(event)
@@ -722,6 +768,12 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (page.error) return packet(page);
       if (page.truncated) return packet({ ...page, hint: 'Event history gap. Check tracked IDs with get_task or fusion_status before ACK.' });
       const last = page.events.at(-1);
+      if (last?.data.name === FUSION_MAIN_TERMINAL && validOperationId(last.data.task_id)
+          && validOperationId(last.data.run_id)
+          && page.events.every(e => e.computer_id === last.computer_id && e.data.task_id === last.data.task_id))
+        return packet({ ...page, next_call: { name: 'ra_read', arguments: {
+          action: 'fusion_status', target: last.computer_id, params: { work_id: last.data.task_id, run_id: last.data.run_id },
+        } } });
       if (last && TASK_TERMINALS.includes(last.data.name) && !last.data.run_id && validOperationId(last.data.task_id)
         && page.events.every(e => e.computer_id === last.computer_id && e.data.task_id === last.data.task_id))
         return packet({ ...page, next_call: { name: 'ra_read', arguments: {
@@ -761,7 +813,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
                 : dispatchable ? capacity.remaining_slots : null };
           });
         }
-        return { computer_id, alias, online, ...data, ...(timeout.aborted && { error: 'timeout' }),
+        return { ...data, computer_id, alias, online, ...(timeout.aborted && { error: 'timeout' }),
           ...(next_cursor && { next_call: { name, arguments: { action, target: computer_id, params: { ...filter, cursor: next_cursor } } } }) };
       }));
       if (!options.authorized()) return packet({ error: 'authentication_required' });
@@ -781,6 +833,10 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     const fusionRef = ['fusion_status', 'fusion_submit', 'fusion_update', 'gate_create', 'gate_status'].includes(action) && (params.work_id ?? params.run_id);
     if (typeof taskId === 'string' || !selected && validOperationId(fusionRef))
       routed = (await store.taskTargets(taskId || fusionRef)).map(row => row.computer_id);
+    const resourceRef = action === 'release_file' && validOperationId(params.lease_id) ? 'lease:' + params.lease_id
+      : (action === 'gate_status' || action === 'gate_resolve') && validOperationId(params.gate_id)
+        ? 'gate:' + params.gate_id : undefined;
+    if (!selected && resourceRef) routed = (await store.taskTargets(resourceRef)).map(row => row.computer_id);
     if (action === 'mail_status' && validHubRequestId(params.client_request_id)) {
       const routes = await store.routeReceipt(receiptOwner(actor), params.write_action, undefined, params.client_request_id);
       routed = routes.filter(row => !row.ticket_required).map(row => row.computer_id);
@@ -836,7 +892,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       const invalid = forwardedParameterFailure(action, params);
       if (invalid) return invalid;
     }
-    if (!computer_id && (action === 'operation_status' || taskId || fusionRef))
+    if (!computer_id && (action === 'operation_status' || taskId || fusionRef || resourceRef))
       return packet({ error: 'target_required', hint: 'Supply the original target. This reference could not be routed by the Hub.', next_call: listNodesCall });
     if (!computer_id) return packet({ error: 'target_required', hint: 'Select a target from list_nodes.',
       next_call: listNodesCall });

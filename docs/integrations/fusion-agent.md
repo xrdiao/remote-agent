@@ -21,7 +21,11 @@ Fusion 使用 RD MCP 的 `rd_read` 和 `rd_control`。提交目标、工作区�
 
 项目级提交的 `app` 是硬选择，`preferred_app` 是软偏好。省略 `app` 时先复用匹配的已绑定主会话，再从就绪且支持所需模型与强度的主控选择。原 `run_id` 或 `work_id` 继续使用原绑定。工作项消息的 `receipt` 分别报告 `stored`、`delivered` 和 `read`，原生受理仅确认投递。
 
-提交回执确认入队。当前工作以 `works[].status=completed` 及该轮 `delivery` 为准。续做期间可能仍能看到上次交付。状态读取可用 `wait_ms` 等交付、阻塞或交互，单次上限 25 秒，触发条件后立即返回。到时仍在运行，可继续对同一 `work_id` 等待。用 `detail=true` 读原生 Attempt、工具调用和验收证据。需要恢复提交回执时，查询 `operation_status` 并沿用原请求键。遇到 `UNKNOWN`，用 `op=reconcile` 核对原生证据，证据不足时保留原 Attempt。
+提交回执确认入队。当前工作以 `works[].status=completed` 及该轮 `delivery` 为准。续做期间上次交付列在 `previous_delivery`。指定 `work_id` 后，`status` 和 `work_status` 都表示当前工作项，`run_status` 是可复用的工作台状态。单独停止工作项时，工作台仍可处于 `waiting`。
+
+主控已成功结束、没有在途工作且未交付时，`wait_ms` 会提前返回 `awaiting_delivery`。检查 `works[0].main_result.output` 和实际产物，预览截断时用 `detail=true`。若仍需正式交付，用原 `work_id` 和新请求键调用 `fusion_submit`，明确需要核验和交付的内容。`fusion_update(op=reconcile)` 可以同时带 `run_id` 和 `work_id`，只核对该工作项的现有尝试，不会代替主控交付，也不会重新派发。
+
+状态读取可用 `wait_ms` 等交付、阻塞或交互，单次上限 25 秒，触发条件后立即返回。到时仍在运行，可继续对同一 `work_id` 等待。用 `detail=true` 读原生 Attempt、工具调用和验收证据。需要恢复提交回执时，查询 `operation_status` 并沿用原请求键。遇到 `UNKNOWN`，用 `op=reconcile` 核对原生证据，证据不足时保留原 Attempt。
 
 PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理事项和最终交付。具备控制权限的 Agent 可用 MCP 处理待办。
 
@@ -42,7 +46,7 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 ## 实际能力边界
 
-本地 Fusion Worker 按宿主和软件使用独立席位池。`fusionWorkerConcurrency` 配置每种软件的 Worker 并发上限，默认 3。普通 MCP/PWA 的席位独立计算。Fusion 主控按 `runId` 串行，同一轮可用 `wake=inline` 等待 Worker。主控只登记真实原生会话占用，同一 `session:<threadId>` 在普通任务、主控和 Worker 之间保持互斥。显式 `ask` 和原生沙箱继续生效。
+本地 Fusion Worker 按宿主和软件使用独立席位池。`fusion_status` 不指定工作项或工作台时，优先列出占用本机 Worker 的工作台。`worker_pools[].host_in_use` 是整机共用的实际占用，`listed_in_use` 是当前列表能看到的占用。列表受调用身份、工作区、项目筛选和分页范围限制。`runs[].occupied_workers` 可定位自己有权读取的工作项，列表为空时不能据此释放其他工作台的席位。`fusionWorkerConcurrency` 配置每种软件的 Worker 并发上限，默认 3。普通 MCP/PWA 的席位独立计算。Fusion 主控按 `runId` 串行，同一轮可用 `wake=inline` 等待 Worker。主控只登记真实原生会话占用，同一 `session:<threadId>` 在普通任务、主控和 Worker 之间保持互斥。显式 `ask` 和原生沙箱继续生效。
 
 调用 `list_nodes` 按应用、在线状态、有效访问或执行能力筛选目标。节点目录提供有时间戳的缓存观测。需要实际软件状态、模型和思考强度时，只对选中的节点调用 `list_app_capabilities`，传 `app`，按需增加 `detail:true` 和 `include_models:true`。其中 `dispatch.fusion_workers` 描述本地 Fusion Worker 池，远端 Worker 使用目标 Core 的普通席位。
 

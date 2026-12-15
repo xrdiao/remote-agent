@@ -21,7 +21,7 @@ const contract = (description, properties, required, examples, conditions = {}) 
   description, inputSchema: { type: 'object', additionalProperties: false, properties, required, ...conditions }, examples,
 });
 export const mailboxContracts = {
-  register_agent: contract('Opt in a communication session with a self-declared computer_id, app and name. Mailbox creation requires an explicit registration. Renew or recover with the original session_key and a fresh client_request_id, including after the 30-minute active window. Explicit retirement requires update_agent to reactivate.',
+  register_agent: contract('Register an independent Hub inbox without target. Generate a private session_key once (32 random bytes as 64 lowercase hex characters). First registration requires computer_id from list_nodes, app and name. They are self-declared. Renew or recover with the original session_key and a fresh client_request_id, including after the 30-minute active window. Explicit retirement requires update_agent to reactivate.',
     { session_key, client_request_id, computer_id: { type: 'string', pattern: '^[0-9a-f]{16}$' },
       app: text(80), name: text(100), native_session_id: { ...sessionIdSchema,
         description: 'Optional self-declared graph association. Grants no native execution authority.' } },
@@ -106,10 +106,13 @@ export function createAgentMailboxDispatch(store, events, notify) {
         return hubPacket({ ...result, agents: result.agents.map(agent => ({ ...agent, identity_source: 'self_declared' })) });
       return hubPacket(result);
     } catch (error) {
-      if (error.message === 'agent_registration_fields_required') return hubPacket({ error: error.message,
-        fields: ['computer_id', 'app', 'name'].filter(field => input[field] === undefined),
-        hint: 'A first registration needs computer_id, app and name. Those fields describe the caller and do not attest where it runs. Use only your own registered session_key for recovery.',
-      });
+      if (error.message === 'agent_registration_fields_required') {
+        const fields = ['computer_id', 'app', 'name'].filter(field => input[field] === undefined);
+        return hubPacket({ error: error.message, fields, missing_fields: fields, field_scope: 'params',
+          ...(!input.computer_id && { next_call: { name: 'ra_read', arguments: { action: 'list_nodes' } } }),
+          hint: 'A first registration needs computer_id, app and name. They are self-declared. Use your original session_key for recovery.',
+        });
+      }
       return hubPacket({ error: /^[a-z_]+$/.test(error.message) ? error.message : 'hub_storage_error' });
     }
   };

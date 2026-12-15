@@ -7,8 +7,11 @@
 
 ## 已并入 v625
 
-- Core 邮箱、原生唤醒、派发恢复、决策门、健康升级、隔离合入和权限回执。整合了 PWA 首轮审批及会话恢复、微信通道路由、签名传输和 Feedback 各修复。见 [编排验收](docs/repair/agent-orchestration.md)、[微信和 PWA 核验](docs/repair/weixin-pwa-audit-20261212.md) 与 [Feedback 目录](docs/README.md)。
-- 回归 782、契约 169、Rust 21，静态和差分检查通过。配对浏览器对 v625 资源完成签名与缓存核验。旧 v624 现场记录见 [v624 发布](docs/repair/v624-live-release.md)。
+- 已上线内容见 [编排验收](docs/repair/agent-orchestration.md)、[微信和 PWA 核验](docs/repair/weixin-pwa-audit-20261212.md) 及 [v624 现场记录](docs/repair/v624-live-release.md)。
+
+## dev 候选
+
+- [v627 后的实际工作流复验](docs/repair/agent-ux-v627.md) 覆盖桌面、Fusion 交付、信箱、终态订阅、会话与门禁路由、文件锁回执。[桌面实测](docs/repair/desktop-flow-v627.md) 新增跨应用切换、弹窗接续、鼠标接管与关闭核对。仅 dev 隔离验证，未切版。
 
 ## 内部试用
 

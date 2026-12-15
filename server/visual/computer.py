@@ -69,22 +69,91 @@ class X11:
     def focus(self):
         window = c.c_ulong()
         self.x.XGetInputFocus(self.d, c.byref(window), c.byref(c.c_int()))
+        if window.value == 1:  # PointerRoot, common on desktops without a window manager
+            window = self.pointer()[1]
         return window.value
 
+    def client_window(self):
+        # GTK can give X input focus to a 1×1 proxy under the real client.
+        # Follow only its ancestors; an unrelated active-window hint is unsafe.
+        window = self.focus()
+        for _ in range(12):
+            if window <= 1 or window == self.root.value:
+                return None
+            parent = c.c_ulong()
+            args = [c.c_int() for _ in range(6)]
+            if not self.x.XGetGeometry(self.d, c.c_ulong(window), c.byref(parent), *map(c.byref, args)):
+                return None
+            x, y, width, height = args[:4]
+            if width.value > 1 and height.value > 1:
+                if not self.x.XTranslateCoordinates(self.d, c.c_ulong(window), self.root, 0, 0,
+                                                    c.byref(x), c.byref(y), c.byref(parent)):
+                    return None
+                return window, (x.value, y.value, width.value, height.value)
+            children = c.c_void_p()
+            if not self.x.XQueryTree(self.d, c.c_ulong(window), c.byref(c.c_ulong()), c.byref(parent),
+                                     c.byref(children), c.byref(c.c_uint())):
+                return None
+            if children:
+                self.x.XFree(children)
+            window = parent.value
+
     def bounds(self):
-        focus = self.focus()
-        if focus <= 1:
-            return None
-        window = c.c_ulong(focus)
-        parent = c.c_ulong()
-        args = [c.c_int() for _ in range(6)]
-        if not self.x.XGetGeometry(self.d, window, c.byref(parent), *map(c.byref, args)):
-            return None
-        x, y, width, height = args[:4]
-        if not self.x.XTranslateCoordinates(self.d, window, self.root, 0, 0,
-                                            c.byref(x), c.byref(y), c.byref(parent)):
-            return None
-        return x.value, y.value, width.value, height.value
+        client = self.client_window()
+        return client and client[1]
+
+    def active_id(self):
+        client = self.client_window()
+        return client and client[0]
+
+    def title(self, handle=None):
+        handle = handle or self.active_id()
+        if not handle:
+            return ''
+        # _NET_WM_NAME carries UTF-8 even when the legacy WM_NAME is COMPOUND_TEXT.
+        prop = c.c_void_p()
+        count = c.c_ulong()
+        atom = self.x.XInternAtom(self.d, b'_NET_WM_NAME', True)
+        if atom and self.x.XGetWindowProperty(self.d, c.c_ulong(handle), atom, 0, 256, False, 0,
+                c.byref(c.c_ulong()), c.byref(c.c_int()), c.byref(count), c.byref(c.c_ulong()), c.byref(prop)) == 0 and prop:
+            try:
+                if count.value:
+                    return c.string_at(prop, count.value).decode('utf-8', 'replace')[:121]
+            finally:
+                self.x.XFree(prop)
+        name = c.c_char_p()
+        if self.x.XFetchName(self.d, c.c_ulong(handle), c.byref(name)) and name:
+            try:
+                return name.value.decode('utf-8', 'replace')[:121]
+            finally:
+                self.x.XFree(name)
+        return ''
+
+    def windows(self):
+        require(self.typer, 'window_unavailable')
+        result = subprocess.run([self.typer, 'search', '--onlyvisible', '--maxdepth', '2', '--name', '.'],
+                                capture_output=True, timeout=1)
+        for value in result.stdout.splitlines()[:128]:
+            handle = int(value)
+            title = self.title(handle)
+            if title:
+                yield handle, title
+
+    def watch_close(self):
+        handle = self.active_id()
+        require(handle, 'no_window')
+        # Listen before the click, so even an immediate close cannot be missed.
+        # Losing focus or being obscured is not proof of destruction.
+        event = (c.c_long * 24)()
+        self.x.XSelectInput(self.d, c.c_ulong(handle), 1 << 17)  # StructureNotifyMask
+        self.sync()
+        return lambda: self.x.XCheckTypedWindowEvent(self.d, c.c_ulong(handle), 17, c.byref(event))  # DestroyNotify
+
+    def foreground(self, handle):
+        # Respect the window manager when present. Xvfb can have no WM.
+        wm = self.x.XInternAtom(self.d, ('WM_S%d' % self.index).encode(), True)
+        args = ['windowactivate'] if wm and self.x.XGetSelectionOwner(self.d, wm) else ['windowraise', str(handle), 'windowfocus']
+        subprocess.run([self.typer, *args, str(handle)], capture_output=True, timeout=1)
 
     def controls(self):
         # libatspi can terminate the process on a missing bus. Probe it through
@@ -103,24 +172,38 @@ class X11:
                 address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
             bus.close_sync(None)
             self._bus_checked = True
-        import pyatspi as at
-        from gi.repository import Atspi
-        Atspi.set_timeout(150, 350)
-        stop = time.monotonic() + .45
-        desktop = at.Registry.getDesktop(0)
+        import gi
+        gi.require_version('Atspi', '2.0')
+        from gi.repository import Atspi as at
+        at.set_timeout(150, 350)
+        desktop = at.get_desktop(0)
         bounds = self.bounds()
         if not bounds:
             return
-        # Match the focused window, not an arbitrary application on the session bus.
-        for app in desktop:
-            if time.monotonic() >= stop:
+        stop = time.monotonic() + .45
+
+        def children(node, limit=240):
+            count = node.get_child_count()
+            if count > limit:
                 self.truncated = True
-                return
-            for frame in app:
-                if not frame.getState().contains(at.STATE_ACTIVE):
+            for i in range(min(count, limit)):
+                if time.monotonic() >= stop:
+                    self.truncated = True
+                    return
+                child = node.get_child_at_index(i)
+                if child:
+                    yield child
+
+        def rectangle(node):
+            box = node.get_extents(at.CoordType.SCREEN)
+            return box.x, box.y, box.width, box.height
+
+        # Match the focused window, not an arbitrary application on the session bus.
+        for app in children(desktop):
+            for frame in children(app):
+                if not frame.get_state_set().contains(at.StateType.ACTIVE):
                     continue
-                box = list(frame.queryComponent().getExtents(at.DESKTOP_COORDS))
-                if any(abs(x-y) > 12 for x, y in zip(bounds, box)):
+                if any(abs(x-y) > 12 for x, y in zip(bounds, rectangle(frame))):
                     continue
                 from collections import deque
                 pending = deque([frame])
@@ -128,32 +211,29 @@ class X11:
                 while pending and budget and time.monotonic() < stop:
                     node = pending.popleft()
                     budget -= 1
-                    if not node:
+                    states = node.get_state_set()
+                    if not states.contains(at.StateType.SHOWING):
                         continue
-                    states = node.getState()
-                    if not states.contains(at.STATE_SHOWING):
-                        continue
-                    role = node.getRoleName()
+                    role = node.get_role_name()
                     if role in ('push button', 'toggle button', 'radio button', 'check box', 'text',
                                 'entry', 'link', 'combo box', 'menu item', 'menu', 'page tab',
                                 'list item', 'label', 'static', 'switch', 'slider', 'spin button'):
-                        name = node.name
+                        name = node.get_name()
                         if name or role in ('entry', 'text'):
-                            rect = list(node.queryComponent().getExtents(at.DESKTOP_COORDS))
-                            enabled = role not in ('label', 'static') and states.contains(at.STATE_ENABLED)
-                            editable = role in ('text', 'entry') and states.contains(at.STATE_EDITABLE)
-                            yield role, name, rect, enabled, node, editable
-                    count = node.childCount
-                    if count > budget - len(pending):
-                        self.truncated = True
-                    for i in range(min(count, budget - len(pending))):
-                        pending.append(node[i])
+                            enabled = role not in ('label', 'static') and states.contains(at.StateType.ENABLED)
+                            editable = role in ('text', 'entry') and states.contains(at.StateType.EDITABLE)
+                            yield role, name, rectangle(node), enabled, node, editable
+                    pending.extend(children(node, budget - len(pending)))
                 self.truncated |= bool(pending)
                 return
 
-    def cursor(self):
+    def pointer(self):
         args = [c.c_ulong(), c.c_ulong()] + [c.c_int() for _ in range(5)]
         self.x.XQueryPointer(self.d, self.root, *map(c.byref, args))
+        return args
+
+    def cursor(self):
+        args = self.pointer()
         return args[2].value, args[3].value
 
     def grab(self):
@@ -255,6 +335,39 @@ class Windows:
         if self.u.GetWindowRect(HWND(hwnd or self.focus()), c.byref(rect)):
             return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
 
+    def active_id(self):
+        return self.focus()
+
+    def title(self, handle=None):
+        from ctypes.wintypes import HWND
+        text = c.create_unicode_buffer(122)
+        self.u.GetWindowTextW(HWND(handle or self.focus()), text, len(text))
+        return text.value
+
+    def windows(self):
+        from ctypes import wintypes as w
+        rows = []
+        @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def visit(hwnd, unused):
+            handle = w.HWND(hwnd)
+            if self.u.IsWindowVisible(handle) and not self.u.IsIconic(handle):
+                title = self.title(hwnd)
+                if title:
+                    rows.append((hwnd, title))
+            return len(rows) < 128
+        self.u.EnumWindows(visit, 0)
+        return rows
+
+    def watch_close(self):
+        from ctypes.wintypes import HWND
+        handle = self.active_id()
+        require(handle, 'no_window')
+        return lambda: not self.u.IsWindow(HWND(handle))
+
+    def foreground(self, handle):
+        from ctypes.wintypes import HWND
+        self.u.SetForegroundWindow(HWND(handle))
+
     def controls(self):
         from ctypes import wintypes as w
         rows = []
@@ -339,6 +452,52 @@ def fit(w, h, edge):
     return max(1, round(w*scale)), max(1, round(h*scale))
 
 
+def window_ref(b, req, handle, title):
+    key = [req['binding'], b.name, os.getenv('DISPLAY'), handle, title]
+    return digest(json.dumps(key).encode())[:16]
+
+
+def window_list(b, req):
+    active = b.active_id()
+    rows = []
+    for handle, title in b.windows():
+        row = {'title': title[:120], 'ref': window_ref(b, req, handle, title)}
+        if handle == active:
+            row['active'] = True
+        rows.append((handle, row))
+    return rows
+
+
+def window_info(b, req, screen):
+    if req.get('view') == 'active' and not req.get('region'):
+        title = b.title()
+        if title:
+            screen['window_title'] = title[:120]
+    if req.get('windows'):
+        try:
+            rows = [row for _, row in window_list(b, req)]
+            rows.sort(key=lambda row: not row.get('active'))
+            screen['windows'] = rows[:32]
+            if len(rows) > 32:
+                screen['more_windows'] = True
+        except (DesktopError, OSError, subprocess.SubprocessError):
+            screen['windows_status'] = 'unavailable'
+
+
+def await_window(b, req, edge, step, pointer, handle=None):
+    deadline = time.monotonic() + step.get('timeout_ms', 800 if handle else 1500)/1000
+    while True:
+        require(b.cursor() == pointer, 'user_interrupted')
+        current = b.active_id()
+        if current and (current == handle if handle else b.title(current) == step['title']):
+            geom, screen = viewport(b, req, edge)
+            if current == b.active_id() and (handle or b.title(current) == step['title']):
+                return geom, screen
+        left = deadline - time.monotonic()
+        require(left > 0, 'window_timeout')
+        time.sleep(min(.025, left))
+
+
 def viewport(b, req, edge):
     desktop = b.geometry()
     left, top, w, h = desktop
@@ -393,6 +552,15 @@ def scan_controls(b, geom, screen):
                 continue
             name = name or ''
             row = {'role': role, 'name': name[:100], **pt}
+            if node is not None:
+                from gi.repository import Atspi as at
+                state = node.get_state_set()
+                if state.contains(at.StateType.FOCUSED):
+                    row['focused'] = True
+                if role in ('check box', 'toggle button', 'radio button', 'switch'):
+                    row['checked'] = state.contains(at.StateType.CHECKED)
+                if role in ('page tab', 'list item'):
+                    row['selected'] = state.contains(at.StateType.SELECTED)
             if len(name) > 100:
                 row['name_truncated'] = True
             if enabled and b.input:
@@ -419,17 +587,25 @@ def controls(b, geom, screen, label=None):
     return result
 
 
-def resolve(b, geom, screen, step):
+def resolve(b, geom, screen, step, scan=None, pointer=None):
     end = time.monotonic() + step.get('timeout_ms', 0)/1000
     while True:
-        rows, status = scan_controls(b, geom, screen)
+        if pointer is not None:
+            require(b.cursor() == pointer, 'user_interrupted')
+        rows, status = scan or scan_controls(b, geom, screen)
+        scan = None
         require(status != 'unavailable', 'elements_unavailable')
         if 'ref' in step:
             matches = [r for r in rows if r[0].get('ref') == step['ref']]
             require(matches, 'element_changed')
+            if step['action'] == 'fill':
+                require(matches[0][0].get('editable'), 'fill_unavailable')
         else:
             require(status != 'truncated', 'elements_incomplete')
-            matches = [r for r in rows if 'ref' in r[0] and r[3] == step['name']
+            if 'name' not in step:
+                require(step['action'] == 'fill' and screen.get('view') == 'active'
+                        and not screen.get('region'), 'field_selector_required')
+            matches = [r for r in rows if 'ref' in r[0] and ('name' not in step or r[3] == step['name'])
                        and ('role' not in step or r[0]['role'] == step['role'])]
             if step['action'] == 'fill':
                 matches = [r for r in matches if r[0].get('editable')]
@@ -446,10 +622,9 @@ def confirm_edit(node, expected):
     # Check only the field we just wrote. Never return its text or append it to a receipt.
     limit = time.monotonic() + .45
     try:
-        text = node.queryText()
         while True:
-            size = text.characterCount
-            if 0 < size <= 2048 and text.getText(0, size) == expected:
+            size = node.get_character_count()
+            if 0 < size <= 2048 and node.get_text(0, size) == expected:
                 return
             if time.monotonic() >= limit:
                 break
@@ -459,61 +634,117 @@ def confirm_edit(node, expected):
     raise DesktopError('computer_fill_unconfirmed')
 
 
+def focus_field(b, node):
+    from gi.repository import Atspi as at
+    window = b.focus()
+    try:
+        node.grab_focus()
+    except Exception:
+        raise DesktopError('computer_focus_unconfirmed')
+    end = time.monotonic()+.35
+    while True:
+        node.clear_cache()
+        state = node.get_state_set()
+        if state.contains(at.StateType.FOCUSED):
+            break
+        require(time.monotonic() < end, 'focus_unconfirmed')
+        time.sleep(.025)
+    require(window == b.focus() and state.contains(at.StateType.EDITABLE), 'focus_unconfirmed')
+
+
 def semantic_plan(b, target, step):
     row, node, (x, y), _ = target
     if step['action'] == 'fill':
         require(node is not None, 'fill_unavailable')
-        try:
-            editable = node.queryEditableText()
-        except (NotImplementedError, AttributeError):
-            editable = None
-        if editable is not None:
+        if node.get_editable_text_iface() is not None:
             def set_value():
-                require(editable.setTextContents(step['text']), 'fill_unconfirmed')
+                node.set_text_contents(step['text'])
                 confirm_edit(node, step['text'])
             return set_value
         # Some renderers only expose focus and keyboard input. Never type into an
         # unverified window or replay through a second path after an uncertain edit.
         require(not any(c in step['text'] for c in '\r\n\t'), 'fill_unavailable')
-        plan = b.prepare(step)
+        text = step['text']
+        if not text.isascii() and node.get_toolkit_name() == 'Chromium':
+            # AT-SPI exposes read-only Text on Chromium. Compose code points
+            # without mutating the X keymap or replacing the shared clipboard.
+            require(len(text) <= 256, 'text_limit')
+            compose = b.prepare({'action':'key', 'key':'ctrl+shift+u'})
+            plan = []
+            for char in text:
+                if char.isascii():
+                    plan.extend(b.prepare({'action':'type', 'text':char}))
+                else:
+                    plan.append(compose)
+                    plan.extend(b.prepare({'action':'type', 'text':format(ord(char), 'x')+' '}))
+        else:
+            plan = b.prepare(step)
         require(not isinstance(plan, str) or len(plan) <= 256, 'text_limit')
         select_all = b.prepare({'action':'key', 'key':'ctrl+a'})
         def replace():
-            import pyatspi as at
             window = b.focus()
-            try:
-                node.queryComponent().grabFocus()
-            except Exception:
-                raise DesktopError('computer_focus_unconfirmed')
-            end = time.monotonic()+.35
-            while not node.getState().contains(at.STATE_FOCUSED):
-                require(time.monotonic() < end, 'focus_unconfirmed')
-                time.sleep(.025)
-            require(window == b.focus() and node.getState().contains(at.STATE_EDITABLE), 'focus_unconfirmed')
+            focus_field(b, node)
             chord(b, select_all)
+            # Unicode typing runs over a separate X connection. Commit Ctrl+A on
+            # this connection first or the two clients can deliver in reverse.
+            b.sync()
+            require(window == b.focus(), 'input_unconfirmed')
             b.type_text(plan)
             b.sync()
             confirm_edit(node, step['text'])
         return replace
     if node is not None and 'name' in step and row['role'] in ('push button','toggle button','link'):
-        try:
-            api = node.queryAction()
-            for i in range(api.nActions):
-                if api.getName(i) in ('click','press','jump'):
-                    return lambda: require(api.doAction(i), 'input_unconfirmed')
-        except (NotImplementedError, AttributeError):
-            pass
+        if node.get_action_iface() is not None:
+            for i in range(node.get_n_actions()):
+                if node.get_action_name(i) in ('click','press','jump'):
+                    return lambda: require(node.do_action(i), 'input_unconfirmed')
     return lambda: perform(b, {'action':'click','x':x,'y':y}, None)
 
 
 
-def snapshot(b, req, edge):
-    from PIL import Image
+def observation_key(screen, rows):
+    # Ignore focus, hover and caret movement. These often arrive before the
+    # actual dialog content, updated toggle or new page.
+    return (screen['view_id'], [(r['role'], r['name'], r.get('checked'), r.get('selected'),
+                                'ref' in r) for r in rows])
+
+
+def follow_activation(b, req, edge, before):
+    # Only wait when the agent did not provide a stronger postcondition.
+    # Stay on the target machine and encode at most the final frame.
+    end = time.monotonic() + .55
+    while time.monotonic() < end:
+        try:
+            geom, screen = viewport(b, req, edge)
+            screen.update(controls(b, geom, screen))
+            useful = screen.get('elements') and not screen.get('elements_status')
+            if useful and observation_key(screen, screen['elements']) != before:
+                if viewport(b, req, edge)[1]['view_id'] != screen['view_id']:
+                    continue
+                if not screen.get('more_elements') and any('ref' in e for e in screen['elements']):
+                    window_info(b, req, screen)
+                    return {'screen':screen}
+                break
+            if screen.get('elements_status') == 'unavailable':
+                break
+        except DesktopError as error:
+            if str(error) != 'computer_no_window':
+                raise
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(.04, remaining))
+    return observe(b, req, edge)
+
+
+def snapshot(b, req, edge, probe=False):
     geom, screen = viewport(b, req, edge)
-    left, top, w, h = geom
     auto = req.get('image') == 'auto'
     if auto or req.get('elements') or req.get('wait_for'):
         screen.update(controls(b, geom, screen, req.get('wait_for')))
+    if probe:
+        require(viewport(b, req, edge)[1]['view_id'] == screen['view_id'], 'view_changed')
+        return screen, None
     if auto and not req.get('if_frame') and not (req.get('wait_ms') and not req.get('wait_for')):
         # A complete accessible answer needs no desktop pixels at all.
         useful = any('ref' in item or item['name'] == req.get('wait_for')
@@ -521,6 +752,12 @@ def snapshot(b, req, edge):
         if useful and not screen.get('elements_status') and not screen.get('more_elements'):
             require(viewport(b, req, edge)[1]['view_id'] == screen['view_id'], 'view_changed')
             return screen, None
+    return screen, pixels(b, req, edge, geom, screen)
+
+
+def pixels(b, req, edge, geom, screen):
+    from PIL import Image
+    left, top, w, h = geom
     dx, dy, dw, dh = b.geometry()
     img = b.grab()
     require(img.size == (dw, dh), 'view_changed')
@@ -534,7 +771,7 @@ def snapshot(b, req, edge):
     if cursor:
         screen['cursor'] = cursor
     screen['frame_id'] = digest(img.tobytes())
-    return screen, img
+    return img
 
 
 def observe(b, req, edge, baseline=None):
@@ -544,7 +781,13 @@ def observe(b, req, edge, baseline=None):
     limit = start + timeout/1000
     previous = baseline or req.get('if_frame')
     while True:
-        screen, img = snapshot(b, req, edge)
+        try:
+            screen, img = snapshot(b, req, edge, probe=bool(label))
+        except DesktopError as error:
+            if not label or time.monotonic() >= limit or str(error) not in ('computer_no_window','computer_view_changed'):
+                raise
+            time.sleep(.025)
+            continue
         if not timeout and not label:
             break
         if label:
@@ -558,13 +801,17 @@ def observe(b, req, edge, baseline=None):
             screen['wait'] = 'matched' if matched else ('unavailable' if unavailable else 'timeout')
             screen['waited_ms'] = round((now-start)*1000)
             break
-        time.sleep(min(.09, limit-now))
+        time.sleep(min(.045 if label else .09, limit-now))
+    if label:
+        # Keep the evidence from the successful scan. Never report a match
+        # against an old window while returning an unrelated screenshot.
+        if req.get('image') != 'auto' or screen['wait'] != 'matched' or req.get('if_frame') or screen.get('more_elements') or screen.get('elements_status'):
+            geom, current = viewport(b, req, edge)
+            require(current['view_id'] == screen['view_id'], 'view_changed')
+            img = pixels(b, req, edge, geom, screen)
+    window_info(b, req, screen)
     if img is None:
-        if screen.get('wait') == 'timeout':
-            screen, img = snapshot(b, dict(req, image=True, elements=True), edge)
-            screen.update(wait='timeout', waited_ms=round((time.monotonic()-start)*1000))
-        else:
-            return {'screen':screen}
+        return {'screen':screen}
     if 'steps' not in req and req.get('if_frame') == screen['frame_id']:
         return {'screen':screen, 'unchanged':True}
 
@@ -581,7 +828,11 @@ def observe(b, req, edge, baseline=None):
 def perform(b, step, plan):
     action = step['action']
     if action == 'wait':
-        time.sleep(step['ms']/1000)
+        pointer = b.cursor()
+        until = time.monotonic() + step['ms']/1000
+        while time.monotonic() < until:
+            time.sleep(max(0, min(.04, until-time.monotonic())))
+            require(b.cursor() == pointer, 'user_interrupted')
     elif action == 'key':
         chord(b, plan)
     elif action == 'type':
@@ -610,12 +861,17 @@ def perform(b, step, plan):
     b.sync()
 
 
-def stopped(req, b, edge, screen, index, error):
-    result = {'error':str(error), 'stopped':index}
+def stopped(req, b, edge, screen, index, error, before_input=False):
+    result = {'error':str(error), 'stopped':index, 'before_input':before_input}
     if req.get('image') == 'auto':
+        # A new dialog invalidates the old coordinates, not the right to see
+        # the current foreground. Never expand a requested crop on failure.
         try:
-            frame = observe(b, dict(req, image=True, elements=True, wait_ms=0, wait_for=None), edge)
-            if frame['screen']['view_id'] == screen['view_id']:
+            recovery = dict(req, image=True, elements=True, wait_ms=0, wait_for=None)
+            if str(error) == 'computer_window_missing':
+                recovery['windows'] = True
+            frame = observe(b, recovery, edge)
+            if not req.get('region') or frame['screen']['view_id'] == screen['view_id']:
                 result['frame'] = frame
         except Exception:
             pass
@@ -645,19 +901,27 @@ def main(req):
     edge = int(size.rstrip('a'))
     require(320 <= edge <= 2048, 'view_changed')
     (left, top, w, h), screen = viewport(b, req, edge)
-    require(screen['view_id'] == req['view_id'], 'view_changed')
+    if screen['view_id'] != req['view_id']:
+        return stopped(req, b, edge, {'view_id':req['view_id']}, 0, DesktopError('computer_view_changed'))
     plans = []
     geom = left, top, w, h
+    pointer = b.cursor()
+    switched = False
+    initial = None
     for i, step in enumerate(req['steps']):
-        if step['action'] in ('activate', 'fill') and not step.get('timeout_ms'):
-            # Validate all immediate selectors before sending any input.
+        switched |= step['action'] in ('focus_window', 'wait_window')
+        if not switched and step['action'] in ('activate', 'fill') and not step.get('timeout_ms'):
+            # Preflight against one coherent scan. Resolve again after each input.
             try:
-                resolve(b, geom, screen, step)
+                if initial is None:
+                    initial = scan_controls(b, geom, screen)
+                resolve(b, geom, screen, step, initial)
             except DesktopError as error:
                 return stopped(req, b, edge, screen, i, error)
         for prefix in ('', 'to_'):
             kx, ky = prefix+'x', prefix+'y'
             if kx in step:
+                require(not switched, 'view_changed')
                 require(0 <= step[kx] < screen['width'] and 0 <= step[ky] < screen['height'], 'out_of_bounds')
                 step[kx] = left + round(step[kx]*(w-1)/max(1, screen['width']-1))
                 step[ky] = top + round(step[ky]*(h-1)/max(1, screen['height']-1))
@@ -666,38 +930,89 @@ def main(req):
     baseline = None
     if 'if_frame' in req or (req.get('wait_ms') and not req.get('wait_for')):
         baseline = snapshot(b, dict(req, image=False, elements=False, wait_for=None), edge)[0]['frame_id']
-        require(req.get('if_frame', baseline) == baseline, 'frame_changed')
+        if req.get('if_frame', baseline) != baseline:
+            return stopped(req, b, edge, screen, 0, DesktopError('computer_frame_changed'))
+    follow = None
+    closing = req['steps'][-1]['action'] == 'wait_closed'
     for i, step in enumerate(req['steps']):
-        semantic = step['action'] in ('activate', 'fill')
+        action = step['action']
+        if action == 'wait_closed':
+            deadline = time.monotonic() + step.get('timeout_ms', 1500)/1000
+            while not closed():
+                if time.monotonic() >= deadline:
+                    return stopped(req, b, edge, screen, i, DesktopError('computer_window_still_open'))
+                time.sleep(.02)
+            emit({'ready': i})
+            if sys.stdin.readline().strip() != 'go':
+                sys.exit(0)
+            emit({'completed': i+1})
+            break
         execute = None
+        keyboard_focus = None
         try:
-            if semantic:
-                target = resolve(b, geom, screen, step)
+            require(b.cursor() == pointer, 'user_interrupted')
+            if action == 'wait_window':
+                req['view'] = 'active'
+                req.pop('region', None)
+                geom, screen = await_window(b, req, edge, step, pointer)
+            elif action == 'focus_window':
+                matches = [h for h, row in window_list(b, req) if row['ref'] == step['ref']]
+                require(len(matches) == 1, 'window_missing')
+            elif action in ('activate', 'fill'):
+                scan = scan_controls(b, geom, screen)
+                target = resolve(b, geom, screen, step, scan, pointer)
+                if (action == 'activate' and i == len(req['steps'])-1 and req.get('image') == 'auto'
+                        and not any(k in req for k in ('wait_for','wait_ms','after_ms','if_frame')) and scan[0]):
+                    follow = observation_key(screen, (item[0] for item in scan[0][:32]))
                 execute = semantic_plan(b, target, step)
-            if not i or semantic or req.get('view') == 'active':
-                require(viewport(b, req, edge)[1] == screen, 'view_changed')
+            require(viewport(b, req, edge)[1] == screen, 'view_changed')
+            if action in ('type', 'key'):
+                keyboard_focus = b.focus()
+                require(keyboard_focus and b.bounds(), 'focus_unconfirmed')
+            require(b.cursor() == pointer, 'user_interrupted')
         except DesktopError as error:
             return stopped(req, b, edge, screen, i, error)
-        # Resolve dynamic targets before asking the Relay to authorize this input.
         emit({'ready': i})
         if sys.stdin.readline().strip() != 'go':
             sys.exit(0)
-        if not i or semantic or req.get('view') == 'active':
+        try:
+            require(b.cursor() == pointer, 'user_interrupted')
             require(viewport(b, req, edge)[1] == screen, 'view_changed')
-        if execute:
-            try:
+            if keyboard_focus is not None:
+                require(b.focus() == keyboard_focus, 'focus_unconfirmed')
+            if closing and i == len(req['steps']) - 2:
+                closed = b.watch_close()
+        except DesktopError as error:
+            return stopped(req, b, edge, screen, i, error, before_input=True)
+        try:
+            if action == 'focus_window':
+                handle = matches[0]
+                require(window_ref(b, req, handle, b.title(handle)) == step['ref'], 'window_missing')
+                b.foreground(handle)
+                req['view'] = 'active'
+                req.pop('region', None)
+                geom, screen = await_window(b, req, edge, step, pointer, handle)
+            elif execute:
                 execute()
-            except DesktopError as error:
-                if str(error) == 'computer_focus_unconfirmed':
-                    return stopped(req, b, edge, screen, i, error)
-                raise
-        else:
-            perform(b, step, plans[i])
+            elif action != 'wait_window':
+                perform(b, step, plans[i])
+        except DesktopError as error:
+            if str(error) in ('computer_focus_unconfirmed', 'computer_fill_unconfirmed', 'computer_window_missing',
+                              'computer_window_timeout', 'computer_user_interrupted'):
+                return stopped(req, b, edge, screen, i, error)
+            raise
+        if action in ('move','drag','click','scroll','activate'):
+            pointer = b.cursor()
         emit({'completed': i+1})
 
-    waiting = req.get('wait_ms') or req.get('wait_for')
-    time.sleep(req.get('after_ms', 0 if waiting else 150)/1000)
+    if closing and req.get('view') == 'active' and not b.active_id():
+        return {'window_closed': True}
+    waiting = closing or req.get('wait_ms') or req.get('wait_for')
+    verified = req.get('image') == 'auto' and action in ('wait_window','focus_window','fill')
     try:
+        if follow is not None:
+            return follow_activation(b, req, edge, follow)
+        time.sleep(req.get('after_ms', 0 if waiting or verified else 150)/1000)
         return observe(b, req, edge, baseline)
     except Exception:
         return {'capture_error': 'computer_capture_failed'}

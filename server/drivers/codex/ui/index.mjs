@@ -321,22 +321,27 @@ const backendRoutes = {
   async queue(m) {
     if (!['read', 'edit', 'send', 'remove'].includes(m.action)) throw new Error('不支持的排队操作');
     const id = this.threadId;
-    if (m.action === 'read') {
-      await codexBackend.readQueue(id);
+    const currentItem = async () => {
+      // Queue notifications can race a turn start. Confirm against the native list before mutating.
+      try { await codexBackend.readQueue(id); }
+      catch (error) { throw Object.assign(new Error('native_queue_unavailable', { cause: error }), { outcomeUnknown: false }); }
       const row = codexBackend.queues.get(id)?.find(row => row.id === m.id);
-      if (!row) throw new Error('排队消息已不存在');
+      if (!row) throw Object.assign(new Error('排队消息已不存在'), { code: 'queue_item_not_found', outcomeUnknown: false });
+      return row;
+    };
+    if (m.action === 'read') {
+      const row = await currentItem();
       return row.input.filter(part => part.type === 'text').map(part => part.text).join('\n');
     }
     return codexBackend.withWriter(id, async () => {
       if (m.action === 'edit' || m.action === 'send') codexBackend.assertPhoneToolAccess(id, this.deviceId);
-      const row = codexBackend.queues.get(id)?.find(row => row.id === m.id);
-      if (!row) throw new Error('排队消息已不存在');
+      const row = await currentItem();
       if (m.action === 'edit') await codexBackend.client.request('thread/queue/update', { threadId: id, queuedSubmissionId: m.id,
         input: [{ type: 'text', text: m.text }, ...row.input.filter(part => part.type !== 'text')] });
       else if (m.action === 'send') await codexBackend.startQueued(id, m.id);
       else await codexBackend.client.request('thread/queue/delete', { threadId: id, queuedSubmissionId: m.id });
       codexBackend.refreshQueue(id);
-      return { queued: m.action !== 'send' };
+      return { queued: m.action === 'edit' };
     });
   },
   attachments() {

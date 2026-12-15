@@ -406,7 +406,7 @@ export async function controlNativeSession(device, args, auth, deps) {
   if (['session_actions', 'manage_session'].includes(args.action)) return manageNativeSession(device, args, auth, deps);
   const readOnly = ['read_setting', 'read_queue'].includes(args.action);
   const retryRead = args.action === 'queue' && args.queue_action === 'read';
-  return withNativeControl(device, args, auth, { readOnly, retryRead, allowBusy: true, preserveDraft: true },
+  return withNativeControl(device, args, auth, { readOnly, retryRead, resumeCodex: !readOnly && !retryRead, allowBusy: true, preserveDraft: true },
     async ({ view, events, requestId, env, row, native, setSetting }) => {
       if (['read_setting', 'set_setting'].includes(args.action)) {
         const value = args.action === 'read_setting' ? await readAgentSetting(view, args.kind, events, requestId)
@@ -432,7 +432,7 @@ export async function controlNativeSession(device, args, auth, deps) {
           const value = await executeAgentControl(view, { action: 'queue', requestId,
             message: { action: args.queue_action, id: args.queue_id, text: args.text } });
           return { ...value, state: 'ACKNOWLEDGED' };
-        } catch (error) { throw Object.assign(error, { outcomeUnknown: args.queue_action !== 'read' }); }
+        } catch (error) { throw Object.assign(error, { outcomeUnknown: error.outcomeUnknown ?? (args.queue_action !== 'read') }); }
       }
       fail('native_operation_unsupported');
     }, deps);

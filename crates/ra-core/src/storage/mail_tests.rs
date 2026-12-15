@@ -128,11 +128,54 @@ fn only_interrupting_kinds_request_a_wake() -> Result<()> {
     }
     for kind in ["escalation", "result", "question"] {
         let wake = ledger.claim_mail_wake()?.expect("kind requests a wake");
-        let message = view(&ledger.db, "task:test-task", Some(required(&wake, "message_id")?))?.unwrap();
+        let message = view(&ledger.db, "task:test-task", required(&wake, "message_id")?)?.unwrap();
         assert_eq!(message["kind"], kind);
     }
     assert!(ledger.claim_mail_wake()?.is_none());
     let oldest = owner_action(&mut ledger, "mail_peek", json!({"mailbox":"task:test-task"}))?;
     assert_eq!(oldest["message"]["kind"], "note");
+    Ok(())
+}
+
+
+#[test]
+fn batch_read_ack_and_non_consuming_cursor() -> Result<()> {
+    let mut ledger = fixture()?;
+    let mailbox = "task:test-task";
+    let mut ids = Vec::new();
+    for n in 1..=6 {
+        let send = owner_action(&mut ledger, "mail_send", json!({"to":mailbox,"kind":"note",
+            "body":format!("body{n}"),"client_request_id":format!("send-{n}")}))?;
+        assert!(send.get("next_call").is_none());
+        ids.push(send["result"]["message_id"].clone());
+    }
+    let first = owner_action(&mut ledger, "mail_peek", json!({"mailbox":mailbox}))?;
+    assert_eq!(first["messages"].as_array().unwrap().len(),5);
+    assert_eq!(first["unread_count"],6);
+    assert_eq!(first["message"]["body"],"body1");
+    assert_eq!(first["next_call"]["arguments"]["action"],"mail_peek");
+    let consume = json!({"mailbox":mailbox,"limit":3,"client_request_id":"read-three"});
+    let read = owner_action(&mut ledger,"mail_read",consume.clone())?;
+    assert_eq!(read["unread_count"],3);
+    assert!(read["result"]["messages"][2]["read_at"].is_number());
+    assert!(read.get("next_call").is_none());
+    assert_eq!(owner_action(&mut ledger,"mail_read",consume)?,read);
+    let failed = owner_action(&mut ledger,"mail_ack",json!({"mailbox":mailbox,
+        "message_ids":[ids[3],"missing"],"client_request_id":"bad"}));
+    assert_eq!(failed.unwrap_err().code,"mail_not_found");
+    assert_eq!(owner_action(&mut ledger,"mail_peek",json!({"mailbox":mailbox}))?["unread_count"],3);
+    let ack = owner_action(&mut ledger,"mail_ack",json!({"mailbox":mailbox,
+        "message_ids":&ids[..5],"client_request_id":"ack-five"}))?;
+    assert_eq!(ack["unread_count"],1);
+    assert!(ack.get("next_call").is_none());
+    let page = owner_action(&mut ledger,"mail_peek",first["next_call"]["arguments"]["params"].clone())?;
+    assert_eq!(page["messages"][0]["message_id"],ids[5]);
+    let last = owner_action(&mut ledger,"mail_read",json!({"mailbox":mailbox,"client_request_id":"last"}))?;
+    assert_eq!(last["result"]["message_id"],ids[5]);
+    assert_eq!(last["unread_count"],0);
+    assert_eq!(owner_action(&mut ledger,"mail_status",
+        json!({"write_action":"mail_read","client_request_id":"read-three"}))?,read);
+    let empty = owner_action(&mut ledger,"mail_peek",json!({"mailbox":mailbox}))?;
+    assert_eq!(empty["next_call"]["arguments"]["action"],"mail_wait");
     Ok(())
 }

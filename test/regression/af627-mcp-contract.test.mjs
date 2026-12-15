@@ -153,6 +153,15 @@ test('Hub global and targeted descriptions, discovery, paging and nested follow-
   };
   const wide = await call('rd_read', { action: 'describe' });
   assert(wide.hub_wide_actions.includes('list_event_subscriptions'));
+  const devices = await call('rd_read', { action: 'list_devices' });
+  assert.equal(devices.nodes[0].computer_id, nodeId);
+  const misplaced = await call('rd_control', { action:'register_agent', target:alias,
+    params:{ session_key:'b'.repeat(64), client_request_id:'wrong-route' } });
+  assert.match(misplaced.hint, /Omit target/);
+  assert(!JSON.stringify(misplaced).includes('b'.repeat(64)));
+  const missingApp = await call('rd_read', { action:'list_app_capabilities', target:alias, params:{ include_models:true } });
+  assert.deepEqual(missingApp.missing_fields, ['app']);
+  await follow(missingApp, 'list_app_capabilities');
   const selected = await call('rd_read', { action: 'describe', target: alias, params: { action: 'list_files', detail: true } });
   assert.equal(selected.error, undefined);
   const { target, params } = selected.examples[0];

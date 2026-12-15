@@ -1,7 +1,8 @@
+import { hasConversationContent } from './session-summary.mjs';
 import { createHash } from 'node:crypto';
 import { readNativeTranscript } from '../../drivers/shared/native-history.mjs';
 
-export async function readSessionHistory(row, { limit = 30, before, summaryMetadata }) {
+export async function readSessionHistory(row, { limit = 30, before, summaryMetadata, detail = false }) {
   const binding = createHash('sha256').update(JSON.stringify([row.app, row.windowId, row.threadId, row.workspace])).digest('hex');
   let anchor;
   if (before !== undefined) {
@@ -16,8 +17,12 @@ export async function readSessionHistory(row, { limit = 30, before, summaryMetad
   const { messages, nativeEarlier } = transcript;
   const end = anchor === undefined ? messages.length : messages.findIndex(message => message.id === anchor);
   if (end < 0) throw Error('history_cursor_expired');
-  const start = Math.max(0, end - limit);
-  const page = messages.slice(start, end);
+  // Resolve cursors on the raw transcript, so switching detail levels keeps the
+  // same anchor. Empty execution rows must not push the last reply off the page.
+  const older = messages.slice(0, end);
+  const visible = detail ? older : older.filter(hasConversationContent);
+  const start = Math.max(0, visible.length - limit);
+  const page = visible.slice(start);
   const turnStart = Math.max(0, messages.findLastIndex(message => message.role === 'user'));
   return {
     ...transcript.nativeStatus,

@@ -278,8 +278,8 @@ export class FusionStore {
     if (this.file === sourceFile && rust) {
       validateRun(run, run.deviceId);
       const journal = rust;
-      const seats = (activity?.() || []).map(({ id, app, threadId, occupies }) => ({
-        id, app, threadId, occupies: occupies !== false,
+      const seats = (activity?.() || []).map(({ id, app, threadId, pool, occupies }) => ({
+        id, app, threadId, pool, occupies: occupies !== false,
       }));
       journal.tail = journal.tail.then(() => commitRustFusionRun(journal.runtime, run, current, seats));
       return journal.tail;

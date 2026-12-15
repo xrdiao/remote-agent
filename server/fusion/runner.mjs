@@ -10,7 +10,7 @@ import { publishTaskEvent } from '../core/driver.mjs';
 import { fusionWorkerKernel } from '../core/clients.mjs';
 import { FusionAgent } from './agent.mjs';
 import { fusionWorkerPeerTools } from './hub-worker-tools.mjs';
-import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { toolPayload, workerReportView } from '../../lib/mcp-tool-result.mjs';
 import { hubWorkerTarget, resolveHubWorkerTarget } from './hub-worker.mjs';
 import { FusionController } from './controller.mjs';
 import { FusionScheduler } from './scheduler.mjs';
@@ -669,7 +669,8 @@ export class FusionRunner {
           && !active.remoteObservation?.isolated_workspace;
         const success = result.completed && !result.error && !result.stopped && !outcome.user_cancelled
           && !result.integrationFailed && (report.status === 'succeeded' || missing && Boolean(result.text?.trim()));
-        result = { ...result, workerReport: report, circuitOpen: outcome.circuit_open,
+        const workerReport = workerReportView(report, missing);
+        result = { ...result, workerReport, circuitOpen: outcome.circuit_open,
           ...(missing && { resultEvidence: 'worker_report_missing' }),
           completed: success, stopped: outcome.user_cancelled,
           error: success || outcome.user_cancelled ? '' : result.error || (missing ? 'native_output_unavailable' : report.summary || 'worker_failed'),
@@ -940,8 +941,8 @@ export class FusionRunner {
       for (const work of next.works.filter(row => works.includes(row.id))) work.status = 'stopped';
     });
   }
-  async settlePersistedTerminals() {
-    const pending = this.run.attempts.filter(row => !row.endedAt && row.nativeTerminal && !this.jobs.has(row.id));
+  async settlePersistedTerminals(matches = () => true) {
+    const pending = this.run.attempts.filter(row => !row.endedAt && row.nativeTerminal && !this.jobs.has(row.id) && matches(row));
     if (!pending.length) return;
     for (const attempt of pending) {
       if (attempt.kind === 'main') await this.mainEnded(attempt.id, attempt.nativeTerminal);
@@ -950,14 +951,16 @@ export class FusionRunner {
     this.finishStop();
     return true;
   }
-  async reconcile() {
+  async reconcile(workId) {
     const run = this.run;
-    await this.settleAbandonedWorkers();
-    await this.settlePersistedTerminals();
-    await this.agent.reconcileRemoteEffects?.(run);
+    const matches = row => !workId || fusionAttemptWorkIds(run, row).includes(workId);
+    await this.settleAbandonedWorkers(matches);
+    await this.settlePersistedTerminals(matches);
+    await this.agent.reconcileRemoteEffects?.(run, matches);
     const unresolved = run.attempts.filter(row => row.status === 'unknown' && row.bindingId
-      && row.submission !== 'not_submitted' && !row.endedAt);
-    if (!unresolved.length) return this.reconcileStale();
+      && row.submission !== 'not_submitted' && !row.endedAt && matches(row));
+    // A work-scoped check must never stop unrelated work in the same controller.
+    if (!unresolved.length) return workId ? undefined : this.reconcileStale();
     // Reopen only the original native bindings. Recovery never resubmits an attempt.
     for (const row of unresolved) {
       if (row.kind !== 'main' || row.origin === 'events') this.schedule(row.id, true);
@@ -968,8 +971,8 @@ export class FusionRunner {
         await this.controller.reconcile(row);
     }
   }
-  async settleAbandonedWorkers() {
-    for (const attempt of this.run.attempts.filter(row => row.kind === 'task' && row.status === 'unknown' && !row.endedAt)) {
+  async settleAbandonedWorkers(matches = () => true) {
+    for (const attempt of this.run.attempts.filter(row => row.kind === 'task' && row.status === 'unknown' && !row.endedAt && matches(row))) {
       const observed = await fusionWorkerKernel(this.run, attempt, 'read');
       if (!observed?.abandoned) continue;
       this.commit(next => {

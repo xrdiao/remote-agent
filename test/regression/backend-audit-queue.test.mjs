@@ -86,6 +86,16 @@ test('one app seat serializes promotions across independent sessions', async t =
   assert.equal(submissions.length, 1, 'only one native submission can be active at once');
 });
 
+test('a removed queue item remains readable as a receipt but cannot be removed twice', () => {
+  const binding = turn('cursor', 'session', 'backend');
+  const queue = queueFixture('cursor', 'audit-consumed', path.join(root, 'consumed.json'), new EventEmitter());
+  queue.enqueue(binding, { requestId: 'old', text: 'first' });
+  assert.equal(queue.action(binding, 'old', 'remove').state, 'CANCELLED');
+  assert.deepEqual(queue.list(binding), []);
+  assert.throws(() => queue.action(binding, 'old', 'remove'), { code: 'queue_item_not_found' });
+  assert.equal(queue.action(binding, 'old', 'read').state, 'CANCELLED');
+});
+
 test('same-tick ACP queue insertions preserve user FIFO', async t => {
   const app = 'cursor', source = 'audit-fifo';
   const order = [];

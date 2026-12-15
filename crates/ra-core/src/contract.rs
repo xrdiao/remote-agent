@@ -154,7 +154,7 @@ fn acknowledged_unconfirmed_cancel(row: &Value) -> bool {
 pub fn mcp_operation_row(row: &Value) -> Value {
     let mut reply = json!({});
     for key in ["id","name","state","at","completedAt","device","task_id","error",
-        "hint","result","original_receipt","observed_receipt"] {
+        "hint","result","original_receipt","observed_receipt","retry_subject","unread_count"] {
         if let Some(value) = row.get(key) { reply[key] = value.clone(); }
     }
     if string(row,"state") == Some("STARTED") {

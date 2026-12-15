@@ -144,7 +144,8 @@ async function exec(device,name,args,options) {
   }
   if (['fusion_status', 'fusion_submit', 'fusion_update'].includes(name)) {
     const { readFusion, submitFusion, updateFusion } = await import('../fusion/mcp-host.mjs');
-    if (name === 'fusion_status') return readFusion(device,args,options?.signal,options?.pairedAuthority?options.controllerClient:undefined);
+    if (name === 'fusion_status') return readFusion(device, args, options?.signal,
+      options?.pairedAuthority ? options.controllerClient : undefined, options?.dispatchSlots);
     return mutate(() => (name === 'fusion_submit' ? submitFusion : updateFusion)(device, args, options));
   }
   if (name === 'list_agents') {

@@ -57,7 +57,7 @@ const opened = await named([{action:'activate',name:'Open draft',role:'push butt
   {wait_for:'Opened Final',wait_ms:900});
 assert.equal(opened.screen.wait,'matched');
 const clipped = await named([{action:'fill',name:'Note',text:'Too long'},
-  {action:'activate',name:'Close draft'}]);
+  {action:'activate',name:'Close draft'}],{},true);
 assert.equal(clipped.state,'UNKNOWN');
 assert.equal(clipped.error,'computer_fill_unconfirmed');
 assert.equal(clipped.result.completed,0);

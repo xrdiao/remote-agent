@@ -72,15 +72,32 @@ test('window and region coordinates, element refs and bounded waits share the pu
     steps:[click],wait_for:'Saved',wait_ms:2000,operation_id:randomUUID()});
 });
 
+test('window steps bind names and never reuse stale coordinates or control refs', () => {
+  const validate = steps => checkArgs(definitionForAction('computer_act'),{view_id,steps,operation_id:randomUUID()});
+  const select = {action:'focus_window',ref:'1'.repeat(16)};
+  const dialog = {action:'wait_window',title:'Save'};
+  const close = {action:'wait_closed'};
+  const enter = {action:'key',key:'enter'};
+  checkArgs(definitionForAction('computer_observe'),{windows:true,view:'active'});
+  validate([select,{action:'fill',text:'Hello'},enter,close]);
+  validate([click,dialog,{action:'activate',name:'Apply'},close]);
+  for (const steps of [[select,click],[dialog,{action:'fill',ref:select.ref,text:'Hi'}],
+    [close],[enter,close,enter],[{action:'wait_window',title:''}],[{...select,ref:'abc'}],
+    [select,dialog,dialog,enter,close],[{action:'wait',ms:10},close]])
+    assert.throws(()=>validate(steps),/invalid_steps/);
+});
+
 test('adaptive observations and named steps have exact selectors and bounded waits', () => {
   const observe = args => checkArgs(definitionForAction('computer_observe'),args);
   const validate = steps => checkArgs(definitionForAction('computer_act'),
     {view_id,steps,image:'auto',operation_id:randomUUID()});
   observe({image:'auto'});
   assert.throws(()=>observe({image:'true'}),/invalid_image/);
+  validate([{action:'fill',ref:'0'.repeat(16),text:'Hello'}]);
   validate([{action:'fill',name:'Note',text:'New'},{action:'activate',name:'Save',role:'push button'},
     {action:'activate',name:'Open',timeout_ms:1500}]);
-  for (const steps of [[{action:'fill',name:'Note'}],[{action:'activate',role:'text'}],
+  for (const steps of [[{action:'fill',ref:'0'.repeat(16),name:'Note',text:'Hello'}],
+    [{action:'fill',ref:'bad',text:'Hello'}],[{action:'fill',name:'Note'}],[{action:'activate',role:'text'}],
     [{action:'activate',name:'Save',ref:'a'.repeat(16)}],[{action:'activate',name:'Save',timeout_ms:-1}],
     [{action:'activate',name:'Save',timeout_ms:4800},{action:'wait',ms:201}]])
     assert.throws(()=>validate(steps),/invalid_steps/);

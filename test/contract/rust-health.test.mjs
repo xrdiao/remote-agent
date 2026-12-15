@@ -124,8 +124,40 @@ test('RA Core monitors an approval, escalates once, preserves UNKNOWN on explici
   const projected = await mcp('ra_read', 'get_task', { task_id });
   assert.equal(projected.worker_health.nudge_id, reading.worker_health.nudge_id);
   const escalation = await mcp('ra_read', 'mail_wait', { wait_ms: 5000 });
-  assert.equal(escalation.message?.kind, 'escalation', JSON.stringify(escalation));
-  assert.equal(JSON.parse(escalation.message.body).dispatch_id, dispatch);
+  assert.equal(escalation.messages[0]?.kind, 'escalation', JSON.stringify(escalation));
+  assert.equal(JSON.parse(escalation.messages[0].body).dispatch_id, dispatch);
+  await t.test('Task Mailbox previews without advancing, claims one batch and acknowledges exact IDs', async () => {
+    const mailbox = 'task:' + task_id;
+    for (const body of ['one','two','three']) {
+      const sent = await mcp('rd_control', 'mail_send', { to: mailbox, kind: 'note', body, client_request_id: 'send-' + body });
+      assert.equal(sent.state, 'SUCCEEDED');
+      assert.equal(sent.next_call, undefined);
+    }
+    const page = await mcp('rd_read', 'mail_peek', { mailbox, limit: 2 });
+    assert.equal(page.unread_count, 3);
+    assert.deepEqual(page.messages.map(m => m.body), ['one','two']);
+    const { name, arguments: next } = page.next_call;
+    const tail = await mcp(name, next.action, next.params);
+    assert.deepEqual(tail.messages.map(m => m.body), ['three']);
+    const request = { mailbox, limit: 2, client_request_id: 'batch-read' };
+    const read = await mcp('rd_control', 'mail_read', request);
+    assert.deepEqual(read.result.messages.map(m => m.body), ['one','two']);
+    assert.equal(read.unread_count, 1);
+    assert.equal(read.result.unread_count, undefined);
+    assert.equal(read.id, undefined);
+    assert.deepEqual(await mcp('rd_read', 'operation_status', { operation_id: read.operation_id }), read);
+    assert.equal(read.next_call, undefined);
+    assert.deepEqual(await mcp('rd_control', 'mail_read', request), read);
+    assert.equal(read.state, 'SUCCEEDED');
+    assert.deepEqual(await mcp('rd_read', 'mail_status', { write_action:'mail_read', client_request_id:request.client_request_id }), read);
+    const ack = await mcp('rd_control', 'mail_ack', {
+      mailbox, message_ids: page.messages.map(m => m.message_id), client_request_id: 'batch-ack',
+    });
+    assert.equal(ack.unread_count, 1);
+    assert.equal(ack.next_call, undefined);
+    const last = await mcp('rd_read', 'mail_wait', { mailbox, limit: 1, wait_ms: 500 });
+    assert.equal(last.messages[0].body, 'three');
+  });
   const stop = await mcp('ra_control', 'cancel_task', { task_id, client_request_id: 'stop-1' });
   assert.equal(stop.error, 'stop_unknown');
   const unknown = await until(status, x => x.state === 'UNKNOWN');
@@ -147,7 +179,7 @@ test('RA Core monitors an approval, escalates once, preserves UNKNOWN on explici
   assert.equal(last.worker_abandoned_at, history.worker_abandoned_at);
   assert.equal((await capacity()).inUse, 0);
   assert.equal(history.worker_health.phase, 'escalated');
-  assert.equal((await call('mail_peek', {})).message.message_id, escalation.message.message_id);
+  assert.equal((await call('mail_peek', {})).message.message_id, escalation.messages[0].message_id);
   assert.equal(nudges, 1);
   assert.equal(submits, 1);
   events.push({ action: 'abandon', receipt: abandon, task_id, worker_abandoned_at: history.worker_abandoned_at,

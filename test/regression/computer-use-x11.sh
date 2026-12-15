@@ -23,6 +23,58 @@ if [[ "${1:-}" == --chrome ]]; then
   '
   exit
 fi
+if [[ ${1:-} == --dialog ]]; then
+  # GTK gives X input focus to a 1×1 child under some window managers.
+  export GDK_BACKEND=x11 XDG_RUNTIME_DIR=$root GIO_USE_VFS=local
+  unset NO_AT_BRIDGE
+  xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- bash -ec '
+    zenity --entry --title="RD Entry" --text="Enter note" >"$HOME/receipt" &
+    pid=$!
+    trap "kill $pid 2>/dev/null || true" EXIT
+    client=$(timeout 8 xdotool search --sync --onlyvisible --name "^RD Entry$" | head -1)
+    child=$(xwininfo -tree -id "$client" | grep "1x1+-1+-1" | head -1 | grep -oE "0x[0-9a-f]+")
+    test -n "$child"
+    xdotool windowfocus --sync "$child"
+    timeout 20 node test/regression/fixtures/computer-use-dialog.mjs
+    wait "$pid"
+    test "$(cat "$HOME/receipt")" = "RD 中文"
+    echo "GTK 1x1 focus proxy, unnamed entry and confirmed submission passed"
+  '
+  exit
+fi
+if [[ ${1:-} == --calculator ]]; then
+  export GDK_BACKEND=x11 XDG_RUNTIME_DIR=$root GIO_USE_VFS=local LC_ALL=C.UTF-8
+  unset NO_AT_BRIDGE
+  xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- bash -ec '
+    zenity --entry --title="RD Journal" --text="Journal entry" >"$HOME/receipt" &
+    other=$!
+    timeout 8 xdotool search --sync --onlyvisible --name "^RD Journal$" windowmove 800 200
+    gnome-calculator >"$HOME/calc.log" 2>&1 &
+    pid=$!
+    trap "kill $pid $other 2>/dev/null || true" EXIT
+    w=$(timeout 9 xdotool search --sync --onlyvisible --name "Calculator"|head -1)
+    test -n "$w" || { head -6 "$HOME/calc.log";exit 1; }
+    xdotool windowraise "$w" windowfocus "$w"
+    timeout 38 node test/regression/fixtures/computer-use-calculator.mjs
+'
+  exit
+fi
+if [[ ${1:-} == --windows ]]; then
+  export GDK_BACKEND=x11 XDG_RUNTIME_DIR=$root GIO_USE_VFS=local
+  unset NO_AT_BRIDGE
+  xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- bash -ec '
+    zenity --entry --title="RD Journal" --text="Journal entry" >"$HOME/receipt" &
+    other=$!
+    timeout 8 xdotool search --sync --onlyvisible --name "^RD Journal$" windowmove 800 200
+    /usr/bin/python3 test/regression/fixtures/computer-use-windows.py &
+    pid=$!
+    trap "kill $pid $other 2>/dev/null || true" EXIT
+    for i in {1..120}; do test -e "$HOME/ready" && break; sleep .03; done
+    test -e "$HOME/ready"
+    timeout 45 node test/regression/fixtures/computer-use-windows.mjs
+  '
+  exit
+fi
 if [[ ${1:-} == --gtk ]]; then
   export GDK_BACKEND=x11 XDG_RUNTIME_DIR=$root
   unset NO_AT_BRIDGE
@@ -105,6 +157,11 @@ assert.equal(status.input,true);
 const {screen} = await call('computer_observe',{max_edge:600},true);
 assert.deepEqual([screen.width,screen.height],[600,400]);
 const {view_id,frame_id:if_frame} = screen;
+const tree = await call('computer_observe',{view:'active',max_edge:600,image:false,elements:true});
+assert.equal(tree.screen.elements_status,'unavailable');
+assert.equal(tree.next_call.arguments.action,'computer_observe');
+const recovery=await call(tree.next_call.arguments.action,tree.next_call.arguments.params,true);
+assert.equal(recovery.screen.view_id,tree.screen.view_id);
 const fallback = await call('computer_observe',{max_edge:600,image:'auto'},true);
 assert.ok(['none_observed','unavailable'].includes(fallback.screen.elements_status));
 assert.equal((await call('computer_observe',{max_edge:600,if_frame})).unchanged,true);

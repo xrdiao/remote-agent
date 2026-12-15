@@ -65,6 +65,7 @@ test('a Core restart preserves missing-report output and continues only the orig
     assert.equal(completion.worker_native_state, 'COMPLETED');
     assert.equal(completion.worker_task_status, 'awaiting_review');
     assert.equal(completion.worker_result.source, 'fallback');
+    assert.equal(completion.worker_result.status, 'awaiting_review');
     assert.equal(completion.output, output);
     assert.deepEqual(await samples(), []); // No native result identity.
     const lookup = await fixture.call('operation_status', { action: 'submit_task', client_request_id: input.client_request_id, mcp_v3: true });

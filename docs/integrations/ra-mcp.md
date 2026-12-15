@@ -108,7 +108,7 @@ Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由�
 
 跨机二进制传输要求源、目标连接同一 Hub 并满足各自的文件授权。数据通道使用目标绑定票据、分块校验和持久上传进度。调用 Hub 的 `transfer_file` 时，顶层 `target` 是接收节点，`params` 包含 `source_computer_id`、`source_path`、`destination_path` 和 `client_request_id`。源机按自己的配对工作区检查读取，接收节点按其工作区检查落盘。新文件默认在授权根内逐级创建缺失的接收目录。若要在目录缺失时直接报告错误，传 `create_parents:false`。覆盖已有文件须传目标原始 `expected_sha256`，覆盖模式不会补建目录。源端探测成功并建立写入回执后才会创建目录，后续中断可能留下空目录。续传绑定已打开的目标目录，目录被替换时需核对原操作。
 
-传输文件保持在机器间通道。启动回执的 `next_call` 沿原 `operation_id` 等待变化。进度、终态和完成后的 SHA-256 都在 `current_transfer`，原路径与配对身份按需用 `detail:true` 读取。暂停后将原 `operation_id` 作为 `transfer_id` 并调用 `manage_transfer(action="resume")`。取消使用 `manage_transfer(action="cancel")`。两者都以各自的 `client_request_id` 防止重复控制，底层复用原分片检查点。候选的 descriptor-relative 安全发布实现在 Linux，其他平台返回 `transfer_platform_unsupported`。原有 PWA 传送沿其各自的平台实现。
+传输文件保持在机器间通道。启动回执的 `next_call` 沿原 `operation_id` 等待变化。进度、终态和完成后的 SHA-256 都在 `current_transfer`，原路径与配对身份按需用 `detail:true` 读取。暂停后将原 `operation_id` 作为 `transfer_id` 并调用 `manage_transfer(op="resume")`。取消使用 `manage_transfer(op="cancel")`。两者都以各自的 `client_request_id` 防止重复控制，底层复用原分片检查点。候选的 descriptor-relative 安全发布实现在 Linux，其他平台返回 `transfer_platform_unsupported`。原有 PWA 传送沿其各自的平台实现。
 
 参数错误返回业务码和需修正的字段，并可附 `fields`、`field_scope`、`unknown_field_count` 和 `example`。字段名经过限制，示例使用固定占位值。已知动作选错双工具时可附 `correct_tool` 和所需的 `required_scope`，这些提示不赋予权限。路径错误指向目标配对根，按原授权边界修正路径。
 
@@ -124,6 +124,15 @@ Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由�
 2. 选定节点后，顶层 target 配合 `submit_task`，参数给 app、project_path、prompt 和稳定的 client_request_id。需要选型号时用 `list_app_capabilities` 指定 app 和 include_models。AGY 的 model 与 effort 分开传。
 3. 跟随 next_call。已索引的 task_id 或 operation_id 可省 target。保留原请求键、目标和游标。事件拉取推进 cursor，处理完成后再 ACK。UNKNOWN 查询原操作。普通任务遇到 awaiting_review 时用 read_task_output 核对，缺报告不自动重试。终态若给出 verify_included_output，直接核对 output_preview.preview。正文超过 1,536 个 UTF-8 字节时按返回的 read_task_output 调用读取。运行中 get_task 的默认版本忽略普通进度刷新，正文变化用 read_task_output 自己的 if_version。上游暂时退避时仍为 RUNNING，waiting_reason 可能是 native_model_unavailable_retry 或 native_provider_retry，此时可等待原任务或主动取消。
 4. 与任务 Worker 通信用 mail_send 和 mail_wait，收件地址用 task 或 work。独立会话使用下述 Hub 邮箱，省略顶层 target。read_inbox 按 after_cursor 与 wait_ms 增量等待。支持事件的宿主可订阅 mailbox.message，提醒本身不确认已读。见 [执行架构](../architecture/agent-first.md)。
+
+### 从动作结果继续
+
+Hub 用 `list_nodes` 选电脑。未指定节点的 `list_devices` 也显示集群，带顶层 `target` 才查看该 Relay 的本机设备。查询模型用 `list_app_capabilities`，指定目标和 `params.app`，并设置 `include_models:true`。查询应用列表时可省 app 和 include_models。
+
+- 任务发起者和 Worker 共用任务所属 Relay 的 Task Mailbox。用 `mail_peek` 预览或 `mail_wait` 等待，默认取 5 条，显式 `limit` 取 1 到 10 条。看 `messages` 和未读总数 `unread_count`，按 `next_call` 翻页不改变已读状态。指定 `mailbox` 为 `task:<task_id>`，给工作项广播时使用 `to=work:<work_id>`。
+- `mail_read` 默认领取一条，带 `limit` 批量领取，正文在 `result.messages`。领取后未读数即减少。处理完成用 `mail_ack` 传 `message_id` 或同一信箱内的 `message_ids`，最多 10 个，批次整体确认。成功回执可以直接使用。丢失响应时用 `mail_status` 传原 `write_action` 与 `client_request_id`。回执中的未读数是操作完成时的快照。
+- 用 `gate_create` 为一个 task_id 或 work_id 创建门禁。Hub 已索引的 `gate_id` 能直接用于 `gate_status` 和 `gate_resolve`。用 `release_file` 传 `lease_id` 释放自己的文件锁。旧索引缺失时给出原节点，写入仍需稳定的 `client_request_id`。附带路径则同时核验项目和文件。
+- 用 `params.op` 选择 `manage_session`、`queue_action`、`manage_transfer` 和 `fusion_update` 的子操作。对前三项，原有 `params.action` 也可以识别。同步操作成功显示 `SUCCEEDED`，已接纳仍可能是 `ACKNOWLEDGED`，任务执行完成为 `COMPLETED`。核对内容看任务输出与验证状态。
 
 ### 选择最近成功执行过的模型
 
@@ -165,15 +174,45 @@ Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由�
 {"target":"lihe","action":"computer_act","params":{"view_id":"960-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","client_request_id":"edit-field-01","steps":[{"action":"click","x":120,"y":80},{"action":"key","key":"ctrl+a"},{"action":"type","text":"RallyDeck"}]}}
 ```
 
-也支持 move、drag、scroll 和 wait。每批 1 到 16 步，等待和拖拽合计最多 5 秒，文本合计最多 2048 个 UTF-16 单元。用 `describe` 查询步骤字段。默认末步后等 150 ms 再截图，可用 `after_ms` 调整，`image=false` 只回新画面的元数据。看见新画面再判断应用是否完成，`completed` 只统计送出的步骤。
+也支持 move、drag、scroll 和 wait。每批 1 到 16 步，等待和拖拽合计最多 5 秒，文本合计最多 2048 个 UTF-16 单元。用 `describe` 查询步骤字段。普通像素操作默认末步后等 150 ms 再截图，显式等待或自适应观察可提前开始。用 `after_ms` 指定固定延迟，`image=false` 只回新画面的元数据。看见新画面再判断应用是否完成，`completed` 统计已完成步骤，包含确认窗口等等待步骤。
 
-- 观察时带上相同的 `max_edge` 和上次的 `frame_id` 作为 `if_frame`，画面未变时只回元数据。操作时传 `if_frame` 会要求输入前像素一致，闪烁的光标也可能触发拒绝。默认仅检查视图身份和批次开始时的焦点。打开新窗口、切换应用等操作建议单独成批。
+- 观察时带上相同的 `max_edge` 和上次的 `frame_id` 作为 `if_frame`，画面未变时只回元数据。操作时传 `if_frame` 会要求输入前像素一致，闪烁的光标也可能触发拒绝。RD 在各步核对视图身份。已知后续窗口可以显式等待或切换，未知窗口先观察再决定。
 - 同一请求重放只取回执。遇到 UNKNOWN，沿用原操作身份查询 `operation_status` 并重新观察桌面。部分输入无法回滚。若 `capture_error` 存在，只补做观察。
 - 需 Python 3 和 Pillow，可用 `RD_COMPUTER_PYTHON` 指定解释器。Linux X11 需要 Pillow XCB 和 XTest，中文等键盘布局之外的文字还需要 xdotool，这类输入每批最多 256 字符。Windows 使用交互会话的 Win32 输入，受系统权限及桌面隔离限制。Wayland 和无图形会话明确返回不可用。Linux Lite 不提供此功能。
 
+#### 一个操作跨过弹窗和应用（dev）
+
+需要切换应用时，第一次 `computer_observe` 加 `windows:true`。从 `screen.windows` 选择标题对应的短期窗口 ref，`active:true` 表示当前前台。窗口 ref 只给 `focus_window`，控件 ref 只给 `activate` 或 `fill`。切换后 RD 按新的完整活动窗口取景，后续步骤使用名称或键盘。不能沿用之前的像素坐标和控件 ref。需要重新选点时读本次返回的 screen。
+
+例如点开延迟出现的重命名对话框，等它成为前台，再填写、确认、检查原窗口。示例中的标题和控件名称取自隔离验收应用，实际调用时使用所见的标题、view_id 和新的请求键。
+
+```json
+{
+  "target":"lihe","action":"computer_act",
+  "params":{
+    "client_request_id":"rename-draft-01",
+    "view_id":"1280a-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "image":"auto",
+    "steps":[
+      {"action":"activate","name":"Rename"},
+      {"action":"wait_window","title":"Rename draft"},
+      {"action":"fill","name":"New title","text":"周一"},
+      {"action":"activate","name":"Apply"},
+      {"action":"wait_window","title":"RD desk"}
+    ],
+    "wait_for":"Saved 周一"
+  }
+}
+```
+
+- `wait_window` 等待精确的前台标题，默认 1500 ms。它不会主动切换应用。需要主动切换时使用 `{"action":"focus_window","ref":"<窗口引用>"}`，仅在系统确认前台后继续。Linux X11 的窗口枚举和主动切换依赖 xdotool。系统拒绝切换时，后面的输入不会发出。
+- 以 `key`、`click` 或 `activate` 提交后，若已知弹窗应销毁，可在末尾加 `{"action":"wait_closed"}`。默认等 1500 ms，核对的是提交前那个窗口是否销毁。失焦或隐藏不足以证明关闭，`result.window_closed` 也不能证明业务提交成功。没有新前台时可以只有回执。窗口仍在时先看提示，别再次提交。
+- `image:auto` 在末步激活控件后短暂观察标题所在窗口和可见控件的变化。已知结果用 `wait_for` 给出应用证据。Linux 支持的控件会标注 focused、checked 或 selected，避免对已选选项再点一次。
+- 遇到未声明的窗口变化，使用回包中的新视图决定下一步。检测到独立的鼠标移动会在步骤边界或可中断等待中停止，交还操作权。没有持续监听键盘，也不保证撤销已发给应用的事件。
+
 #### 让 RD 直接处理连续界面变化
 
-推荐先用 `rd_read` 请求 `{"action":"computer_observe","params":{"view":"active","image":"auto"}}`。Hub 调用还要提供顶层 target。RD 优先返回像素坐标、控件名称、角色和可操作引用。能用控件回答时跳过截图，此时没有 frame_id。控件信息不可用或列表截断时附图。需要检查小图标、遮挡和排版时用 `image=true`。只允许文字结果时用 `image=false`。
+推荐先用 `rd_read` 请求 `{"action":"computer_observe","params":{"view":"active","image":"auto"}}`。Hub 调用还要提供顶层 target。RD 优先返回像素坐标、控件名称、角色和可操作引用。能用控件回答时跳过截图，此时没有 frame_id。控件信息不可用或列表截断时附图。需要检查小图标、遮挡和排版时用 `image=true`。只取控件时同时传 `elements:true` 和 `image:false`。
 
 下面的 `rd_control` 示例在同一个窗口内填写、保存、等待新按钮出现、打开结果并确认标题。用实际视图和界面文字替换示例值。
 
@@ -195,13 +234,13 @@ Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由�
 }
 ```
 
-- 名称精确匹配当前视图内唯一、可用的控件。可传 role 消歧，仍有多个候选时使用下方的 ref。普通步骤会在整批开始前预检，带正数 timeout_ms 的目标到达该步才查找并等待。等待额度与 wait 步骤、拖拽合计最多 5000 ms。最外层 wait_for 单独确认最终结果。
-- `fill` 替换标记为 editable 的字段。Linux 优先使用可编辑文本接口，未提供该接口时先确认焦点再使用键盘。写后在本机核对内容，无法确认时停止后续步骤并按 UNKNOWN 处理。密码字段不在支持范围内。Windows 目前仍用传统子控件、坐标和按键。
-- 匹配失败时查看 result.completed 和从零开始的 result.step_index。自动模式可能随错误附上当前画面，供重新选点。已执行步骤不会回滚，原请求重放不会重做操作。只有确认前序结果后才为剩余动作创建新请求。窗口或焦点改变时先重新观察。
+- 名称精确匹配当前视图内唯一、可用的控件。可传 role 消歧，仍有多个候选时使用下方的 ref。当前视图内的即时选择器在输入前一并预检，切换窗口后的选择器在新窗口解析，带正数 timeout_ms 的目标到达该步才查找并等待。等待额度与 wait 步骤、拖拽合计最多 5000 ms。最外层 wait_for 单独确认最终结果。
+- `fill` 用当前 `ref` 或唯一的 `name` 和可选 `role` 选择可编辑字段。完整活动窗口只有一个可用且可编辑的字段时，`fill` 可以只传 `text`。多个匹配项会停止操作。`type` 和 `key` 的 `keyboard=sent_unverified` 仅表示已发按键，必须再看应用反馈。Linux 优先使用可编辑文本接口，未提供该接口时先确认焦点再使用键盘。写后在本机核对内容，无法确认时停止后续步骤并按 UNKNOWN 处理。Chromium 无可编辑接口时，Linux 使用带焦点校验的键盘输入，含非 ASCII 的组合输入最多 256 个字符。若回读不符，先查看返回画面，不要重发整批。密码字段不在支持范围内。Windows 目前仍用传统子控件、坐标和按键。
+- 匹配失败时查看 result.completed 和从零开始的 result.step_index。自动模式可能随错误附上当前画面，供重新选点。已执行步骤不会回滚，原请求重放不会重做操作。只有确认前序结果后才为剩余动作创建新请求。窗口或焦点改变时先检查回包里的新视图，缺少视图时再重新观察。
 
 #### 使用可见控件的临时引用
 
-文字表单可以先用 `rd_read` 读取活动窗口和控件。只需控件时指定 `image=false`。初次接触未知应用时保留图片，便于在应用未提供控件时直接按图操作。
+文字表单可以先用 `rd_read` 读取活动窗口和控件。只需控件时指定 `elements:true` 和 `image:false`。初次接触未知应用时保留图片，便于在应用未提供控件时直接按图操作。
 
 ```json
 {"target":"lihe","action":"computer_observe","params":{"view":"active","elements":true,"image":false}}
@@ -216,7 +255,7 @@ Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由�
 - `activate` 重新核对控件位置、角色、名称和可用性后点击其中心。它仍受窗口遮挡影响。切换应用或打开弹窗后，使用回图中的新视图。若控件失效，依据回执中的已完成步数重新观察。
 - `wait_for` 精确匹配当前可见控件名称，默认等 2500 ms。只传 `wait_ms` 时等待像素变化，基准为 `if_frame` 或首帧。两种等待最多 5000 ms，可用于观察或操作。启用等待时默认立即开始检查。检查 `screen.wait` 的 matched、timeout 或 unavailable。超时不代表输入失败，不要直接重发。动画也会改变像素，验证保存等结果时应选用保存后才出现的名称。
 - `view=active` 截取前台窗口的可见矩形。小目标可用 `region` 指定上次预览图里的 x、y、width、height，保持相同的 view 和 max_edge。RD 取出该范围的原始像素，按最长边上限返回。后续坐标相对新图左上角，直接用新 `view_id` 操作。
-- Linux 通过 pyatspi 和当前会话的 AT-SPI 查询可见控件。Windows 仅尝试读取传统 Win32 子控件。每次最多返回 32 项。遇到 `elements_status=none_observed` 或 `unavailable` 时使用图片，无法据此认定页面中没有目标。
+- Linux 通过 GI 访问当前会话的 AT-SPI。X11 的 1×1 焦点代理会沿窗口层级解析到实际客户窗口。Windows 仅尝试读取传统 Win32 子控件。每次最多返回 32 项。遇到 `elements_status=none_observed` 或 `unavailable` 时使用图片，无法据此认定页面中没有目标。`elements:true`、`image:false` 且未找到控件时，按 `next_call` 获取同一区域图像。
 
 ### 从新会话接手
 
@@ -224,7 +263,7 @@ Hub 的 `{"action":"list_tasks"}` 只查询本调用者的工作，按节点各�
 
 ## Hub Agent 通信
 
-直接连接已授权 Hub 的 `/mcp`，从 `describe` 查 `register_agent`、`list_agent_sessions`、`update_agent`、`send_agent_message`、`read_inbox` 和 `ack_agent_message`。通信以独立会话密钥和明确收件人寻址。离线会话仍可收件，退役只停止新的通信，原会话历史可通过游标查回。发送、投递和已读是独立回执。见 [通信契约与图形视图](../repair/agent-mailbox.md)。
+直接连接已授权 Hub 的 `/mcp`，从 `describe` 查 `register_agent`、`list_agent_sessions`、`update_agent`、`send_agent_message`、`read_inbox` 和 `ack_agent_message`。这些全局调用省略 `target`。首次注册填写 `computer_id`、`app`、`name`，并生成自己的私密 `session_key`（32 个随机字节编码为 64 个小写十六进制字符）。续期或恢复时保留原密钥并更换请求键。通信以独立会话密钥和明确收件人寻址。离线会话仍可收件，退役只停止新的通信，原会话历史可通过游标查回。发送、投递和已读是独立回执。见 [通信契约与图形视图](../repair/agent-mailbox.md)。
 
 ## Hub 渠道通知
 
@@ -241,7 +280,7 @@ Hub 的 `{"action":"list_tasks"}` 只查询本调用者的工作，按节点各�
 ## Hub 长任务与跨会话接续
 
 1. 提交前保存目标与稳定的 `client_request_id`。响应丢失时按原节点、动作与请求键调用 `operation_status`，得到 `task_id` 后沿 `get_task` 读取当前状态。换会话需要同一授权主体。仅在要发送新一轮目标时用 `submit_task(continue_task_id, prompt, client_request_id)`。
-2. 已支持原生订阅的宿主可按 `terminal_subscription.events` 选择 `task.completed`、`task.failed`、`task.cancelled`，每个事件复用 `terminal_subscription.params` 中的节点 ID、任务 ID 与 `replay=retained`。Fusion 主控使用 `fusion.main_terminal` 加原 work 和 run。先完成后登记也能回放保留事件。按事件 ID 去重，再核对终态、输出与产物。
+2. 主动拉取时，普通任务按 `terminal_subscription`、Fusion 主控按 `main_terminal_subscription` 中的工具名和完整 `arguments` 调用。RD 把 `target` 放在 `action` 同层。推荐调用带 `terminal_only:true`，只等待普通任务的完成、失败、取消，或指定 `run_id` 的 Fusion 主控终态。需要进度或审批事件时使用普通订阅。若要唤醒宿主，改用 `host_subscription.triggers` 调用宿主的 `subscribe_to_events`，补充标题和后续工作说明。每个触发器的 `params.target` 属于宿主契约。先完成后登记也能回放保留事件。按事件 ID 去重，再核对终态、输出与产物。
 3. `host_subscription_unconfirmed` 表示宿主是否登记仍未确定。`webhook_verified` 只证明回调挑战通过。宿主是否实际运行需要接收端证据。`pull_only` 需要主动读取，无法自行唤醒对话。
 4. Hub 主动拉取可用 `update_event_subscription`，顶层选 `target`，参数传 `op=subscribe`、`task_id` 或 `task_ids`、`replay=retained` 与请求键。换会话后用 `list_event_subscriptions` 找回订阅，用 `pull_events(id)` 重读未确认内容。核验整页后才用新请求键按 `op=ack,id,cursor` 确认。遇到 `truncated`，先回查原任务账本。空页的 `next_call` 可继续等待，读取超时不会取消任务。
 5. 已有工作项可直接按索引调用 `fusion_submit` 续做或 `fusion_update` 处理。多目标或未索引时补原 `target`。任务内沟通用 `mail_send`，普通会话互发用 `send_agent_message`，回复仅需给出原消息 ID、正文及自己的会话凭据和请求键。存储回执与实际执行分开核验。
@@ -299,7 +338,7 @@ Hub MCP 用顶层 `target` 选择订阅节点，参数只携带操作和订阅�
 | 查询任务与读取结果 | `list_tasks`、`get_task` 的终态预览，完整账本输出用 `read_task_output` |
 | 恢复订阅与拉取变化 | `list_event_subscriptions`、`pull_events`、`update_event_subscription`（写） |
 | 原生交互与任务控制 | `approve_task`、`cancel_task` |
-| 明确失败或取消后的新尝试 | `retry_task` |
+| 明确失败或派发前取消后的新尝试 | `retry_task` |
 | 恢复原操作 | `operation_status`，包含关联任务、原生观察或传输进度 |
 | 会话、设置、队列与可用动作 | `read_session` 的 `view` 选择对应信息，控制使用 `set_session_setting`、`manage_session` 或 `queue_action` |
 | 跨机文件 | `transfer_file` 发起，`operation_status` 观察，`manage_transfer` 续传或取消 |
@@ -343,7 +382,7 @@ Hub MCP 用顶层 `target` 选择订阅节点，参数只携带操作和订阅�
 
 `list_sessions` 保留无参调用和 `sessions` 数组，优先返回有最新活动时间的已授权本机会话。调用 `list_sessions` 或 `read_session` 时，可用 `detail:true` 查看已有的原生传输和路由证据。`app` 按 Agent 筛选，`active_only: true` 仅返回运行中或待确认的会话，`workspace` 按目录边界匹配项目及其子目录。`limit` 为 1–150，默认 10。保持配对、过滤条件和页大小一致，将 `next_cursor` 原样传作下一页的 `cursor`。`next_cursor: null` 表示读完。目录成员或排序变化导致 `session_cursor_stale` 时，从第一页重新遍历。
 
-精确会话可直接使用 `list_sessions` 返回的 `session_id`。将它传给 `send_message`、`read_session` 或 `submit_task`。Hub 可从该 ID 选择节点，显式 `target` 需要指向同一节点。使用 `send_message` 取得原操作回执，使用 `submit_task` 在该会话中开始一个受跟踪的轮次，再用返回的 task ID 或事件订阅观察。ID 随原生会话地址稳定，解析后仍执行现有节点、工作区及会话校验。精确原生地址与 `continue_task_id` 仍可独立使用。
+精确会话可直接使用 `list_sessions` 返回的 `session_id`。将它传给 `send_message`、`read_session`、`submit_task`、`set_session_setting`、`manage_session` 或 `queue_action`。历史默认折叠无正文占位和已识别的 RD 注入内容，需要核查时用 `detail:true`。Hub 可从该 ID 选择节点，显式 `target` 需要指向同一节点。使用 `send_message` 取得原操作回执，使用 `submit_task` 在该会话中开始一个受跟踪的轮次，再用返回的 task ID 或事件订阅观察。ID 随原生会话地址稳定，解析后仍执行现有节点、工作区及会话校验。精确原生地址与 `continue_task_id` 仍可独立使用。
 
 `read_session` 和 `set_session_setting` 可用 `app`、`thread_id` 与该传输所需的 `project_path` 寻址。Codex 的后台窗口由注册表确定。存在多个窗口传输时，中继按授权目录和原生线程查找唯一窗口。无法确认唯一窗口时，按错误中的 `list_sessions` 建议查找精确 `window_id`，再保留原视图、设置类别和线程。显式窗口仍决定传输归属。所传项目路径必须与原生会话一致。
 
@@ -385,7 +424,7 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 `read_session` 默认返回分页历史。指定 `view:"summary"` 获取用途和最近状态，`view:"settings"` 与 `kind` 获取原生设置和候选，`view:"queue"` 查看原生队列，`view:"actions"` 查看可用操作及限制。非历史视图无需读取会话正文。写设置时沿用当前传输返回的值。精确会话地址、队列动作和支持范围由原生 Driver 决定。Claude 显式模型的实际执行证据在任务 `model_evidence` 中。
 
-排队项操作以原生队列回读的最新 ID 为准；部分 Codex 桌面版本编辑时会生成新 ID，并由原生保留顺序和草稿。任务 prompt 保持不可变，编辑原生队列不等于修改原任务。`cancel_task` 只中断可证明归属的当前已接纳轮次；尚未晋升的原生排队项用 `queue_action` 的 `remove` 删除，不能通过 Stop 队头代替。
+已确认不在队列的项返回 `queue_item_not_found`，跟随 `next_call` 刷新队列。排队项操作以原生队列回读的最新 ID 为准；部分 Codex 桌面版本编辑时会生成新 ID，并由原生保留顺序和草稿。任务 prompt 保持不可变，编辑原生队列不等于修改原任务。`cancel_task` 只中断可证明归属的当前已接纳轮次；尚未晋升的原生排队项用 `queue_action` 的 `remove` 删除，不能通过 Stop 队头代替。
 
 ### 幂等、超时与结果未知
 
@@ -402,7 +441,7 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 普通 MCP/PWA 自动派发按目标电脑、配对设备和软件计数，默认配额 `dispatchConcurrency=3`。Fusion Worker 按宿主和软件使用独立的 `fusionWorkerConcurrency`，默认 3，配置在 Relay 启动时载入。Fusion 主控轮次按 `runId` 串行，保留同轮等待 Worker 的 `wake=inline`。普通任务、主控和 Worker 对同一原生会话仍保持互斥。
 
 具备持久派发授权时，`submit_task` 或 `retry_task` 通过原调度器进入自动派发与补位。席位满时已授权的等待任务保持 `QUEUED`，并附 `await_automatic_dispatch`。实际执行前复核原设备、OAuth 客户端、项目和原生目标。原生审批由对应软件处理。
-确认原任务 `FAILED` 或 `CANCELLED` 后，使用 `retry_task`、原任务 ID 和新的稳定请求 ID 授权一次新尝试。新任务记录 `retry_of`，在当前授权下提交或排队。不能持久等待且尚未提交的情况保留确定的准入结果。历史已准备任务可查询及取消。原任务 `UNKNOWN` 时继续沿原身份观察。
+确认原任务失败或在队列中取消，且重试不会重复既有副作用后，使用 `retry_task`、原任务 ID 和新的稳定请求 ID 授权一次新尝试。新任务记录 `retry_of`，在当前授权下提交或排队。不能持久等待且尚未提交的情况保留确定的准入结果。历史已准备任务可查询及取消。原任务 `UNKNOWN` 时继续沿原身份观察。
 
 `list_tasks` 的 `matched` 与 `counts` 按当前授权设备和过滤条件统计，覆盖分页前的台账记录。`active` 仅统计该设备正在执行或等待原生确认的任务。默认 attention 页略过超过一天未写入的 UNKNOWN，当前页条数可能低于 `limit`。归档任务可以用原 `task_id` 查询。沿 `next_cursor` 翻页可继续读取后面的当前任务。
 
@@ -414,7 +453,7 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 发送处理开始之前的项目、绑定、授权或就绪检查明确失败时，任务为 FAILED；一旦开始原生发送，无法确认实际结果就保留 UNKNOWN。操作已执行但最终回执存储失败时，也必须保持未知语义与去重边界。已返回的 task ID 或原生回执可用于查询，不能据此重复派工。
 
-`retry_task` 只接受已明确 `FAILED` 或 `CANCELLED` 的任务，并产生一次新的尝试；应先确认失败原因及实际副作用。超时处理同样先核对状态，必要时对原任务执行确切取消，不能无限等待或自动重复发送。
+原生任务被中断时，即便 `CANCELLED` 已确认，已写入的文件等副作用也可能存在。`task_retry_not_safe` 会说明原任务状态和拒绝原因，沿 `next_call` 核实原任务，再决定是否单独提交尚未完成的部分。原生执行成功但缺少 Worker 结案时，普通任务和合成结果均提示 `awaiting_review`，先核验输出。超时处理同样先核对状态，必要时对原任务执行确切取消，不能无限等待或自动重复发送。
 
 ### 跨设备核实与结清占位
 

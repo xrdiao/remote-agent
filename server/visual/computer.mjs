@@ -45,14 +45,15 @@ function invoke(request, options) {
     child.once('close', () => {
       clearTimeout(timer);
       if (request.steps && completed === request.steps.length) {
-        resolve({ completed, frame:result?.screen ? result : {capture_error:'computer_capture_failed'} });
+        resolve({ completed, frame:result?.screen || result?.window_closed ? result : {capture_error:'computer_capture_failed'} });
         return;
       }
       if (!request.steps && result && !result.error) return resolve(result);
       const code = failure || result?.error || 'computer_capture_failed';
       const stopped = !failure && Number.isInteger(result?.stopped)
-        && (completed === granted || code === 'computer_focus_unconfirmed');
-      if (stopped && result.frame && allowed(options)) options.onComputerFrame?.(result.frame);
+        && (completed === granted || result.before_input || ['computer_focus_unconfirmed','computer_window_missing',
+          'computer_window_timeout','computer_user_interrupted'].includes(code));
+      if ((stopped || code === 'computer_fill_unconfirmed') && result?.frame && allowed(options)) options.onComputerFrame?.(result.frame);
       const uncertain = !stopped && granted > 0 && !(completed === 0 && ['computer_view_changed','computer_element_changed','computer_no_window'].includes(code));
       const reported = uncertain && code !== 'computer_fill_unconfirmed' ? 'computer_input_unconfirmed' : code;
       reject(Object.assign(Error(reported), {
@@ -76,7 +77,9 @@ export async function computerUse(device, args, options = {}) {
     const result = await pending;
     if (!args.steps) return result;
     if (allowed(options)) options.onComputerFrame?.(result.frame);
-    return { completed:result.completed };
+    const rawKeyboard = args.steps.some(step => ['type','key'].includes(step.action));
+    return { completed:result.completed, ...(args.steps.at(-1).action === 'wait_closed' && {window_closed:true}),
+      ...(rawKeyboard && {keyboard:'sent_unverified'}) };
   } catch (error) {
     if (args.view !== 'status' || !Object.hasOwn(computerHints,error.message)) throw error;
     return { available:false, input:false, reason:error.message, hint:computerHints[error.message] };

@@ -78,7 +78,8 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
     let observed;
     try { observed = await request(access, 'operation_status', { ...ref, mcp_v3: true }, options); }
     catch (error) {
-      if (error.code === 'operation_not_found' && ref.operation_id && !options.leaseReceipt && !options.pairedAuthority)
+      // A Hub receipt frame often carries only the ID. Use the same workspace as lease_file.
+      if (error.code === 'operation_not_found' && ref.operation_id && !options.leaseReceipt && !peerWorkspaceScope())
         return receipt(access, ref, {...options, leaseReceipt:true}, writing);
       if (writing && error.code === 'kernel_unavailable') error.retry = 'query_original';
       throw error;
@@ -188,11 +189,13 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         return { ...result, computer_id: computerId(), device_id: access.device.id };
       }
       if (leaseActions.has(action)) {
-        const project_path = localFilePath(input.project_path);
-        if (!taskProjectAllowed(project_path)) throw Error('task_project_outside_paired_root');
         const { operation_id: _, ...args } = input;
+        if (action === 'lease_file' || input.project_path !== undefined) {
+          args.project_path = localFilePath(input.project_path);
+          if (!taskProjectAllowed(args.project_path)) throw Error('task_project_outside_paired_root');
+        }
         options.beforeKernelWrite?.();
-        await request(access, action, { ...args, project_path, client_request_id: options.clientRequestId }, options);
+        await request(access, action, { ...args, client_request_id: options.clientRequestId }, options);
         return receipt(access, { action, client_request_id: options.clientRequestId }, options, true);
       }
       if (action === 'get_task') return projectTask(await readRow(access, input.task_id, options, true), true);

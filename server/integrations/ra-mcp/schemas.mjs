@@ -134,8 +134,8 @@ export const eventActions = new Set(pullActions.map(def => def.name));
 
 export const definitions=[
   ...pullActions,
-  withPolicy(taskTool('computer_observe', 'Get desktop JPEG and view_id. view=active crops to the foreground window. image=auto prefers accessible controls and falls back to JPEG. elements=true includes controls. image=false skips JPEG. wait_for matches a visible name. Requires control except view=status. if_frame suppresses unchanged images.', observeFields), { observe:true }),
-  taskTool('computer_act', 'Apply 1–16 steps to the observed desktop and return a fresh image. Use view_id from computer_observe and optional if_frame for a strict visual match. Use image pixels, activate(ref), activate(name,role?,timeout_ms?) or fill(name,text,role?,timeout_ms?) to replace a field. Named targets must be unique and resolve at the step. image=auto prefers controls. wait_for waits for a control name, wait_ms alone for visual change. Max 5 seconds of waits and drags, 2048 text characters. Retry only with the original request ID.', {...actFields,...operation}, ['view_id','steps','operation_id'],mutation),
+  withPolicy(taskTool('computer_observe', 'Get desktop JPEG and view_id. view=active crops to the foreground window. windows=true lists visible windows for focus_window. image=auto prefers accessible controls and falls back to JPEG. elements=true includes controls. image=false skips JPEG. wait_for matches a visible name. Requires control except view=status. if_frame suppresses unchanged images.', observeFields), { observe:true }),
+  taskTool('computer_act', 'Apply 1–16 steps to the observed desktop and return a fresh image. Use view_id from computer_observe and optional if_frame for a strict visual match. Use image pixels, activate(ref), activate(name,role?,timeout_ms?) or fill(ref,text) / fill(name,text,role?,timeout_ms?) to replace and verify an editable field. fill(text) alone requires one editable field in an uncropped active window. Use a wait_window step with title for a dialog or a focus_window step with ref from screen.windows to switch. Then use names or keys, never old coordinates or refs. End with wait_closed after a key/activate/click to verify the window closed. Raw type/key confirm injection only, not application acceptance. Named targets must be unique and resolve at the step. image=auto prefers controls. wait_for waits for a control name, wait_ms alone for visual change. Max 5 seconds of waits and drags, 2048 text characters. Retry only with the original request ID.', {...actFields,...operation}, ['view_id','steps','operation_id'],mutation),
   ...phoneDefinitions,
   withPolicy(tool('list_devices','List the paired RD computer represented by this server.'), { host: true }),
   withPolicy(taskTool('list_nodes', 'Discover this computer and currently authorized Hub nodes. Use dispatchable=true to request confirmed free executors. verified_only=true requires recent successful inference and free slots. model requires the exact native model ID.',
@@ -143,7 +143,7 @@ export const definitions=[
   withPolicy(tool('list_agents','Discover native agents available on this paired computer.'), { internal: true }),
   withPolicy(taskTool('get_host_resources', 'Read host hardware, ready Agents and local ordinary, Fusion main and Worker activity. Historical task occupancy is evidence to verify. Set detail=true for installed models and skills. Optional model focuses recent_inference on matching evidence. Only model confirms an actual ID, requested_model alone is unverified.', { detail, model:text(180) }), { linuxLite: true, observe: true, projection: 'hostResources' }),
   withPolicy(taskTool('list_cluster_overview', 'Collect cross-node resource diagnostics with explicit live probes. Use list_nodes for target selection and get_host_resources for one computer.', { detail }), { linuxLite: true, observe: true }),
-  withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or select a work item by work_id. The Hub routes indexed IDs and requires target when no route is known. Use wait_ms to wait for delivery or a blocker. The view separates work status and phase from the run status. Set detail=true for native evidence.',
+  withPolicy(taskTool('fusion_status', 'Discover Fusion controllers and workbenches, or select a work item by work_id. The Hub routes indexed IDs and requires target when no route is known. Use wait_ms to wait for delivery or a blocker. With work_id, status follows the work and run_status names the workspace state. For awaiting_delivery, inspect works[0].main_result before continuing. detail=true for full evidence.',
     { run_id: operation.operation_id, project_path: text(1024), work_id: operation.operation_id, detail,
       wait_ms: integer(0, FUSION_STATUS_WAIT_MS) }), { observe: true }),
   taskTool('fusion_submit', 'Submit a prompt to Fusion. Supply project_path to find or create a workbench, run_id to use its main session, or work_id to continue the same work. The receipt links to fusion_status for results.', {
@@ -164,7 +164,7 @@ export const definitions=[
           execution: { type: 'object', properties: { app: text(50), model: text(180), effort: text(60) } } } } } } },
     ...operation,
   }, ['prompt', 'operation_id'], mutation),
-  taskTool('fusion_update', 'Stop, resume, reconcile or answer. Use op; action is an alias. Stop/resume accept optional work_id and task_id. text applies to answer only. For questions and approvals follow fusion_status attention next_call after obtaining the user decision.', {
+  taskTool('fusion_update', 'Stop, resume, reconcile or answer. Use op; action is an alias. Stop/resume accept optional work_id and task_id. Reconcile accepts optional work_id to check existing attempts without resubmission. text applies to answer only. For questions and approvals follow fusion_status attention next_call after obtaining the user decision.', {
     run_id: operation.operation_id, work_id: operation.operation_id, task_id: text(160),
     op: { type: 'string', enum: ['stop', 'resume', 'reconcile', 'answer'] },
     action: { type: 'string', enum: ['stop', 'resume', 'reconcile', 'answer'], description: 'Compatibility alias for op.' },
@@ -175,17 +175,17 @@ export const definitions=[
     native_action: { type: 'object', description: 'Compatibility payload for older next_call responses.' }, ...operation,
   }, ['run_id', 'operation_id'], mutation),
   withPolicy(taskTool('list_sessions','List authorized local sessions by recent activity, 10 per page by default. active_only includes running or waiting sessions. Use next_cursor with the same filters and limit.',sessionListInput), { projection: 'sessionPage' }),
-  withPolicy(taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. For view=settings, kind is required: model, effort, fast or permission. Use returned native values, not display labels. Only view=history accepts limit and before. Use next_before as before.',
+  withPolicy(taskTool('read_session','Read session status and bounded native conversation messages in chronological order. Choose view=history, summary, settings, queue or actions. For view=settings, kind is required: model, effort, fast or permission. Use returned native values, not display labels. Only view=history accepts limit and before. Use next_before as before. Empty placeholders and RD dispatch instructions are hidden unless detail=true.',
     {...sess,detail,summary:{type:'boolean',default:false},view:{type:'string',enum:['history','summary','settings','queue','actions'],default:'history'},...setting,if_version:versionCondition,limit:{type:'integer',minimum:1,maximum:30,description:'History view only. Maximum messages on this page.'},before:{...text(2048),description:'History view only. Pass the previous next_before cursor.'}},Object.keys(sess)), { session: true, inferWindow: true, projection: 'session', versioned: true, observe: true }),
   withPolicy(taskTool('send_message','Send to an exact native session. Default idle refuses busy; explicitly choose queue or now. Grok Build supports idle and queue. Claude now requests text-only native priority next on a compatible SDK turn, including a turn owned by this task caller. Read the original operation_status for native_append with same_turn or next_turn and the native result UUID. UNKNOWN preserves the original ID for readback. Devin now may interrupt. Unsupported modes fail. For task events, use submit_task with the same thread_id.',{...sess,message:taskOptional(16000),when,...operation,
     attachments:{type:'array',maxItems:4,items:text(256000),description:'Claude direct send only. Inline PNG/JPEG/GIF/WebP or UTF-8 text data URLs.'},
     file_references:{type:'array',maxItems:8,items:text(1024),description:'Claude direct send only. Relative paths in the bound project, read through native approval.'}}, [...Object.keys(sess),'message','operation_id'],mutation), { session: true }),
   withPolicy(tool('read_session_setting','Read native model/effort/fast candidates and checked values through the phone control path.',{...windowSession,...setting}), { internal: true, session: true, capability: 'readSettings' }),
-  withPolicy(tool('set_session_setting','Set an exact advertised candidate and read it back. Some transports require an idle session.',{...windowSession,...setting,value:text(180),...operation},mutation), { session: true, inferWindow: true, capability: 'updateSettings', receipt: 'settings' }),
+  withPolicy(tool('set_session_setting','Use session_id and an exact value from read_session(view=settings) to set a native option and read it back. Some transports require an idle session.',{...windowSession,...setting,value:text(180),...operation},mutation), { session: true, inferWindow: true, capability: 'updateSettings', receipt: 'settings' }),
   withPolicy(tool('list_session_actions','Discover supported operations for an exact session, including action availability.',sess), { internal: true, session: true }),
-  withPolicy(taskTool('manage_session','Manage a session using its advertised native actions. Close releases runtime resources and preserves history.',{...sess,action:{type:'string',enum:['rename','archive','delete','fork','close']},name:taskOptional(80),up_to_message_id:{type:'string',pattern:mcpOperationUuid.source},...operation},[...Object.keys(sess),'action','operation_id'],mutation), { session: true }),
+  withPolicy(taskTool('manage_session','Use session_id with an action advertised by read_session(view=actions). Close releases runtime resources and preserves history.',{...sess,action:{type:'string',enum:['rename','archive','delete','fork','close']},name:taskOptional(80),up_to_message_id:{type:'string',pattern:mcpOperationUuid.source},...operation},[...Object.keys(sess),'action','operation_id'],mutation), { session: true }),
   withPolicy(tool('read_session_queue','Read the exact session queue. Claude reports the RD next-turn queue.',windowSession), { internal: true, session: true, capability: 'nativeQueue' }),
-  withPolicy(taskTool('queue_action','Operate an exact queue item or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation), { session: true, capability: 'nativeQueue' }),
+  withPolicy(taskTool('queue_action','Use session_id and a queue_id from read_session(view=queue), or clear waiting items when advertised. Send follows the delivery mode returned by the queue provider.',{...windowSession,action:{type:'string',enum:['edit','send','remove','clear']},queue_id:taskOptional(300),text:taskOptional(16000),...operation},[...Object.keys(sess),'action','operation_id'],mutation), { session: true, capability: 'nativeQueue' }),
   diagnosticsRead,
   taskTool('gate_create','Pause orchestration on exactly one task_id or work_id pending a decision. The coordinator answers unless requires_human is true. A gate never grants native permissions.',
     {...taskId, work_id:taskId.task_id, question:text(1500), options:{type:'array',minItems:1,maxItems:12,items:text(100)},
@@ -215,9 +215,9 @@ export const definitions=[
   taskTool('lease_file','Acquire an advisory lease for a file in the target project. Continue to use expected_sha256 for save_file and patch_file. Recover the lease receipt on this target with operation_status.',
     {project_path:text(1024),path:text(1024),ttl_ms:{...integer(1000,3600000),default:120000},...operation},
     ['project_path','path','operation_id'],{...mutation,destructiveHint:false,idempotentHint:true}),
-  taskTool('release_file','Release a file lease owned by the caller. Pass the original project, path and lease_id.',
+  taskTool('release_file','Release your lease by lease_id. Optionally verify both original project_path and path.',
     {project_path:text(1024),path:text(1024),lease_id:operation.operation_id,...operation},
-    ['project_path','path','lease_id','operation_id'],{...mutation,destructiveHint:false,idempotentHint:true}),
+    ['lease_id','operation_id'],{...mutation,destructiveHint:false,idempotentHint:true}),
   withPolicy(tool('save_file','Replace existing UTF-8 file only if its SHA-256 matches.',{...file,content:text(131072),
     expected_sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},...operation},mutation), { host: true, workspaceFile: true }),
   withPolicy(tool('patch_file','Replace one exact text occurrence in an existing UTF-8 file up to 8 MiB. Read the relevant lines with read_file and pass its whole-file SHA-256. old_text must appear exactly once, including whitespace and line endings. Pass an empty new_text to delete the match.', {
@@ -273,10 +273,10 @@ export const definitions=[
   withPolicy(taskTool('start_task','Request execution of the same create-only task using task_id and a stable client_request_id or operation_id. For review_dispatch_capacity, advance independent work and re-evaluate on new capacity evidence. Durably authorized automatic waits start on their own.',{...taskId,...operation},['task_id','operation_id'],mutation), { internal: true, receipt: 'task' }),
   withPolicy(taskTool('get_task','Read the original task and its pending approval or terminal output preview. Follow next_call to wait for a change on the same task without polling. Set detail=true for native IDs and evidence. For UNKNOWN recover on the original ID.',{...taskId,detail,if_version:versionCondition},['task_id']), { projection: 'task', longPoll: true, versioned: true, observe: true }),
   withPolicy(taskTool('list_tasks','List owned ledger tasks, 10 per page by default. Hub calls count only tasks visible to the caller. Direct Relay calls list the paired device ledger. Filter by app, project_path, project_match or state. Reuse filters, order and limit with next_cursor. Counts and complete apply to the returned scope. Pass app for its dispatch slots, or include_capacity=true for every app. Use detail=true for full records.',taskListInput,[]), { projection: 'taskPage', versioned: true }),
-  taskTool('mail_peek', 'Inspect the oldest unread message without consuming it. delivered_at records durable inbox insertion, read_at records consumption, and ack_at records explicit acknowledgement.',
-    { mailbox: taskOptional(300) }),
-  taskTool('mail_wait', 'Wait for unread mail or a change from if_version for up to 25 seconds. Keeps mail unread. Reuse next_call after unchanged.',
-    { mailbox: taskOptional(300), if_version: taskOptional(64), wait_ms: { type: 'integer', minimum: 0, maximum: 25000 } }),
+  taskTool('mail_peek', 'Preview Task Mailbox messages oldest first without marking them read. Returns messages, unread_count and next_call for more. Omit mailbox for your inbox. Pass task:<id> to inspect owned Worker mail.',
+    { mailbox: taskOptional(300), limit: { ...integer(1,10), default:5 }, after_message_id:text(64) }),
+  taskTool('mail_wait', 'Wait for unread mail or a change from if_version for up to 25 seconds. Returns the unread page without consuming it. Follow next_call after unchanged.',
+    { mailbox: taskOptional(300), limit: { ...integer(1,10), default:5 }, if_version: taskOptional(64), wait_ms: integer(0,25000) }),
   taskTool('mail_status', 'Recover the original write receipt with the same write_action and client_request_id. Use the original Relay and OAuth principal.',
     { write_action: { type: 'string', enum: ['mail_send', 'mail_read', 'mail_ack'] }, client_request_id: clientRequestIdSchema },
     ['write_action', 'client_request_id']),
@@ -284,10 +284,10 @@ export const definitions=[
     { to: taskOptional(300), reply_to_message_id: taskOptional(64),
       kind: { type: 'string', enum: ['progress','result','question','escalation','heartbeat','note'] },
       body: text(16384), ...operation }, ['kind','body','operation_id'], mutation),
-  taskTool('mail_read', 'Consume the oldest unread message and set read_at. Use mail_peek for a non-consuming read.',
-    { mailbox: taskOptional(300), peek: { type: 'boolean' }, ...operation }, ['operation_id'], mutation),
-  taskTool('mail_ack', 'Set ack_at on a delivered message and mark it read if needed.',
-    { mailbox: taskOptional(300), message_id: text(64), ...operation }, ['message_id','operation_id'], mutation),
+  taskTool('mail_read', 'Claim the oldest unread Task Mailbox message in result. Set limit to claim a batch in result.messages. unread_count is the remaining total. Use mail_peek to preview or mail_ack to acknowledge exact IDs.',
+    { mailbox: taskOptional(300), peek: { type: 'boolean' }, limit: integer(1,10), ...operation }, ['operation_id'], mutation),
+  taskTool('mail_ack', 'Acknowledge one message_id or a batch of message_ids in this mailbox, marking each read if needed. Atomic. Returns unread_count.',
+    { mailbox: taskOptional(300), message_id: text(64), message_ids: { type:'array', items:text(64), minItems:1, maxItems:10, uniqueItems:true }, ...operation }, ['operation_id'], mutation),
   withPolicy(taskTool('list_task_occupancy','List redacted local dispatch holders across all paired and former devices. Requires ra:control. The ledger state is a candidate for verification, not proof of native activity or staleness.',
     {app:sess.app, limit:integer(1,100), after:taskId.task_id},[]), { localControl: true }),
   withPolicy(taskTool('settle_task_occupancy','Verify one local dispatch holder with its original native driver and release it when terminal or verifiably detached or idle. Requires ra:control. Returns redacted evidence and refuses live or unconfirmed work. Use operation_status with the same client_request_id to recover the receipt.',
@@ -307,7 +307,7 @@ export const definitions=[
   taskTool('task_abandon','Release an owned UNKNOWN dispatch and retain its UNKNOWN history. Supply run_id for a Fusion Worker. This does not send a stop request. Recover the original receipt with operation_status.',
     {...taskId,dispatch_id:text(140),run_id:taskOptional(140),...operation},
     ['task_id','dispatch_id','operation_id'],{...mutation,idempotentHint:true}),
-  withPolicy(taskTool('retry_task','After a confirmed FAILED or CANCELLED outcome, submit a separately authorized new attempt using the original task_id and a new client_request_id. For UNKNOWN use get_task or operation_status with the original IDs.',{...taskId,...operation},['task_id','operation_id'],mutation), { receipt: 'task', routedWriteOrder: 3 }),
+  withPolicy(taskTool('retry_task','Retry failed work or a task cancelled before native dispatch with the original task_id and a new client_request_id. An interrupted native turn may have changed files. Inspect get_task and its effects before submitting any new goal. For UNKNOWN verify the original IDs.',{...taskId,...operation},['task_id','operation_id'],mutation), { receipt: 'task', routedWriteOrder: 3 }),
 
 ];
 const definitionByName = new Map(definitions.map(definition => [definition.name, definition]));
@@ -330,6 +330,7 @@ for (const definition of definitions) {
   if (actionPolicy(definition.name).recoveryTicket)
     definition.inputSchema.properties.recovery_ticket = { ...routeTicket, description: 'The corresponding read ticket used for routed submit recovery.' };
 }
+definitionForAction('mail_ack').inputSchema.oneOf = [{required:['message_id']}, {required:['message_ids']}];
 const receiptSchema = definitionForAction('operation_status').inputSchema;
 receiptSchema.properties.action.enum = definitions.filter(acceptsClientRequestId).map(def => def.name);
 receiptSchema.oneOf = [
@@ -449,6 +450,13 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
           throw Error('invalid_targets');
         continue;
       }
+      if (def.name === 'mail_ack' && name === 'message_ids') {
+        if (!Array.isArray(value) || value.length < schema.minItems || value.length > schema.maxItems
+            || new Set(value).size !== value.length || value.some(id => typeof id !== 'string'
+              || !id.length || id.length > schema.items.maxLength || id.includes('\0')))
+          throw Error('invalid_message_ids');
+        continue;
+      }
       if (def.name === 'gate_create' && name === 'options') {
         if (!Array.isArray(value) || !value.length || value.length > schema.maxItems
             || value.some(choice => typeof choice !== 'string' || !choice.trim() || choice.length > schema.items.maxLength
@@ -485,6 +493,10 @@ export function checkArgs(def,args, { deferSessionAddress = false } = {}) {
       ||value.includes('\0')||schema.pattern&&!new RegExp(schema.pattern).test(value)
       ||schema.enum&&!schema.enum.includes(value))throw Error('invalid_'+name);
   }
+  if (def.name === 'release_file' && (args.path === undefined) !== (args.project_path === undefined))
+    throw Error(args.path === undefined ? 'invalid_path' : 'invalid_project_path');
+  if (def.name === 'mail_ack' && (args.message_id === undefined) === (args.message_ids === undefined))
+    throw Object.assign(Error('invalid_args'), { fields: ['message_id', 'message_ids'] });
   if (['gate_status','gate_create'].includes(def.name)
       && [args.task_id,args.work_id,args.gate_id].filter(Boolean).length !== 1) throw Error('invalid_gate_selector');
   if (def.name === 'queue_action' && args.action !== 'clear' && !args.queue_id) throw Error('invalid_queue_id');

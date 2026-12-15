@@ -46,6 +46,8 @@ test('the remote observer keeps a long-running identity and retrieves native out
   assert.equal(result.completed, true);
   assert.equal(result.text, 'exact original assistant output');
   assert.equal(result.workerReport.source, 'fallback');
+  assert.equal(result.workerReport.status, 'awaiting_review');
+  assert.equal(observed.at(-1).worker_result.status, 'awaiting_review');
   assert.equal(polls, 5);
   assert.equal(reads, 2);
   assert.deepEqual(observed.map(({ state, available, terminal }) => [state, available, terminal]), [
@@ -142,7 +144,7 @@ test('Fusion presents unreported native output for review while requiring eviden
       Object.assign(runner, { run, commit: edit => edit(run) });
       await runner.completed(attempt.id, { completed: true, text }, { wake: false });
       assert.equal(task.status, status);
-      assert.equal(attempt.workerReport.status, 'failed');
+      assert.equal(attempt.workerReport.status, isolation ? 'failed' : 'awaiting_review');
       assert.equal(attempt.resultEvidence, isolation ? undefined : 'worker_report_missing');
       assert.equal(attempt.result.text, text || '');
       assert.equal(attempt.result.completed, status === 'awaiting_review');
