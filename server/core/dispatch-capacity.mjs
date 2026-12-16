@@ -197,9 +197,10 @@ export function publicFusionWorkerSlots({ limit, inUse, available, complete }) {
   return { limit, in_use: inUse, remaining_slots: available, complete, capacity_scope: 'host_app' };
 }
 
-export function publicDispatchSlots({ app, limit, hostInUse, hostComplete, inUse, available, complete, fusionWorkers }) {
+export function publicDispatchSlots({ app, limit, hostInUse, hostComplete, inUse, available, complete, fusionWorkers, seatSources }) {
   return { app, limit, in_use: hostInUse, complete: hostComplete,
-    capacity_scope: 'host_app', limit_scope: 'device_app', caller_in_use: inUse,
+    capacity_scope: 'host_app', limit_scope: 'device_app', caller_in_use: seatSources ? seatSources.caller_tasks ?? 0 : hostInUse ? undefined : 0,
+    ...(seatSources && { device_in_use: inUse, seat_sources: seatSources }),
     remaining_slots: available, caller_complete: complete,
     ...(fusionWorkers && { fusion_workers: publicFusionWorkerSlots(fusionWorkers) }) };
 }

@@ -145,6 +145,32 @@ test('stopping one work keeps other prompts, and stopping the whole Fusion works
   assert.equal(fusionControllerView(run).overview.state, 'err');
 });
 
+test('delivery settles work before the main turn closes without concealing concurrent work', async () => {
+  for (const status of ['completed','failed']) {
+    const id = randomUUID(), attempt = randomUUID(), other = randomUUID();
+    const { run, runner } = workspace({ projectScoped: true, status: 'running',
+      works: [{ id, status, title: id, plans: [], deliveries: [{ mainAttemptId: attempt, summary: 'verified',
+        ...(status === 'failed' && { outcome: 'failed' }) }] }],
+      attempts: [{ id: attempt, kind: 'main', app: 'agy', workId: id, status: 'running', submission: 'accepted' }],
+    }, 'agy', randomUUID());
+    const read = work_id => readFusion({ id: 'fixture-owner' }, { run_id: run.id, work_id });
+    const delivered = await read(id);
+    assert.equal(delivered.status, status);
+    assert.equal(delivered.run_status, 'waiting');
+    assert.equal((await read()).status, 'waiting');
+    assert.deepEqual(delivered.main_activity, []);
+    assert.deepEqual(delivered.native_finishing, [attempt]);
+    assert.equal(delivered.next_call, undefined);
+    assert.equal(run.attempts[0].status, 'running');
+    runner.commit(next => {
+      next.works.push({ id: other, title: other, plans: [], deliveries: [], status: 'running' });
+      next.attempts[0].workExecutions = [{ workId: other }];
+    });
+    assert.equal((await read(id)).run_status, 'running');
+    assert.equal((await read(other)).main_activity[0].attempt_id, attempt);
+  }
+});
+
 test('a different main attempt in the same run cannot turn a delivered work into a reconcile request', async () => {
   const a = randomUUID(), b = randomUUID(), c = randomUUID(), attempt = randomUUID();
   const { run } = workspace({ projectScoped: true, status: 'waiting',

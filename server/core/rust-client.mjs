@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 
 const version = 1;
-const maxFrame = 16 * 1024 * 1024;
+const maxFrame = 64 * 1024 * 1024;
 const maxInflight = 128;
 const reads = new Set(['hello', 'check_transition', 'get_task', 'list_tasks', 'list_task_occupancy', 'operation_status', 'capacity_snapshot', 'event_read', 'grant_activations', 'grant_work', 'grant_verify', 'grant_can_activate', 'external_send_replay', 'operation_scan_external', 'document_snapshot', 'receipt_binding']);
 const unavailable = retry => Object.assign(Error('kernel_unavailable'), { code: 'kernel_unavailable', retry });

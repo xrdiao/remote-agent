@@ -2,6 +2,7 @@
 pub mod crypto;
 pub mod policy;
 mod store;
+mod schedules;
 mod enrollment;
 mod events;
 mod agent_mailbox;

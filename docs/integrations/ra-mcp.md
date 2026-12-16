@@ -102,6 +102,14 @@ Hub 机主通过本地管理接口开启机主登记窗口，再在终端核对�
 
 示例中的尖括号内容须替换为实际目标、路径、ID 或证据。
 
+### 多机巡检
+
+只需硬件快照时，调用 `rd_read`，传 `{"action":"list_nodes","params":{"view":"resources"}}`。Hub 复用各节点的签名快照，返回节点身份、在线与授权状态、`relay_profile`、`supports_list_tasks`、CPU 使用率与可用核心数、内存及磁盘可用量和总量（字节）、GPU 显存与使用率。省略 view 还可查看应用与可用席位。检查 `observed_at` 和 `capability_state`，缺失指标代表未观测或旧节点未上报，不能当作零。带目标的 `list_nodes` 默认展开详情，传 `view:"resources"` 仍只取巡检摘要。
+
+- `supports_list_tasks:false` 的节点可跳过任务查询。Lite 仍支持已声明的文件和命令动作。节点能力和当前调用者权限分别看 `supported_actions` 和 `effective_access`。
+- `{"action":"get_host_resources","target":"lihe","params":{"view":"resources"}}` 只读硬件，复用短时缓存。改用 `view:"occupancy"` 查看普通池 `by_app` 来源及 Fusion 各池计数。需要模型和技能时省略 view，传 `detail:true`。
+- 收到 `authentication_required` 且 `next_action:"reauthorize"` 时，在 MCP 客户端完成授权或重新连接。已授权但只有读权限时会收到 `insufficient_scope`。客户端若在请求到达 RD 前就停在等待授权，RD 无法向其返回工具结果。写操作保留原请求 ID 核实。
+
 用 `list_nodes` 选电脑。可按 `app`、`capability`、`online` 或 `effective_access` 筛选，再用一次带 `target` 的查询读取选中节点详情。`target` 使用节点别名或 `computer_id`。`device_id` 对应 OAuth 配对身份。Standalone 直连省略目标，远端候选的 `execution_surface:"hub"` 指向 Hub 入口。`list_cluster_overview` 留作显式资源诊断。
 
 Hub MCP 把 `target` 与 `action`、`params` 放在同一层。已建立路由索引的任务和回执可以用原 ID 自动寻址。目录已经满足选机条件时，可以直接执行目标动作。只有需要原生模型或细节时才调用能力查询。按 `client_request_id` 查回执时优先沿用原目标，恢复调用见 `next_call`。带目标的 `describe` 按当前授权和 Relay 公布的动作生成示例。`list_app_capabilities` 可按 `app` 查看选定软件，按需读取 `include_models:true`。配置信息和已观测可用性分别标注。只读令牌的目录与示例使用只读 scope。
@@ -155,6 +163,8 @@ Hub 用 `list_nodes` 选电脑。未指定节点的 `list_devices` 也显示集�
 | `temporarily_unavailable` | 观察到提供商退避或失败。可换型号或稍后再查，已提交的任务仍按原 ID 跟踪。 |
 | `no_confirmed_slot`、`no_ready_app` | 分别检查席位、任务能力和运行状态。 |
 | `offline`、`no_control`、`unobserved` | 核对连接、控制权限或探测结果。 |
+
+节点读取失败时查看 `computer_id`、`effective_access` 和 `hint`。资源查询失败且有近期观测时，`partial:true` 的 `snapshot` 仅供参考，保留原错误。时钟偏差、过期和内核不可用与授权拒绝分别报告。
 
 只查某台机器的型号证据，可给 `get_host_resources` 传 `model`。它只筛选 `recent_inference`，保留主机信息。精确查询在摘要截断前查找，普通摘要最多 12 条。
 
@@ -240,6 +250,18 @@ Hub 用 `list_nodes` 选电脑。未指定节点的 `list_devices` 也显示集�
 - `text_verified:true` 表示全部 `type` 步骤均已回读，部分核对时 `verified_type_steps` 给出从零开始的下标。X11 无可编辑控件的键盘界面仍可接收按键，原始 Unicode 映射依赖 xdotool，每批最多 256 字符。`keyboard:sent_unverified` 表示已派送按键，提交结果需查应用反馈。可用 `wait_closed` 确认弹窗关闭。Windows 仍用原生键盘和传统控件。
 - 匹配失败时查看 result.completed 和从零开始的 result.step_index。自动模式可能随错误附上当前画面，供重新选点。已执行步骤不会回滚，原请求重放不会重做操作。只有确认前序结果后才为剩余动作创建新请求。窗口或焦点改变时先检查回包里的新视图，缺少视图时再重新观察。
 
+#### 客户端没有显示画面时
+
+`image:true` 把 JPEG 放在 MCP 的独立图片内容块里。文本里出现 `image_transport: "attachment"` 表示 RD 已附图。如果宿主只保留文本，使用下面的参数重新观察。将返回的 `image_base64` 解码为 JPEG 交给视觉输入，避免把长字符串直接送进对话。用 `max_edge` 或 `region` 控制大小。截图会重新采集，写操作不要为补取截图而重放。若原先指定了 `if_frame`，补图时去掉它。
+
+```json
+{"action":"computer_observe","target":"lihe","params":{"view":"active","image":"base64","max_edge":640}}
+```
+
+`auto` 遇到可见 Canvas 或网页中可操作控件过少时会同时返回截图。画布未暴露给无障碍接口且页面有多个控件时，显式要求截图。优先用布尔值，字符串 `"true"`、`"false"` 也可识别。
+
+列表最多返回 32 个控件。`remaining_observed` 仅统计已扫描但未列出的控件。若 `elements_status=truncated`，实际总数未知。根据 `elements_hint` 改用活动窗口、缩小区域或直接查看截图。引用允许同一视图下角色、完整名称和尺寸均不变的唯一控件平移 1 个物理像素，其他失效引用需要重新观察。
+
 #### 连续画面和持续按键
 
 一次按住多个键，把 `{"action":"hold","key":"up+right","duration_ms":350}` 放进 `computer_act.steps`。同时按下至多 6 个不同键，1–5000 毫秒后松开，计入批次的 5 秒预算。末步是 hold 时默认立即截图。焦点改变、外部移动指针或授权中断会提前结束。应用是否响应要看新画面。
@@ -305,6 +327,52 @@ Hub 的 `{"action":"list_tasks"}` 只查询本调用者的工作，按节点各�
 - `server_build.sha256` 是 MCP 服务创建时读取的 `server/`、`lib/` 运行源码和 npm 包元数据快照，独立于 Git 检出、运行配置和浏览器缓存。读取失败时 `source` 为 `unavailable`，指纹为 `null`。这是进程启动时的磁盘源码观察值，可用于区分候选与旧部署。部署验收仍用部署回执中的完整产品指纹。
 - 客户端对同一地址和同一授权记录最近一次 Action 指纹。MCP 重连后重新执行 `tools/list`，Action 指纹或 API 版本变化时丢弃旧动作 schema，并对所需动作重新执行 `rd_read describe`。授权变化时也重新列工具。客户端若仅提供图形界面，使用其刷新工具功能，或断开后重新连接同一地址。仅遇到工具缓存陈旧时无需撤销 OAuth 配对。
 - 当前 `/mcp` 使用无状态 Streamable HTTP。服务端不声明 `tools.listChanged`，诊断中 `tool_list_changed_notifications` 为 `false`。`server_event_methods` 表示 Relay 是否公开事件 RPC，宿主实际提供的订阅能力以该宿主为准。`server_event_methods` 报告 Relay 提供事件 RPC 的情况。宿主是否实际开放订阅仍由宿主自身提供的能力判定。客户端主动刷新能力和结果需单独验证。 [MCP 工具通知规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
+## Hub 后台调度
+
+需要在发起会话退出后自动补位时，用 `rd_control` 一次提交一批独立作业。单个任务仍可直接走 `submit_task`。调度动作全局调用，目标放在每个作业内。
+
+```json
+{
+  "action": "submit_schedule",
+  "params": {
+    "client_request_id": "study-001",
+    "concurrency": 2,
+    "resources": {"target":"worker","min_available_mib":4096,"max_cpu_pct":80},
+    "jobs": [
+      {"id":"a","target":"worker","action":"run_command","params":{"cwd":".","command":"echo a"}},
+      {"id":"b","target":"worker","action":"run_command","params":{"cwd":".","command":"echo b"}},
+      {"id":"c","after":["a"],"target":"worker","action":"run_command","params":{"cwd":".","command":"echo c"}}
+    ]
+  }
+}
+```
+
+把 worker 换成已配对的目标。每批 1–256 项，默认并发 1，可调至 16。可混用多个节点的 `submit_task` 和 `run_command`，参数沿用原动作，去掉内层请求 ID。Hub 由批次、作业和动作生成稳定请求键。依赖 `after` 只引用前面的作业，依赖不成功则跳过下游，其他作业可继续。可选的资源阈值限制新作业入场，使用指定节点的实时 CPU 与可用内存，无法观测时等待，已在执行的作业不受影响。原生 Agent 仍受各自席位限制。
+
+- 将回执 `host_subscription` 中的 `triggers` 和 `run_in_current_thread` 传给 Work 的 `subscribe_to_events`，`schedule.status` 可回放阻塞或终态。仅支持 MCP 工具的客户端可执行 `terminal_subscription` 再用 `pull_events`。订阅支持迟到回读。
+- `rd_read schedule_status` 不带参数可找回当前主体和客户端的最近 20 批，带 `schedule_id` 看计数，`detail:true` 看作业、操作和任务 ID。沿原节点的 `operation_status` 或 `get_task` 取结果。无回调时可用 `wait_ms` 等待变化。
+- `rd_control manage_schedule` 传 `schedule_id`、新的 `client_request_id` 和 `op`。pause 暂停补位，resume 恢复，resize 需要 concurrency。stop 取消排队项，已启动的作业继续核实并收尾。它不会杀死远端进程。UNKNOWN 占用原作业位置，仅按原身份核对。
+- Hub 重启后从 Rust 数据库恢复。目标别名在提交时解析并绑定节点公钥，实际执行仍检查发起者的现有权限。运行中的命令、提示词随计划持久化，终态归档去掉作业参数。不要在命令中放入密钥。
+- `run_command` 是短命令，默认以进程退出码为准。后台启动器退出不代表它创建的程序结束。长任务可用原生任务或下述带终态文件的中继。
+
+### 可选双向文件中继
+
+在需要通信的作业内添加以下字段。两端各用本作业独占的空目录，文件名和目录由生产者约定。示例中的路径都在对应机器授权工作区内。
+
+```json
+{"relay":{"from":"lihe","to":"sysu","local":"/home/lihe/atest/public/job-a","remote":"/home/sysu/atest/public/job-a"},"relay_timeout_ms":3600000}
+```
+
+1. 本端原子发布 `request-0001.json`，对端在 `inbox/request-0001.json` 接收。
+2. 对端原子发布 `outbox/response-0001.json`，本端收到同名响应。编号为 4–64 位数字，每轮文件不可覆盖。每个作业依次处理请求，多个作业可并发。
+3. 所有请求发布后，本端最后写 `terminal.json`。中继送完对应响应后将终态文件送入远端 inbox。作业执行成功且终态已投递才完成。超时默认 24 小时。业务上的成功与否由应用读取结果判定。
+
+仅中继上述公开文件，不读取私有日志。请使用先写临时文件、再同目录重命名的方式发布。中继通过目录查询和现有跨机传输处理文件，主体内容不进入模型。作业命令在等待对端回复时中继仍可运行，必须为互相等待的作业留出并发位置。
+
+`queue_ms` 是入场前耗时，`elapsed_ms` 是入场至收尾时间，`dispatch_ms` 包括原始调用等待，`call_ms` 是各内部调用耗时之和，可能重叠。中继的 `transfer_ms` 包括回执确认延迟，`wait_ms` 包括应用处理与目录检查间隔。不要将这些数字相加或直接当作网络耗时。
+
+开发验收与耗时解释见[后台调度验收记录](../repair/schedule-5ff8c9b6.md)。
 
 ## Hub 长任务与跨会话接续
 
@@ -465,16 +533,16 @@ MCP 工具响应在一个 `content` 的文本块内提供 JSON 对象。程序�
 
 `UNKNOWN` 表示副作用尚未确认。使用写回执的 `next_call` 读取原操作，或用原 `task_id` 查看任务证据。收到 `review_unconfirmed_operation` 时核对原连接、请求身份和实际效果，再决定是否有依据执行新操作。原生证据不足会保留 UNKNOWN。直接连接 Hub 的普通写入已派发但未收到回复时，Hub 在同一连接上按原键读取一次权威回执，最多额外等待一秒。经配对源 Relay 发起的 Fusion 写入沿用发起端的原键恢复。若仍无法确认，返回原身份的查询动作。写入等待期间若被撤权，返回当前权限问题。原写可能已经到达目标，仍保留原键，恢复授权后再核对。
 
-传输完成时，`operation_status.state` 为 `SUCCEEDED`，`current_transfer.state` 为 `COMPLETED`，并附已确认的 `offset` 和 `sha256`。失败或取消会给出对应终态。传输中断并保留检查点时，`current_transfer` 为 `PAUSED` 并带已确认偏移。用 `manage_transfer` 的 `resume` 动作和新的稳定请求 ID 续传同一文件。`CANCELLED` 是终态。对它请求续传会返回 `transfer_cancelled`。仍需传输时，保留原源端与目标端参数，用新的 `client_request_id` 调用 `transfer_file`。
+传输完成时，`operation_status.state` 为 `SUCCEEDED`，`current_transfer.state` 为 `COMPLETED`，并附已确认的 `offset` 和 `sha256`。如果取消时文件已经落盘，取消回执保留完成状态和哈希，并给出 `cancel_outcome: "already_completed"`。失败或取消会给出对应终态。传输中断并保留检查点时，`current_transfer` 为 `PAUSED` 并带已确认偏移。用 `manage_transfer` 的 `resume` 动作和新的稳定请求 ID 续传同一文件。`CANCELLED` 是终态。对它请求续传会返回 `transfer_cancelled`。仍需传输时，保留原源端与目标端参数，用新的 `client_request_id` 调用 `transfer_file`。
 
 普通 MCP/PWA 自动派发按目标电脑、配对设备和软件计数，默认配额 `dispatchConcurrency=3`。Fusion Worker 按宿主和软件使用独立的 `fusionWorkerConcurrency`，默认 3，配置在 Relay 启动时载入。Fusion 主控轮次按 `runId` 串行，保留同轮等待 Worker 的 `wake=inline`。普通任务、主控和 Worker 对同一原生会话仍保持互斥。
 
 具备持久派发授权时，`submit_task` 或 `retry_task` 通过原调度器进入自动派发与补位。席位满时已授权的等待任务保持 `QUEUED`，并附 `await_automatic_dispatch`。实际执行前复核原设备、OAuth 客户端、项目和原生目标。原生审批由对应软件处理。
 确认原任务失败或在队列中取消，且重试不会重复既有副作用后，使用 `retry_task`、原任务 ID 和新的稳定请求 ID 授权一次新尝试。新任务记录 `retry_of`，在当前授权下提交或排队。不能持久等待且尚未提交的情况保留确定的准入结果。历史已准备任务可查询及取消。原任务 `UNKNOWN` 时继续沿原身份观察。
 
-`list_tasks` 的 `matched` 与 `counts` 按当前授权设备和过滤条件统计，覆盖分页前的台账记录。`active` 仅统计该设备正在执行或等待原生确认的任务。默认 attention 页略过超过一天未写入的 UNKNOWN，当前页条数可能低于 `limit`。归档任务可以用原 `task_id` 查询。沿 `next_cursor` 翻页可继续读取后面的当前任务。
+`list_tasks` 的 `matched` 与 `counts` 按授权范围和过滤条件统计。Hub 仅列本调用者的任务，直连按配对设备列出，覆盖分页前的台账记录。`active` 仅统计该范围内正在执行或等待原生确认的任务。默认 attention 页略过超过一天未写入的 UNKNOWN，当前页条数可能低于 `limit`。归档任务可以用原 `task_id` 查询。沿 `next_cursor` 翻页可继续读取后面的当前任务。
 
-`list_tasks`、`list_app_capabilities` 和 `list_cluster_overview` 从同一 Rust 调度快照取得席位统计。`in_use` 是普通池的整机按应用去重占用，`caller_in_use`、`limit` 和 `remaining_slots` 属于当前配对设备与应用。跨设备占用可能大于单设备限额。支持独立池的节点会附 `fusion_workers`，其中 `limit`、`in_use`、`remaining_slots`、`complete` 和 `capacity_scope:"host_app"` 描述该应用的 Worker 池。较早的 Peer 可能省略该对象。拓扑的 `available` 同样表示该节点查询身份可用的设备席位。应用条目以 `capacity_scope:"host_app"` 标注整机占用，以 `limit_scope:"device_app"` 标注调用设备的限额及剩余槽位。
+`list_tasks`、`list_app_capabilities` 和 `list_cluster_overview` 从同一 Rust 调度快照取得席位统计。`in_use` 是普通池的整机按应用去重占用，`device_in_use`、`limit` 和 `remaining_slots` 按配对设备与应用计算。新版 `caller_in_use` 仅计当前可见任务占用。Hub 默认列表即使 `tasks` 为空，也在有占用时返回 `host_ordinary`。传 `app` 或 `include_capacity:true` 则查看 `capacity`，传 `include_capacity:false` 省略席位。`seat_sources` 将席位按当前调用者可见任务 `caller_tasks`、其他任务 `other_tasks`、共享席位 `shared`、其余声明或预占 `claims_or_reports` 依次去重归类，零值省略。统计不受任务分页和状态筛选影响，不包含其他调用者的任务 ID、项目、提示词或会话。旧节点无来源明细时，不能由设备计数推断任务归属。跨设备占用可能大于单设备限额。支持独立池的节点会附 `fusion_workers`，其中 `limit`、`in_use`、`remaining_slots`、`complete` 和 `capacity_scope:"host_app"` 描述该应用的 Worker 池。较早的 Peer 可能省略该对象。拓扑的 `available` 同样表示该节点查询身份可用的设备席位。应用条目以 `capacity_scope:"host_app"` 标注整机占用，以 `limit_scope:"device_app"` 标注调用设备的限额及剩余槽位。
 
 任务的 `updated` 是台账写入时间。`detail:true` 的列表视图保留查询时刻 `observed_at`，以及可用的索引与运行证据。`state_source:"native_observation"` 和 `state_observed_at` 表示这次读取获得了可关联的原生观察，详情的 `fresh` 只描述该次原生观察。终态直接返回已确认的台账结果。非终态如果本次读取缺少实时凭据，`fresh:false` 附带 `freshness_reason`。收到 `await_task_update` 时可等待任务事件，或按返回的 `suggested_wait_ms` 再确认。收到 `review_pending_approval` 时检查原审批或提问。调用回执保留原 `operation_id` 与 `task_id`，原生线程、消息、轮次和详细失败记录可用 `detail:true` 读取。
 

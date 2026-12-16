@@ -183,6 +183,10 @@ export function presentResult(action, data, detail, selection = {}) {
   if (projection === 'task') return taskObservationView(data, detail);
   if (projection === 'taskPage' && detail) return { ...data, tasks: data.tasks.map(taskDetails) };
   if (projection === 'hostResources') {
+    const {computer_id, name, hardware, observed_at:at, dispatch_activity} = data;
+    if (selection.view === 'resources') return {computer_id, name, observed_at:at, hardware};
+    if (selection.view === 'occupancy') return {computer_id, name,
+      ...(dispatch_activity ? {dispatch_activity} : {partial:true, reason:'dispatch_activity_unavailable'})};
     if (detail) return { ...data, ...hostAgentsView(data, true, selection) };
     const { agents, observed_at, sessions, ...host } = data;
     return { ...host, ...hostAgentsView(data, false, selection), sessions: hostSessionsView(sessions, false) };

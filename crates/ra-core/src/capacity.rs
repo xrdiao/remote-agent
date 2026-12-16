@@ -77,7 +77,9 @@ impl Capacity {
         seats
     }
 
-    pub fn set_durable(&mut self, rows: Vec<(String,String,String)>, shared: Vec<(String,String,String)>) {
+    pub fn set_durable(&mut self, rows: Vec<(String,String,String,bool)>, shared: Vec<(String,String,String)>)
+        -> HashMap<String,HashSet<String>> {
+        let mut visible = HashMap::new();
         self.durable.clear();
         self.shared.clear();
         self.fusion_workers.clear();
@@ -90,9 +92,11 @@ impl Capacity {
                 _ => (),
             }
         }
-        for (device,app,seat) in rows {
+        for (device,app,seat,owned) in rows {
+            if owned { visible.entry(app.clone()).or_insert_with(HashSet::new).insert(seat.clone()); }
             self.durable.entry((device,app)).or_default().insert(seat);
         }
+        visible
     }
 
     fn all_occupied(&self, device: &str, app: &str) -> HashSet<String> {
@@ -127,7 +131,7 @@ impl Capacity {
         json!({"capacity": rows})
     }
 
-    pub fn host_snapshot(&self, device: &str, app: Option<&str>) -> Value {
+    pub fn host_snapshot(&self, device: &str, app: Option<&str>, visible: &HashMap<String,HashSet<String>>) -> Value {
         let mut snapshot = self.snapshot(device, app);
         for row in snapshot["capacity"].as_array_mut().expect("snapshot capacity rows") {
             let id = row["app"].as_str().expect("snapshot app ID");
@@ -141,6 +145,19 @@ impl Capacity {
             }
             let complete = self.reports.iter().filter(|(owner, _)| owner[2] == id).all(|(_, report)| report.complete);
             let fusion_in_use = self.fusion_workers.get(id).map_or(0, |seats| seats.len() as u64);
+            // Count each session once even when a report and a task describe the same seat.
+            if !occupied.is_empty() {
+                let mut sources = json!({});
+                let tasks: HashSet<_> = self.durable.iter().filter(|((_,app),_)| app == id)
+                    .flat_map(|(_,seats)| seats.iter()).collect();
+                let mine = visible.get(id).map_or(0, HashSet::len);
+                let shared = self.shared.get(id).map_or(0, |seats| seats.iter().filter(|s| !tasks.contains(s)).count());
+                for (key,n) in [("caller_tasks",mine),("other_tasks",tasks.len()-mine),
+                    ("shared",shared),("claims_or_reports",occupied.len()-tasks.len()-shared)] {
+                    if n > 0 { sources[key] = json!(n); }
+                }
+                row["seatSources"] = sources;
+            }
             row["hostInUse"] = json!(occupied.len());
             row["hostComplete"] = json!(complete);
             row["fusionWorkers"] = json!({"limit":self.fusion_worker_limit,"inUse":fusion_in_use,

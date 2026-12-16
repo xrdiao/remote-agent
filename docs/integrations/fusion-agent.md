@@ -39,6 +39,8 @@ PWA 工作台订阅同一个工作流，展示派工、Worker 结果、待处理
 
 ## 主 Agent 派工与交付
 
+以 `work_status` 和对应交付判断单项任务是否结束。若交付已登记、原生主控仍在退出，相关回合 ID 列入 `native_finishing`，不再计入该项的 `main_activity`。仅剩收尾时工作台显示 `waiting`，其他工作仍在执行时可以保持 `running`。原生席位在实际退出后释放，无需重新派发。
+
 - `dispatch` 一次派发独立子任务，每项填 `goal` 和项目相对路径 `scope`，默认只读。仅当前轮次绑定一个工作项时，`dispatch`、`deliver` 和 `ask_user` 可省略 `workId`。读接口统一使用 `query` 对象。
 - 最多四项、无依赖的本地只读任务默认在同一次工具调用等候，最多 15 秒。短的本地只读 `continue_task` 也可在原轮次收到结果。需要立即交回控制时选 `wake=batch`，需要逐项唤醒时在 `dispatch` 选 `wake=each`，需要显式短等时选 `wake=inline`。等待到期时可收到部分状态，未完成的 Worker 继续执行，符合条件的结果会唤醒原主会话。
 - 工具回执和唤醒消息提供 Worker 输出，若实际有变更则附变更摘要。能安全回读的小型项目文件会附原文片段。证据不足时用 `rd_fusion_read.read_task` 查原始记录。Worker 正常完成只进入待验收。

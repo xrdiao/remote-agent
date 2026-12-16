@@ -35,7 +35,7 @@ function discoveredCapabilities(capabilities) {
     const value = capabilities?.[tool];
     return Array.isArray(value) && value.length <= 128 ? [...new Set(value.filter(action => isDesktopAction(action) && allowed.has(action)))] : [];
   };
-  return { ra_read: listed('ra_read'), ra_control: listed('ra_control'), receipt_lookup: true,
+  return { ...(capabilities?.profile === 'lite' && { profile:'lite' }), ra_read: listed('ra_read'), ra_control: listed('ra_control'), receipt_lookup: true,
     ...(capabilities?.agent_transfer === true && { agent_transfer: true,
       ...(capabilities.agent_transfer_binary === true && { agent_transfer_binary: true }) }),
     canonical_write: capabilities?.canonical_write === true,
@@ -606,6 +606,7 @@ export function createSelfHostedHub({ issuer, dataDir, store, tls,
       if(closing)return;closing=true;
       clearInterval(heartbeat);
       feedbackEvents.close();
+      await router.scheduler.close();
       mobile.close();
       for (const socket of wss.clients) socket.terminate();
       await Promise.all([new Promise(resolve=>wss.close(resolve)),new Promise(resolve=>server.close(resolve))]);

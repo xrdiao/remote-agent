@@ -101,6 +101,13 @@ test('Hub v2 discovery is snapshot-only by default and probes selected authorize
   assert.equal(listed.get(fast).effective_access, 'read');
   assert.equal(listed.get(offline).blocked_reason, 'target_offline');
   assert.equal(listed.get(blocked).blocked_reason, 'node_inbound_disabled');
+  peers.get(fast).snapshot = { observed_at:Date.now(), hardware:{cpu:{utilization_pct:0,logical_cores:4},
+    memory:{available_bytes:12},disk:{available_bytes:24}}, agents:[] };
+  const [health] = (await call({view:'resources', targets:[fast]})).nodes;
+  assert.deepEqual(health.resources,{cpu_pct:0,cores:4,memory_available_bytes:12,disk_available_bytes:24});
+  assert.equal(health.supports_list_tasks,false);
+  assert.equal(health.supported_actions,undefined);
+  assert.equal(health.effective_access,'read');
   assert.equal(getResources.mock.callCount(), 0);
   assert.equal((await call({ fresh: true })).error, 'target_required');
   const result = new Map((await call({ fresh: true, targets: nodes })).nodes.map(row => [row.computer_id, row]));

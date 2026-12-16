@@ -68,6 +68,7 @@ export function openHubStore(dir, { initialize = false } = {}) {
   };
   return {
     initialRecovery: native.initialRecovery(), enrollment, controlState,
+    ...methods(['scheduleSave', 'scheduleGet', 'scheduleActive', 'scheduleList']),
     async agentMailbox(...args) {
       const data = await call('agentMailbox', ...args);
       if (data.result?.message_id) return { ...data, result: messageView(data.result) };

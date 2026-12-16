@@ -184,7 +184,10 @@ test('Worker discovery uses the same two tools and target-independent request na
   const listed=await f.invoke('rd_read',{action:'list_nodes',params:{effective_access:'control'}});
   assert.deepEqual(listed.nodes.map(row=>row.computer_id),[direct,hub]);
   const guide=await f.invoke('rd_read',{action:'describe',params:{action:'list_nodes',detail:true}});
-  assert.deepEqual(Object.keys(guide.inputSchema.properties).sort(),['app','capability','detail','dispatchable','effective_access','model','online','targets','verified_only']);
+  assert.deepEqual(Object.keys(guide.inputSchema.properties).sort(),['app','capability','detail','dispatchable','effective_access','model','online','targets','verified_only','view']);
+  const brief=await f.invoke('rd_read',{action:'list_nodes',params:{view:'resources'}});
+  assert.ok(brief.nodes.length);
+  assert.ok(brief.nodes.every(row=>!('root' in row)));
   assert.equal((await f.invoke('rd_read',{action:'list_nodes',params:{targets:['x'.repeat(81)]}})).error,'invalid_args');
   assert.equal((await f.invoke('rd_read',{action:'list_nodes',params:{fresh:true}})).error,'invalid_args');
   const transfer=await f.invoke('rd_read',{action:'describe',params:{action:'transfer_file',detail:true}});

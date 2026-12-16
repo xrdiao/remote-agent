@@ -14,12 +14,19 @@
   note.oninput = () => {
     if (note.value==='abc123中文AbC123' && !typedKeys) result.textContent='Direct input verified';
     if (!note.value.endsWith('!')) return;
+    button.style.transform = 'translateX(1px)';
     const current = note.cloneNode(true);
     note.replaceWith(current);
     note = current;
   };
   button.onclick = () => {
-    if (button.textContent === 'Save draft') {
+    if (button.textContent === 'Close draft') {
+      document.body.innerHTML = '<button>Start</button><canvas width="400" height="180"></canvas>';
+      document.querySelector('canvas').getContext('2d').fillRect(5,10,125,95);
+      document.querySelector('button').onclick = () => {
+        document.body.innerHTML = Array.from({length:45},(_,i)=>'<button>Tile '+i+'</button>').join('');
+      };
+    } else if (button.textContent === 'Save draft') {
       setTimeout(() => {
         button.textContent = 'Open draft';
         result.textContent = 'Saved';

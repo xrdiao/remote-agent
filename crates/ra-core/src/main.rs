@@ -166,15 +166,15 @@ impl Core {
             return ledger.checkpoint_driver(access, params);
         }
         if matches!(method, "capacity_snapshot" | "capacity_report" | "dispatch_claim") {
-            let occupied = ledger.occupied_dispatch_seats()?;
+            let occupied = ledger.occupied_dispatch_seats(access)?;
             let shared = ledger.shared_dispatch_seats()?;
             let mut capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
-            capacity.set_durable(occupied, shared);
+            let visible = capacity.set_durable(occupied, shared);
             return match method {
                 "capacity_snapshot" if params["host_view"] == true =>
                 {
                     let app = string(params, "app");
-                    let mut snapshot = capacity.host_snapshot(access.device_id, app);
+                    let mut snapshot = capacity.host_snapshot(access.device_id, app, &visible);
                     drop(capacity);
                     if params["include_inference"] == true {
                         snapshot["inference"] = ledger.recent_inference(access, app)?;
@@ -191,12 +191,12 @@ impl Core {
             "list_tasks" => {
                 let mut reply = ledger.list_tasks(access, params)?;
                 if params["include_capacity"] == true {
-                    let occupied = ledger.occupied_dispatch_seats()?;
+                    let occupied = ledger.occupied_dispatch_seats(access)?;
                     let shared = ledger.shared_dispatch_seats()?;
                     let mut capacity = self.capacity.lock().map_err(|_| Error::unavailable())?;
-                    capacity.set_durable(occupied, shared);
+                    let visible = capacity.set_durable(occupied, shared);
                     let app = string(params, "app");
-                    let snapshot = if params["mcp_v3"] == true { capacity.host_snapshot(access.device_id, app) }
+                    let snapshot = if params["mcp_v3"] == true { capacity.host_snapshot(access.device_id, app, &visible) }
                         else { capacity.snapshot(access.device_id, app) };
                     reply["capacity"] = snapshot["capacity"].clone();
                 }

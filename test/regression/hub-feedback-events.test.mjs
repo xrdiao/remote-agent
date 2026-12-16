@@ -12,7 +12,7 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'ra-feedback-hook-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const journal = [], deliveries = [];
-  const node = { public: 'node-key', root: '/relay' }, target = 'rpc-node';
+  const node = { public: 'node-key', root: '/relay' }, target = 'a'.repeat(16);
   const reporter = 'reporter', maintainer = 'work-maintainer', other = 'other-user';
   const reportId = 'example-report', project = '/relay/ra-dev';
   let listener, oldest = 1, deliveryAttempts = 0;
@@ -44,7 +44,12 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
       if (known !== node || sourceKey && sourceKey !== hubDigest(node.public)) return 'unknown_target';
     },
   };
+  const schedule_id = 'b'.repeat(64);
   const store = {
+    async scheduleGet(id) {
+      return id === schedule_id ? { owner:reporter,client:'client-'+reporter,jobs:[{target}],
+        keys:{[target]:hubDigest(node.public)} } : undefined;
+    },
     principal: id => [reporter, maintainer, other].includes(id) ? { id } : undefined,
     computer: id => id === target ? node : undefined,
     async routeReceipt(owner, action, id) {
@@ -73,7 +78,7 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
     arguments: { target, ...args }, delivery: { mode: 'webhook', url: 'https://work.example.org/' + route,
       secret: 'whsec_' + Buffer.alloc(32, 1).toString('base64') } });
   const names = (await invoke(maintainer, 'events/list', {})).events.map(row => row.name);
-  assert.deepEqual(names.sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'mailbox.message',
+  assert.deepEqual(names.sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'mailbox.message', 'schedule.status',
     'task.cancelled', 'task.completed', 'task.failed']);
   const outcome = await subscribe(reporter, 'feedback.resolved', { task_id: reportId });
   const work = await subscribe(maintainer, 'feedback.batch_ready', { project_path: project });
@@ -177,4 +182,37 @@ test('Hub native webhook targets the Work maintainer and the original reporter s
     assert.equal(deliveries.at(-1).body.data.state, state);
   }
   assert.equal(deliveries[5].body.data.attempt_id, 'queued-across-prune');
+
+  const scheduled = (state, fields = {}) => {
+    const seq = journal.length+1;
+    const event = {type:'schedule_event',event_id:'scheduler:'+seq,event_seq:seq,
+      computer_id:target,source_key:hubDigest(node.public),data:{schedule_id,task_id:schedule_id,
+        hub_event_owner:reporter,at:Date.now(),name:'schedule.'+state,state,...fields}};
+    journal.push(event);
+    listener(event);
+    return event;
+  };
+  const watch = {schedule_id};
+  const name = 'schedule.status';
+  await assert.rejects(subscribe(other,name,watch), /denied/);
+  await assert.rejects(subscribe(reporter,name,{schedule_id:'c'.repeat(64)}), /denied/);
+  await assert.rejects(subscribe(reporter,name,{task_id:schedule_id}), /Invalid event/);
+  await assert.rejects(events.handle('events/subscribe',{name,arguments:{target,...watch},
+    delivery:{mode:'webhook',url:'https://work.example.org/test',secret:'whsec_'+Buffer.alloc(32,1).toString('base64')}},
+    {...access(reporter),client:'other-client'},()=>true), /denied/);
+  scheduled('blocked');
+  const subscription = await subscribe(reporter,name,watch);
+  await waitFor(11);
+  assert.equal(deliveries.at(-1).subscription,subscription.id);
+  assert.deepEqual(deliveries.at(-1).body.data,{computer_id:target,schedule_id,state:'blocked',terminal:false});
+  scheduled('failed',{hub_event_owner:other});
+  scheduled('completed',{schedule_id:'a'.repeat(64),task_id:'a'.repeat(64)});
+  const completed = scheduled('completed');
+  listener(completed);
+  await waitFor(12);
+  assert.deepEqual(deliveries.at(-1).body.data,{computer_id:target,schedule_id,state:'completed',terminal:true});
+  events.close();
+  events = start();
+  await delay(50);
+  assert.equal(deliveries.length,12);
 });

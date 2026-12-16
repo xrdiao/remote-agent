@@ -144,16 +144,18 @@ export async function nativeModelCatalog(app, provider = getFusionProvider, sign
 
 export function createHostResourceReader({ hardware = readHardware, applications = applicationSnapshot,
   skills = listLocalSkills, provider = getFusionProvider, identity = () => ({ computer_id: computerId(), name: computerName() }) } = {}) {
-  const readHardwareCached = cached(hardware), readApps = cached(applications, 16);
+  const readHardwareCached = cached(async () => ({ hardware:await hardware(), observed_at:Date.now() }));
+  const readApps = cached(applications, 16);
   const readSkills = cached(async () => await within(skills, AbortSignal.timeout(1600)) || []);
   const readModels = cached(async () => {
     const deadline = AbortSignal.timeout(2000);
     return Promise.all(taskAgentIds.map(app => nativeModelCatalog(app, provider, deadline)));
   });
-  return async (device, { detail = false } = {}, { dispatchSlots } = {}) => {
-    const summary = !detail;
+  return async (device, { detail = false, view } = {}, { dispatchSlots } = {}) => {
+    if (view === 'resources') return { ...identity(), ...await readHardwareCached() };
+    const summary = !detail || Boolean(view);
     const [hardware, software, models, skills, slots] = await Promise.all([
-      readHardwareCached(), readApps(device.id), summary ? null : readModels(), summary ? null : readSkills(), dispatchSlots?.(),
+      view === 'occupancy' ? null : readHardwareCached().then(sample => sample.hardware), readApps(device.id), summary ? null : readModels(), summary ? null : readSkills(), dispatchSlots?.(),
     ]);
     const byApp = new Map(slots?.map(row => [row.app, row]));
     const agents = software.agents.map(agent => {
@@ -171,6 +173,9 @@ export function createHostResourceReader({ hardware = readHardware, applications
           complete: rows.length === taskAgentIds.length && rows.every(row => row?.complete === true) };
       };
       occupancy.ordinary = aggregate(row => row);
+      const occupied = slots.filter(row => row.in_use && row.seat_sources)
+        .map(({app,in_use,seat_sources}) => ({app, occupied:in_use, seat_sources}));
+      if (occupied.length) occupancy.ordinary.by_app = occupied;
       occupancy.fusion_workers = aggregate(row => row.fusion_workers);
     }
     const dispatch_activity = occupancy && { scope: 'local_host', observed_at: software.observed_at, ...occupancy,

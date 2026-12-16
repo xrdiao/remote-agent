@@ -166,7 +166,7 @@ const addressing = {
     devicesGoal: 'Read this computer’s identity and file root',
   },
   hub: {
-    guidance: 'This Hub can address multiple computers. Put target (alias or computer_id) beside action and params. Use list_nodes for the cluster, list_devices with target for one Relay. Omit target for Hub-wide discovery and indexed session, task, gate, lease or receipt IDs. Task mail_* uses its Relay. Independent agent mail uses register_agent and read_inbox without target.',
+    guidance: 'This Hub can address multiple computers. Put target (alias or computer_id) beside action and params. Omit target for Hub-wide discovery, indexed IDs and agent mail. Target one Relay for list_devices or task mail.',
     devicesGoal: 'Read the selected Hub computer and its file root',
   },
   worker: {
@@ -184,20 +184,21 @@ const forwardableAction = action => isDesktopAction(action) && !actionPolicy(act
   && !eventActions.has(action) && !relayWideReads.has(action);
 
 const signatures = {
-  list_nodes: 'list_nodes(app?,dispatchable?,verified_only?,model?,online?,effective_access?)',
-  list_app_capabilities: 'list_app_capabilities(app?,include_models?,settings_check?) includes slots, detail shows unavailable apps',
-  list_files: 'list_files(path)', read_file: 'read_file(path,start_line?,end_line?,if_sha256?)',
-  list_tasks: 'list_tasks(app?,project_path?,state?,cursor?)',
-  list_sessions: 'list_sessions(app?,workspace?,cursor?)',
+  list_nodes: 'list_nodes(app?,dispatchable?,model?,view?) view=resources for fleet health',
+  get_host_resources: 'get_host_resources(view?) resources|occupancy',
+  list_app_capabilities: 'list_app_capabilities(app required for include_models)',
+  list_files: 'list_files(path)', grep_files:'grep_files(path,pattern)', read_file: 'read_file(path,start_line?,end_line?)',
+  list_tasks: 'list_tasks(app?,state?,cursor?)',
+  list_sessions: 'list_sessions(app?,workspace?)',
   read_session: 'read_session(session_id,view?,kind?)',
-  fusion_status: 'fusion_status(work_id,wait_ms?)',
+  fusion_status: 'fusion_status(work_id?,wait_ms?)',
   get_task: 'get_task(task_id,if_version?,wait_ms?)',
   read_task_output: 'read_task_output(task_id,if_version?)',
   operation_status: 'operation_status(operation_id or action+client_request_id,if_version?,wait_ms?)',
   mail_wait: 'mail_wait(mailbox?,limit?,if_version?,wait_ms?)',
   send_message: 'send_message(session_id,message,when?)',
-  computer_observe: 'computer_observe(view?,image?,windows?,if_frame?) auto for controls',
-  computer_act: 'computer_act(view_id,steps,wait_for?) steps include fill, activate, wait_window, focus_window and wait_closed',
+  computer_observe: 'computer_observe(view?,image?)',
+  computer_act: 'computer_act(view_id,steps,wait_for?)',
   run_command: 'run_command(cwd,command,timeout_ms?)',
   submit_task: 'submit_task(prompt,session_id or continue_task_id or app+project_path) defaults to reuse',
   fusion_submit: 'fusion_submit(prompt,project_path or run_id or work_id,batch.tasks=[{goal}]?)',
@@ -218,10 +219,10 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       && (includeEvents || !eventActions.has(action)) && (includePhones || !phoneNames.has(action))
       && (topology === 'hub' || process.platform === 'linux' || !actionPolicy(action).transfer));
     const securitySchemes = [{ type: 'oauth2', scopes: [readOnlyHint ? 'ra:read' : 'ra:control'] }];
-    const summary = [!readOnlyHint && 'Use params.client_request_id for writes and params.op for subcommands. SUCCEEDED confirms an operation, ACKNOWLEDGED is pending. Check get_task for task completion.',
+    const summary = [!readOnlyHint && 'Writes require params.client_request_id. ACKNOWLEDGED is pending. Check get_task for completion.',
       Object.keys(signatures).filter(action => actions.includes(action)).map(action => signatures[action]).join(', '),
-      topology === 'hub' && actions.includes('feedback') && 'Omit target for feedback when list_nodes shows one feedback_maintainer. Maintainers query get_feedback_batch.',
-      readOnlyHint ? 'Follow next_call (wait_ms ≤25000). For help use describe with params.action.'
+      topology === 'hub' && actions.includes('feedback') && 'Auto-route feedback to one feedback_maintainer.',
+      readOnlyHint ? 'Follow next_call (wait_ms ≤25000).'
         : 'On UNKNOWN recover the original request via operation_status.']
       .filter(Boolean).join(' ');
     return {
@@ -232,7 +233,9 @@ function toolDefinitions(topology, includeEvents = false, includePhones = topolo
       annotations: { readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: true },
       inputSchema: {
         type: 'object', additionalProperties: false,
-        properties: { action: { type: 'string', enum: readOnlyHint ? [...actions, 'describe'] : actions }, params: { type: 'object' },
+        properties: { action: { type: 'string', enum: readOnlyHint ? [...actions, 'describe'] : actions }, params: { type: 'object', description: readOnlyHint
+          ? 'Common parameters above, ? = optional. Use describe with params.action for schema.'
+          : 'Include a stable client_request_id and the arguments shown for the action.' },
           ...(topology === 'hub' && { target: { ...workerTargetSchema } }) },
         required: readOnlyHint ? ['action'] : ['action', 'params'],
       },
@@ -484,6 +487,12 @@ const catalogCache = new WeakMap();
 export function catalogForTools(tools) {
   if (!catalogCache.has(tools)) catalogCache.set(tools, actionCatalogMetadata(catalogActionDescriptions(tools), tools));
   return catalogCache.get(tools);
+}
+
+function desktopImage(body, image, mode, failed = false) {
+  if (mode === 'base64') return toolResult({...body, image_mime:'image/jpeg', image_base64:image},failed);
+  return toolResult({...body, image_transport:'attachment', text_fallback:'image=base64'},failed,
+    [{type:'image',mimeType:'image/jpeg',data:image}]);
 }
 
 const ruleKeys = ['type', 'enum', 'minimum', 'maximum', 'default', 'minLength', 'maxLength', 'pattern'];
@@ -1451,6 +1460,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
     if (action === 'list_nodes') {
       checkArgs(def, args);
       const local = { computer_id: computerId(), alias: computerName(), local: true, online: true,
+        supports_list_tasks:available('list_tasks'), relay_profile:available('list_tasks') ? 'standard' : 'lite',
         effective_access: hasControl(access.scope) ? 'control' : 'read', root: workspaceRoot(), capability_state: 'unknown' };
       const { targets } = args;
       const localSelected = !targets || targets.includes(local.computer_id) || targets.includes(local.alias);
@@ -1475,7 +1485,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       const excluded = { ...remote?.excluded };
       const localRows = localSelected ? filterNodeViews([localView], args, excluded) : [];
       const nodes = [...localRows, ...(remote?.nodes ?? []).map(row => ({ ...row, execution_surface: 'hub' }))];
-      return toolResult(directoryResult({ ...remote, nodes, excluded }, args.detail || Boolean(targets)));
+      return toolResult(directoryResult({ ...remote, nodes, excluded }, args.detail || Boolean(targets), args.view));
     }
     const rust = taskPort?.handles(action);
     const rules = actionPolicy(action);
@@ -1584,13 +1594,16 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       if (['get_task', 'read_task_output'].includes(action)) return respond(taskReadView(result));
       if (action === 'list_sessions')
         return respond({ ...result, sessions: result.sessions.map(row => projectSessionId(computerId(), row)) });
+      if (action === 'list_devices') return respond({ ...result,
+        supports_list_tasks:available('list_tasks'), relay_profile:available('list_tasks') ? 'standard' : 'lite' });
       if (action === 'list_tasks') return respond({ ...result, tasks: result.tasks.map(safeReceipt) });
-      if (action === 'computer_observe' && params.image === false && result.screen?.elements_status && !result.screen.elements?.length) {
+      if (action === 'computer_observe' && [false,'false'].includes(params.image) && result.screen?.elements_status && !result.screen.elements?.length) {
         const { view, max_edge, region } = params;
         return respond({ ...result, hint:'No visible controls. Use the image for pixel actions or image=auto for adaptive observation.',
           next_call:{name:'ra_read',arguments:{action,params:{view,max_edge,region,image:true}}} });
       }
-      if ((action === 'phone_screenshot' || action === 'computer_observe') && result.image) {
+      if (action === 'computer_observe' && result.image) return desktopImage({screen:result.screen}, result.image, params.image);
+      if (action === 'phone_screenshot' && result.image) {
         return toolResult({ screen: result.screen }, false, [{ type: 'image', mimeType: 'image/jpeg', data: result.image }]);
       }
       return respond(result);
@@ -1642,7 +1655,7 @@ export async function dispatchCompact(access, name, envelope, { signal, authoriz
       }
       else if (!response.result?.window_closed) response.next_call = { name:'ra_read', arguments:{action:'computer_observe',params:{}} };
       if (capture_error) response.capture_error = capture_error;
-      if (image) return toolResult(response,failed,[{type:'image', mimeType:'image/jpeg',data:image}]);
+      if (image) return desktopImage(response,image,params.image,failed);
     }
     return toolResult(response, failed);
   } catch (error) {

@@ -60,3 +60,8 @@ CREATE TABLE IF NOT EXISTS hub_events (
       delivered_at INTEGER, read_at INTEGER);
     CREATE INDEX IF NOT EXISTS agent_messages_inbox ON agent_messages(recipient,seq);
     CREATE INDEX IF NOT EXISTS agent_messages_outbox ON agent_messages(sender,seq);
+CREATE TABLE IF NOT EXISTS hub_schedules (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, client TEXT NOT NULL,
+    terminal INTEGER NOT NULL CHECK(terminal IN (0,1)), updated INTEGER NOT NULL, row_json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS hub_schedule_recent ON hub_schedules(owner,client,updated DESC,id);
+CREATE INDEX IF NOT EXISTS hub_schedule_active ON hub_schedules(updated,id) WHERE terminal=0;

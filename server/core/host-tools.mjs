@@ -192,12 +192,15 @@ async function exec(device, name, args, options, runCommand) {
       else if (status?.state === 'PAUSED' || status?.state === 'UNKNOWN' || !status && original.state === 'STARTED')
         status = await startAgentTransfer({ device, pairedHub, id: original.id, ...(!status && { prepared }),
           authorized: canContinue });
-      if (!status) {
-        if (original.current_transfer) return original.current_transfer;
-        throw Error('transfer_checkpoint_unavailable');
-      }
-      retain(original.id);
-      return transferSnapshot(prepared, status);
+      const receipt = status ? transferSnapshot(prepared, status)
+        : original.current_transfer ?? (transferTerminal.has(original.result?.state) ? original.result : null);
+      if (!receipt) throw Error('transfer_checkpoint_unavailable');
+      if (status) retain(original.id);
+      // Only the cancellation receipt describes the race. Keep the original transfer immutable.
+      if (args.action === 'cancel' && receipt.state === 'COMPLETED')
+        return { ...receipt, cancel_outcome: 'already_completed',
+          hint: 'The destination file was committed before cancellation took effect. The file was kept.' };
+      return receipt;
     });
   }
   if (name === 'list_files') return process.platform === 'win32'

@@ -247,15 +247,22 @@ class X11:
                         continue
                     outer, scale = transform
                 from collections import deque
-                pending = deque([frame])
+                pending = deque([(frame, False)])
                 budget = 240
                 while pending and budget and time.monotonic() < stop:
-                    node = pending.popleft()
+                    node, web = pending.popleft()
                     budget -= 1
                     states = node.get_state_set()
                     if not states.contains(at.StateType.SHOWING):
                         continue
                     role = node.get_role_name()
+                    if role == 'document web':
+                        web = True
+                        self.web_controls = 0
+                    if role == 'canvas':
+                        x, y, w, h = rectangle(node)
+                        if w > 0 and h > 0:
+                            self.canvases.append((x, y, w, h))
                     if role in ('push button', 'toggle button', 'radio button', 'check box', 'text',
                                 'entry', 'link', 'combo box', 'menu item', 'menu', 'page tab',
                                 'list item', 'label', 'static', 'switch', 'slider', 'spin button'):
@@ -263,6 +270,8 @@ class X11:
                         if name or role in ('entry', 'text'):
                             enabled = role not in ('label', 'static') and states.contains(at.StateType.ENABLED)
                             editable = role in ('text', 'entry') and states.contains(at.StateType.EDITABLE)
+                            if web and enabled:
+                                self.web_controls += 2 if editable else 1
                             rect = rectangle(node)
                             # Chromium reports a logical top-level frame but
                             # web controls in X11 screen pixels (including at 150%).
@@ -271,7 +280,7 @@ class X11:
                                 rect = (outer[0] + round((x-origin[0])*scale), outer[1] + round((y-origin[1])*scale),
                                         round(w*scale), round(h*scale))
                             yield role, name, rect, enabled, node, editable
-                    pending.extend(children(node, budget - len(pending)))
+                    pending.extend((child, web) for child in children(node, budget - len(pending)))
                 self.truncated |= bool(pending)
                 return
 
@@ -605,6 +614,8 @@ def scan_controls(b, geom, screen):
     """Keep live handles local. Only project the public row across the process boundary."""
     rows = []
     b.truncated = False
+    b.canvases = []
+    b.web_controls = None
     try:
         for role, name, rect, enabled, node, editable in b.controls():
             x, y, w, h = rect
@@ -630,7 +641,7 @@ def scan_controls(b, geom, screen):
                 row['ref'] = digest(json.dumps(key).encode())[:16]
                 if editable:
                     row['editable'] = True
-            rows.append((row, node, center, name))
+            rows.append((row, node, center, name, rect))
     except Exception:
         return [], 'unavailable'
     return rows, ('truncated' if b.truncated else None if rows else 'none_observed')
@@ -640,12 +651,26 @@ def controls(b, geom, screen, label=None):
     rows, status = scan_controls(b, geom, screen)
     if label:
         rows.sort(key=lambda item: item[3] != label)
-    visible = [row for row, _, _, _ in rows[:32]]
+    visible = [item[0] for item in rows[:32]]
     result = {'elements': visible} if visible else {}
+    left, top, width, height = geom
+    if any(x < left+width and left < x+w and y < top+height and top < y+h
+           for x, y, w, h in b.canvases):
+        result['visual_content'] = 'canvas'
+    elif b.web_controls is not None and b.web_controls <= 1:
+        # Chromium may omit a dynamically inserted canvas entirely. Toolbar
+        # controls alone cannot describe the page underneath.
+        result['visual_content'] = 'sparse_web'
     if status:
         result['elements_status'] = status
     if len(rows) > 32:
         result['more_elements'] = True
+        result['remaining_observed'] = len(rows)-32
+    if status == 'truncated' or len(rows) > 32:
+        result['elements_hint'] = ('Scan incomplete. ' if status == 'truncated' else '') + (
+            'Observe a smaller region with elements=true, or use image=true for pixels.'
+            if screen.get('view') == 'active' else
+            'Use view=active, elements=true or narrow the region. Use image=true for pixels.')
     return result
 
 
@@ -659,6 +684,17 @@ def resolve(b, geom, screen, step, scan=None, pointer=None):
         require(status != 'unavailable', 'elements_unavailable')
         if 'ref' in step:
             matches = [r for r in rows if r[0].get('ref') == step['ref']]
+            if not matches:
+                # Preserve the original view, full name, role and size. Test only
+                # translations of a single physical pixel, never nearest neighbors.
+                for item in rows:
+                    row, _, _, name, (x, y, w, h) = item
+                    if 'ref' not in row:
+                        continue
+                    if any(digest(json.dumps([screen['view_id'], row['role'], name,
+                                               [x+dx, y+dy, w, h]]).encode())[:16] == step['ref']
+                           for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy):
+                        matches.append(item)
             require(matches, 'element_changed')
             if step['action'] == 'fill':
                 require(matches[0][0].get('editable'), 'fill_unavailable')
@@ -742,7 +778,7 @@ def chromium_text_drop(b, target, text, req, edge, screen, insert=None):
         from gi.repository import Atspi as at, Gdk, GdkX11, Gtk
     except (ValueError, ImportError) as error:
         raise DesktopError('computer_fill_unavailable') from error
-    _, node, (x, y), _ = target
+    _, node, (x, y), _, _ = target
     display = Gdk.Display.get_default()
     handle = b.active_id()
     dest = GdkX11.X11Window.foreign_new_for_display(display, handle)
@@ -917,7 +953,7 @@ def insert_text(b, target, text, req, edge, screen):
 
 
 def semantic_plan(b, target, step, req, edge, screen):
-    row, node, (x, y), _ = target
+    row, node, (x, y), _, _ = target
     if step['action'] == 'fill':
         require(node is not None, 'fill_unavailable')
         if node.get_editable_text_iface() is not None:
@@ -957,7 +993,7 @@ def follow_activation(b, req, edge, before):
             if useful and observation_key(screen, screen['elements']) != before:
                 if viewport(b, req, edge)[1]['view_id'] != screen['view_id']:
                     continue
-                if not screen.get('more_elements') and any('ref' in e for e in screen['elements']):
+                if not screen.get('visual_content') and not screen.get('more_elements') and any('ref' in e for e in screen['elements']):
                     window_info(b, req, screen)
                     return {'screen':screen}
                 break
@@ -985,7 +1021,7 @@ def snapshot(b, req, edge, probe=False):
         # A complete accessible answer needs no desktop pixels at all.
         useful = any('ref' in item or item['name'] == req.get('wait_for')
                      for item in screen.get('elements', []))
-        if useful and not screen.get('elements_status') and not screen.get('more_elements'):
+        if useful and not screen.get('visual_content') and not screen.get('elements_status') and not screen.get('more_elements'):
             require(viewport(b, req, edge)[1]['view_id'] == screen['view_id'], 'view_changed')
             return screen, None
     return screen, pixels(b, req, edge, geom, screen)
@@ -1041,7 +1077,7 @@ def observe(b, req, edge, baseline=None):
     if label:
         # Keep the evidence from the successful scan. Never report a match
         # against an old window while returning an unrelated screenshot.
-        if req.get('image') != 'auto' or screen['wait'] != 'matched' or req.get('if_frame') or screen.get('more_elements') or screen.get('elements_status'):
+        if req.get('image') != 'auto' or screen.get('visual_content') or screen['wait'] != 'matched' or req.get('if_frame') or screen.get('more_elements') or screen.get('elements_status'):
             geom, current = viewport(b, req, edge)
             require(current['view_id'] == screen['view_id'], 'view_changed')
             img = pixels(b, req, edge, geom, screen)

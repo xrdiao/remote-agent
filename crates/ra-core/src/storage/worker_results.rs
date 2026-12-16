@@ -390,6 +390,7 @@ mod tests {
     #[test]
     fn legacy_unknown_abandon_replays_and_releases_only_its_dispatch() {
         let mut ledger = ledger();
+        super::super::task_index::initialize(&ledger.db).unwrap();
         let task = json!({"task_id":"legacy","operation_id":"op","device":"device","app":"fixture-agent",
             "project":"/test","state":"UNKNOWN","error":"stop_unknown","thread_id":"legacy-thread"});
         let operation = json!({"id":"op","device":"device","controller_client":"owner","name":"submit_task",
@@ -398,7 +399,11 @@ mod tests {
         ledger.db.execute("INSERT INTO operations VALUES ('op','device','mcp','UNKNOWN',?1)", [operation.to_string()]).unwrap();
         let observed = ledger.get_task(authority("get_task","owner"), &json!({"task_id":"legacy"})).unwrap();
         assert_eq!(observed["task"]["dispatch_id"],"op");
-        assert_eq!(ledger.occupied_dispatch_seats().unwrap().len(),1);
+        let mut reader = authority("capacity_snapshot","owner");
+        reader.hub_event_owner = Some("a");
+        assert!(ledger.occupied_dispatch_seats(reader).unwrap()[0].3);
+        reader.principal_id = "other";
+        assert!(!ledger.occupied_dispatch_seats(reader).unwrap()[0].3);
         let request = json!({"task_id":"legacy","dispatch_id":"op","client_request_id":"abandon-once"});
         assert!(ledger.worker_result_action(authority("task_abandon","other"), &request).is_err());
         let first = ledger.worker_result_action(authority("task_abandon","owner"), &request).unwrap();
@@ -407,7 +412,7 @@ mod tests {
             "action":"task_abandon","client_request_id":"abandon-once","mcp_v3":true})).unwrap();
         assert_eq!(first,replay);
         assert_eq!(recovered["operation"],first);
-        assert!(ledger.occupied_dispatch_seats().unwrap().is_empty());
+        assert!(ledger.occupied_dispatch_seats(authority("get_task","owner")).unwrap().is_empty());
         let observed = ledger.get_task(authority("get_task","owner"), &json!({"task_id":"legacy","mcp_v3":true})).unwrap();
         assert_eq!(observed["task"]["state"],"UNKNOWN");
         assert!(observed["task"]["worker_abandoned_at"].is_number());

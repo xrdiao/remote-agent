@@ -228,7 +228,7 @@ export function fusionWorkerPeerTools({ grants, access, transport, deviceId, cli
           nodes.push({ computer_id: localId, local: true, online: true, effective_access: 'none', access: 'receive_only',
             root: local.root, scope: local.scope, receive_scope: local.receiveScope });
         return toolResult(directoryResult({ ...remote, nodes: filterNodeViews(nodes, params, excluded), excluded },
-          params.detail || Boolean(targetId || params.targets)));
+          params.detail || Boolean(targetId || params.targets), params.view));
       }
       if (tool==='ra_read' && invocation.action==='describe') {
         if(Object.keys(args).some(key=>!['action','computer_id','params'].includes(key)))return fail('invalid_peer_invocation');

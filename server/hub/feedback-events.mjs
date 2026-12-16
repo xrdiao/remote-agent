@@ -2,13 +2,14 @@ import path from 'node:path';
 import { hubDigest } from './protocol.mjs';
 import { createMcpEvents, FUSION_MAIN_TERMINAL, TASK_TERMINALS } from '../integrations/ra-mcp/events.mjs';
 import { toolPayload } from '../../lib/mcp-tool-result.mjs';
+import { scheduleEventFeed } from './schedule-events.mjs';
 import { mailboxEventFeed } from './agent-mailbox-events.mjs';
 
 const subscriptionNames = new Set(['feedback.batch_ready', 'feedback.resolved', FUSION_MAIN_TERMINAL, ...TASK_TERMINALS]);
 const sourceNames = new Set([...subscriptionNames, 'feedback.received']);
 
 export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery }) {
-  const mailbox = mailboxEventFeed(store, router.events);
+  const feeds = [mailboxEventFeed(store, router.events), scheduleEventFeed(store, router.events)];
   const records = new Map();
   const byCursor = new Map();
   let consumer, oldest = 1, trimming;
@@ -59,9 +60,10 @@ export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery
     }
   })();
   const unsubscribe = router.events.subscribe(event => {
-    if (mailbox.accepts(event)) {
-      try { consumer?.publish(mailbox.project(event)); }
-      catch { console.warn('[ra-events] Hub mailbox event projection unavailable'); }
+    const feed = feeds.find(item => item.accepts(event));
+    if (feed) {
+      try { consumer?.publish(feed.project(event)); }
+      catch { console.warn('[ra-events] Hub event projection unavailable'); }
       return;
     }
     if (!isWebhookEvent(event)) return;
@@ -107,7 +109,7 @@ export function createHubFeedbackEvents({ auth, store, router, dataDir, delivery
     },
     eventFeed: {
       names: subscriptionNames,
-      extra: new Map([[mailbox.definition.name, mailbox]]),
+      extra: new Map(feeds.map(feed => [feed.definition.name,feed])),
       async authorizeTask(access, { target, task_id }, options) {
         await loaded;
         await trim();

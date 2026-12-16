@@ -97,7 +97,8 @@ test('adaptive observations and named steps have exact selectors and bounded wai
   const validate = steps => checkArgs(definitionForAction('computer_act'),
     {view_id,steps,image:'auto',operation_id:randomUUID()});
   observe({image:'auto'});
-  assert.throws(()=>observe({image:'true'}),/invalid_image/);
+  for (const image of [true,false,'true','false','base64']) observe({image});
+  for (const image of [1,0,'yes','jpeg',null]) assert.throws(()=>observe({image}),/invalid_image/);
   validate([{action:'fill',ref:'0'.repeat(16),text:'Hello'}]);
   validate([{action:'fill',name:'Note',text:'New'},{action:'activate',name:'Save',role:'push button'},
     {action:'activate',name:'Open',timeout_ms:1500}]);

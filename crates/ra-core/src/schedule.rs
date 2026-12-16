@@ -112,15 +112,22 @@ impl Ledger {
         Ok(Some(Dispatch { operation, task, intent, held_sessions }))
     }
 
-    pub fn occupied_dispatch_seats(&self) -> Result<Vec<(String,String,String)>> {
-        let mut stmt = self.db.prepare_cached(
-            "SELECT device,app,CASE WHEN coalesce(json_extract(payload,'$.thread_id'),'')=''
-                 THEN 'pending:' || id ELSE 'session:' || json_extract(payload,'$.thread_id') END
-             FROM tasks WHERE archived=0 AND (state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
-                     OR (state='UNKNOWN' AND json_extract(payload,'$.error')='stop_unknown'
-                         AND json_extract(payload,'$.worker_abandoned_at') IS NULL))"
-        )?;
-        Ok(stmt.query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?
+    pub fn occupied_dispatch_seats(&self, auth: Authority<'_>) -> Result<Vec<(String,String,String,bool)>> {
+        // Apply the listing's owner rule only to occupied rows. Never export another caller's IDs.
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT t.device,t.app,CASE WHEN coalesce(json_extract(t.payload,'$.thread_id'),'')=''
+                 THEN 'pending:' || t.id ELSE 'session:' || json_extract(t.payload,'$.thread_id') END,
+                 t.device=? AND (? IS NULL OR t.id IN (SELECT id FROM task_listing WHERE scope=?))
+                   AND (? IS NULL OR coalesce(({}),0))
+             FROM tasks t LEFT JOIN operations o ON o.id=json_extract(t.payload,'$.operation_id')
+             WHERE t.archived=0 AND (t.state IN ('SUBMITTING','ACKNOWLEDGED','RUNNING','WAITING')
+                     OR (t.state='UNKNOWN' AND json_extract(t.payload,'$.error')='stop_unknown'
+                         AND json_extract(t.payload,'$.worker_abandoned_at') IS NULL))",
+            super::task_index::OWNER_MATCH
+        ))?;
+        Ok(stmt.query_map(params![auth.device_id,auth.workspace_scope,auth.workspace_scope,auth.hub_event_owner,
+            auth.hub_event_owner,auth.principal_id,auth.operation_owner().unwrap_or("")],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?)
     }
 

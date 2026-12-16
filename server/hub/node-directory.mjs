@@ -101,10 +101,25 @@ export function filterNodeViews(nodes, params, excluded = {}) {
   return result;
 }
 
-export function directoryResult(directory, detailed) {
+// Older Lite Relays have no profile flag. Only recognize their exact read surface.
+const liteReads = new Set(['list_devices','get_host_resources','operation_status','list_files','read_file','grep_files','describe']);
+export function relaySummary(capabilities) {
+  const reads = capabilities?.ra_read;
+  if (!Array.isArray(reads)) return {};
+  const list_tasks = reads.includes('list_tasks');
+  const lite = capabilities.profile === 'lite' || (reads.length === liteReads.size && reads.every(key => liteReads.has(key)));
+  return { relay_profile: lite ? 'lite' : list_tasks ? 'standard' : 'limited', supports_list_tasks: list_tasks };
+}
+
+export function directoryResult(directory, detailed, view) {
   const { nodes, issues = [], partial, error, excluded = {} } = directory;
   const failures = error ? [...issues,{endpoint:'hub',error}] : issues;
-  return { nodes: detailed ? nodes : nodes.map(nodeDecisionView),
+  return { nodes: view === 'resources' ? nodes.map(row => {
+    const {alias, computer_id, online, effective_access, blocked_reason, relay_profile, supports_list_tasks,
+      capability_state, observed_at, resources, gpus} = nodeDecisionView(row);
+    return {alias, computer_id, online, effective_access, blocked_reason, relay_profile, supports_list_tasks,
+      capability_state, observed_at, resources, gpus};
+  }) : detailed ? nodes : nodes.map(nodeDecisionView),
     ...(!nodes.length && Object.keys(excluded).length && {excluded}),
     ...(failures.length && {issues:failures}), ...((partial || failures.length) && {partial:true}) };
 }
@@ -115,7 +130,13 @@ export function nodeDecisionView(row) {
   const gpus = hardware?.gpus?.map(({name, memory_total_mib: total, memory_used_mib: used, utilization_pct}) =>
     ({ name, ...(Number.isFinite(total) && Number.isFinite(used) && total >= used && { free_mib: total - used }),
       ...(Number.isFinite(utilization_pct) && { utilization_pct }) }));
-  return { ...identity, ...(tags?.length && { tags }), ...(observed_at && { observed_at }),
+  const { cpu, memory, disk } = hardware ?? {};
+  const resources = Object.fromEntries(Object.entries({
+    cpu_pct:cpu?.utilization_pct, cores:cpu?.available_cores ?? cpu?.logical_cores,
+    memory_available_bytes:memory?.available_bytes, memory_total_bytes:memory?.total_bytes,
+    disk_available_bytes:disk?.available_bytes, disk_total_bytes:disk?.total_bytes,
+  }).filter(([,n]) => Number.isFinite(n) && n >= 0));
+  return { ...identity, ...(Object.keys(resources).length && { resources }), ...(tags?.length && { tags }), ...(observed_at && { observed_at }),
     ...(applications?.length && { applications: applications.map(({app, available, remaining_slots, scoped_execution, can_create_task, inference}) =>
       ({ app, available: remaining_slots === undefined ? available : remaining_slots, ...(inference && {inference}), ...(scoped_execution && { scoped_execution }), ...(can_create_task === false && { can_create_task }) })) }),
     ...(gpus?.length && { gpus }), ...(active_tasks && { active_tasks }), ...(waiting_approvals && { waiting_approvals }) };
@@ -132,6 +153,8 @@ export function resourceDirectory(resources, scoped = false) {
       ...(capacity_unconfirmed || (caller_complete ?? complete) === false ? {capacity_unconfirmed:true} : {}),
       dispatchable, scoped_execution, can_create_task,
     }));
-  const { memory, gpu, disk } = resources.hardware ?? {};
-  return { agents, hardware: { memory, gpus: gpu, ...(scoped && disk && {disk}) } };
+  const { cpu, memory, gpu, disk } = resources.hardware ?? {};
+  return { agents, hardware: { memory, gpus: gpu, ...(disk && {disk}), ...(cpu && {cpu: {
+    logical_cores:cpu.logical_cores, available_cores:cpu.available_cores, utilization_pct:cpu.utilization_pct,
+  }}) } };
 }

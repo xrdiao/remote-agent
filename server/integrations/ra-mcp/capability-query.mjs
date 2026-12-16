@@ -82,6 +82,7 @@ export function hostAgentsView({ agents, unavailable_agent_count = 0 }, detail, 
       ...(agent.physical_slots !== undefined && {physical_slots:agent.physical_slots}),
       ...(evidence.length && {recent_inference:evidence}),
       limit: agent.limit, caller_in_use: agent.caller_in_use,
+      ...(agent.seat_sources && { device_in_use:agent.device_in_use, seat_sources:agent.seat_sources }),
       capacity_scope: agent.capacity_scope, limit_scope: agent.limit_scope,
       ...(agent.fusion_workers && { fusion_workers: agent.fusion_workers }),
       ...((agent.caller_complete ?? agent.complete) === false || agent.capacity_unconfirmed === true

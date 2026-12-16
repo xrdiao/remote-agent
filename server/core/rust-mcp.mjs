@@ -203,10 +203,11 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
         await readRow(access, input.task_id, options, false), input.if_version);
       if (action === 'list_tasks') {
         const { state, include_capacity, ...filters } = input;
+        const summarizeSeats = include_capacity === undefined && !input.app && Boolean(access.hub_event_owner);
         const query = {
           ...filters, ...(filters.project_path && { project_path: IS_WIN
             ? windowsProjectPath(filters.project_path) || filters.project_path : localFilePath(filters.project_path) }),
-          order: filters.order ?? 'attention', legacy_state: state, include_capacity: include_capacity ?? Boolean(input.app), mcp_v3: true,
+          order: filters.order ?? 'attention', legacy_state: state, include_capacity: include_capacity ?? (Boolean(input.app) || summarizeSeats), mcp_v3: true,
         };
         const currentOnly = !state && query.order === 'attention';
         let tasks, capacity, rest;
@@ -216,7 +217,9 @@ export function createRustMcpTaskPort(runtime, computerId, hubAuthority) {
             || !row.archived && !unknownRecovery(row).stale);
           query.cursor = rest.next_cursor;
         } while (currentOnly && tasks.length === 0 && query.cursor);
-        const capacityView = capacity && {
+        const occupied = summarizeSeats && capacity?.filter(row => row.hostInUse > 0)
+          .map(row => ({ app:row.app, occupied:row.hostInUse, seat_sources:row.seatSources }));
+        const capacityView = summarizeSeats ? (occupied?.length ? { host_ordinary: occupied } : {}) : capacity && {
           capacity_kind: 'dispatch_slots', capacity_scope: 'host_app',
           capacity: capacity.map(row => ({ ...publicDispatchSlots(row), observed_at: rest.observed_at })),
         };

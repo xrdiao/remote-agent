@@ -166,6 +166,8 @@ test('Rust drives local MCP v3 over HTTP with the original task and receipt', { 
     const nodeSlots = cluster.nodes[0].agents.find(row => row.app === 'opencode');
     assert.equal(tasks.active, 1);
     assert.equal(tasks.capacity_scope, 'host_app');
+    assert.deepEqual(tasks.capacity[0].seat_sources, { caller_tasks:1, claims_or_reports:1 });
+    assert.equal(tasks.capacity[0].device_in_use, 1);
     for (const slots of [tasks.capacity[0], appSlots, nodeSlots]) {
       assert.equal(slots.in_use, 2);
       assert.equal(slots.caller_in_use, 1);

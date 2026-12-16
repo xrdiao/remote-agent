@@ -38,10 +38,26 @@ function ownedRun(device, id, controllerClient) {
   return run;
 }
 
+// deliver commits before the provider closes its turn. Do not release the
+// native seat or claim that unrelated work sharing this turn has finished.
+function finishingDelivery(work, attempt) {
+  return attempt.kind === 'main' && attempt.status === 'running'
+    && ['completed','failed'].includes(work?.status)
+    && work.deliveries.at(-1)?.mainAttemptId === attempt.id;
+}
+
+function workspaceStatus(run) {
+  if (run.status !== 'running' || !run.works.length
+    || run.works.some(work => !['completed','failed','stopped'].includes(work.status))) return run.status;
+  const active = run.attempts.filter(row => !row.endedAt && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued'));
+  return active.length && active.every(row => run.works.some(work => finishingDelivery(work, row)))
+    ? 'waiting' : run.status;
+}
+
 function summary(run) {
   const binding = run.bindings.find(row => row.id === run.main.bindingId);
   const provider = fusionProviders.get(run.main.app);
-  return { run_id: run.id, project_path: run.project.root, status: run.status, updated: run.updated,
+  return { run_id: run.id, project_path: run.project.root, status: workspaceStatus(run), updated: run.updated,
     main: { app: run.main.app, model: run.main.model, effort: run.main.effort, thread_id: binding?.threadId,
       ...(provider && { capabilities: fusionRouteCapabilities(provider) }) },
     ...(run.blockedReason && { blocked_reason: run.blockedReason }) };
@@ -52,6 +68,7 @@ function workObservation(run, workId, selected, needsInput = false, checked = fa
   const work = run.works.find(row => row.id === workId);
   const current = run.attempts.filter(row => row.kind === 'main' && !row.endedAt
     && (NATIVE_UNSETTLED.includes(row.status) || row.status === 'queued') && fusionAttemptWorkIds(run, row).includes(workId));
+  const finishing = current.filter(row => finishingDelivery(work, row));
   const nextRead = { name: 'ra_read', arguments: { action: 'fusion_status',
     params: { run_id: run.id, work_id: workId, wait_ms: FUSION_STATUS_WAIT_MS } } };
   const reconcile = { name: 'ra_control', arguments: { action: 'fusion_update',
@@ -67,7 +84,7 @@ function workObservation(run, workId, selected, needsInput = false, checked = fa
     nextCall = { name: 'ra_read', arguments: { action: 'fusion_status', params: { work_id: workId, detail: true } } };
   else if (!needsInput && selected?.status === 'running' && selected.phase !== 'blocked') nextCall = nextRead;
   return {
-    ...(selected && { status: selected.status, run_status: run.status, work_id: workId,
+    ...(selected && { status: selected.status, run_status: workspaceStatus(run), work_id: workId,
       work_status: selected.status, work_phase: selected.phase }),
     ...(selected?.phase === 'delivery_missing' && { recovery: selected.failure_report_ready ? {
       reason: 'worker_failure_reported', action: 'reconcile', work_id: workId,
@@ -76,7 +93,8 @@ function workObservation(run, workId, selected, needsInput = false, checked = fa
       reason: 'main_ended_without_delivery', action: 'fusion_submit', work_id: workId,
       hint: 'Review works[0].main_result and any artifacts. If a formal delivery is needed, continue this work_id with a new prompt asking the controller to verify and deliver. Waiting or reconciling cannot create a delivery.',
     } }),
-    main_activity: current.map(row => ({
+    ...(finishing.length && { native_finishing: finishing.map(row => row.id) }),
+    main_activity: current.filter(row => !finishing.includes(row)).map(row => ({
       attempt_id: row.id, status: row.status, submission: row.submission,
       origin: row.externalRequestId ? 'submitted' : row.origin === 'events' ? 'event' : row.origin,
       work_id: workId,
@@ -494,7 +512,7 @@ export async function submitFusion(device, args, options) {
   }
   const { main_activity } = workObservation(run, submitted.work_id);
   const work = run.works.find(row => row.id === submitted.work_id);
-  return { ...submitted, run_status: run.status, ...(work && { work_status: work.status }),
+  return { ...submitted, run_status: workspaceStatus(run), ...(work && { work_status: work.status }),
     ...(submitted.attempt_id && { attempt_status: submitted.status }), main_activity, next_call: { name: 'ra_read',
     arguments: { action: 'fusion_status', params: { work_id: submitted.work_id, wait_ms: FUSION_STATUS_WAIT_MS } } } };
 }
@@ -553,7 +571,7 @@ export async function updateFusion(device, args, options) {
   const selected = view?.works[0];
   const unknown = run.attempts.filter(row => row.status === 'unknown' && !row.endedAt
     && (!workId || fusionAttemptWorkIds(run, row).includes(workId)));
-  return { run_id: run.id, status: run.status,
+  return { run_id: run.id, status: workspaceStatus(run),
     ...workObservation(run, workId, selected, view?.attention.length || view?.nativeInteractions.length, op === 'reconcile'),
     ...((selected?.main_result || selected?.delivery) && { works: [selected] }),
     ...(unknown.length && { unresolved: 'fusion_native_unknown' }),

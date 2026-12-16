@@ -12,13 +12,14 @@ import { hubDigest, hubObject, hubPacket as packet, hubUnknown as unknown, match
 
 import { randomUUID } from 'node:crypto';
 import { accessView, evaluateAccess } from './access.mjs';
+import { createScheduler } from './scheduler.mjs';
 import { createHubEventBus } from './events.mjs';
 import { createAgentMailboxDispatch, mailboxContracts, isPrivateMailboxEvent } from './agent-mailbox.mjs';
 import { observeMcpServerBuild } from '../integrations/ra-mcp/protocol.mjs';
 import { channelNoticeContracts, channelNoticeEvent, dispatchChannelNotice } from './channel-notices.mjs';
 import { createHubAuthorityPolicy, capScope } from './authority.mjs';
 import { dispatchAvailability } from '../agents/executor-availability.mjs';
-import { directoryResult, matchesNode, needsInference, filterNodeViews, readOnlyNodeView, resourceDirectory } from './node-directory.mjs';
+import { directoryResult, relaySummary, matchesNode, needsInference, filterNodeViews, nodeDecisionView, readOnlyNodeView, resourceDirectory } from './node-directory.mjs';
 import { hubNativeAction, hubNativeReads as nativeReads, hubNativeWrites as nativeWrites, hubNativeParameterFailure } from './action-registry.mjs';
 
 const INLINE_RECEIPT_LOOKUP_MS = 1000;
@@ -32,8 +33,8 @@ export const hubToolDefinitions = relayForwardingDefinitions.map(tool => {
   const reading = tool.name === 'ra_read';
   const { properties } = tool.inputSchema;
   const nativeHelp = reading
-    ? ' Hub pull_events(id,cursor?,wait_ms?). With agent_id+session_key use read_inbox(after_cursor?,wait_ms?).'
-    : ' Hub update_event_subscription(op=subscribe,task_id,replay=retained). With agent_id+session_key use send_agent_message(body,to_agent_id or reply_to_message_id).';
+    ? ' schedule_status(schedule_id?), pull_events(id,cursor?), read_inbox(agent_id,session_key).'
+    : ' submit_schedule(jobs), manage_schedule(schedule_id,op), update_event_subscription(op), send_agent_message(agent_id,session_key,body,to_agent_id or reply_to_message_id).';
   return { ...tool, description: tool.description + nativeHelp, inputSchema: { ...tool.inputSchema, properties: {
     ...properties, action: { type: 'string',
       enum: [...properties.action.enum.filter(action => !['list_cluster_overview', 'list_nodes'].includes(action)),
@@ -154,7 +155,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       const view = { alias: node.alias, computer_id: node.id, online: Boolean(peer),
         ...access,
         platform: node.platform, ...(access.effective_access !== 'none' && {
-          root: node.root, ...(peer?.build && { build: peer.build }),
+          root: node.root, ...relaySummary(peer?.capabilities), ...(peer?.build && { build: peer.build }),
         }),
         tags: node.tags,
         ...(sample?.observed_at && { observed_at: sample.observed_at }),
@@ -304,11 +305,15 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (prior?.target_key && prior.target_key !== targetKey) return unconfirmed(prior.op);
     if (reading && prior?.unapplied === 1) return notApplied(prior);
     const peer = connection(computer);
+    const unsupported = (requested = action) => packet({ error:'unsupported_tool_action', computer_id:computer,
+      action:requested, ...relaySummary(peer?.capabilities),
+      hint:'This Relay does not advertise that action. Check supported_actions or select another node.',
+      next_call:listNodeNextCall() });
     if (fromPeer && peer && !peer.peerInvocation) return packet({ error: 'peer_target_protocol_unsupported' });
     if (fromPeer && !reading && peer && !peer.capabilities.ra_control.length)
       return packet({ error: 'peer_target_control_unavailable' });
     if (fromPeer && !reading && peer && !peer.capabilities.ra_control.includes(action))
-      return packet({ error: 'unsupported_tool_action' });
+      return unsupported();
     const effectiveScope = authority.check(subject,computer,'control',policyOptions) ? 'ra:read' : capScope(access.scope,subject.scope);
     const actor = { client, scope: effectiveScope, authority: authority.issue(subject,computer,effectiveScope,policyOptions),
       event_owner: receiptClient, subject_kind: subject.kind,
@@ -337,7 +342,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     }
     if (!prior && (pathIdentity || windowLookup)) {
       if (!peer || peer.busy()) return existing ? unconfirmed(existing.op) : forwardingFailure(peer ? 'device_busy' : 'device_offline', peer ? 'The target node is at its request limit. Wait for capacity, then retry with the same client_request_id.' : 'The target node is offline. Wait for it to reconnect, then inspect its current status before retrying.');
-      if (!peer.capabilities[name]?.includes(action)) return packet({ error: 'unsupported_tool_action' });
+      if (!peer.capabilities[name]?.includes(action)) return unsupported();
       if (!peer.capabilities.canonical_write) return existing ? unconfirmed(existing.op) : forwardingFailure('target_contract_refresh_required', 'The target has not advertised the canonical-write contract. Refresh its Hub node details and update/reconnect the target Relay before retrying with the same request identity.');
       const preflight = await peer.request({ type: 'canonical_write', tool: name, arguments: { action, params } }, actor, 'invoke', signal);
       if (!authorized() || !preflight || connection(computer) !== peer) {
@@ -401,7 +406,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (!joined && peer.busy()) return prior || reservation || ticketLookup || isDelegated ? unconfirmed(operation) : forwardingFailure('device_busy', 'The target node is at its request limit. Check list_nodes and retry later with the same client_request_id.');
     if (!prior && !peer.capabilities[name]?.includes(action) ||
         describesWrite && !peer.capabilities.ra_control.includes(params.action))
-      return packet({ error: 'unsupported_tool_action', hint: 'The selected Relay does not support this action.' });
+      return unsupported(describesWrite ? params.action : action);
     const frame = prior && isDelegated ? { type: 'ticket_receipt', tool: name, arguments: { action, params } } : prior
       ? { type: 'receipt', ...(prior.op ? { operation_id: prior.op } : { action: prior.action, client_request_id: request }),
         ...(params.detail !== undefined && { detail: params.detail }),
@@ -446,8 +451,30 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (deniedAfterLookup) return deniedAfterLookup;
       if (generatedOperationId(recovered?.result, action)) response = recovered;
     }
-    if (action === 'get_host_resources' && !response)
-      return connection(computer) ? packet({ error: 'timeout', hint: 'The target did not answer before the resource-query deadline. Retry this read or inspect the node status.', next_call: listNodeNextCall() }) : forwardingFailure('device_offline', 'The target disconnected during the resource query; inspect list_nodes before retrying.');
+    if (reading && (!response || response.error || response.result?.isError)
+        && ['get_host_resources','list_devices','fusion_status','mail_peek','mail_wait'].includes(action)) {
+      const failure = toolPayload(response?.result);
+      const error = failure?.error || response?.error ||
+        (!response && action === 'get_host_resources' && (connection(computer) ? 'timeout' : 'device_offline'));
+      const hints = {
+        invalid_invocation: 'Relay rejected the invocation. Check Hub and Relay clocks and retry this read once.',
+        invocation_expired: 'The request expired before execution. Check network delay and Hub/Relay clock synchronization.',
+        invocation_clock_skew: 'The request deadline is too far ahead of Relay time. Synchronize the Hub and Relay clocks.',
+        duplicate_invocation: 'Relay already saw this invocation. Make a fresh read.',
+        kernel_unavailable: 'The Relay could not use its local task kernel. Retry this read after kernel recovery.',
+        timeout: 'The live read timed out. Retry later for current values.',
+        device_offline: 'The Relay disconnected during the read. Wait for reconnection.',
+      };
+      if (Object.hasOwn(hints, error)) {
+        const [view] = nodeViews(actorPolicy, false, [targetNode]);
+        const reason = authority.check(subject, computer, 'control', policyOptions);
+        const node = reason && view?.effective_access === 'control' ? readOnlyNodeView(view, reason) : view;
+        const cached = action === 'get_host_resources' && node?.capability_state === 'observed';
+        return packet({ ...failure, error, computer_id: computer, action, effective_access: node?.effective_access,
+          ...(cached && { snapshot: nodeDecisionView(node), partial: true }),
+          hint: hints[error], next_call: listNodeNextCall() });
+      }
+    }
     if (!response || response.state === 'UNKNOWN' || response.error === 'operation_not_found') {
       const invocation = { tool: name, action, computer_id: computer, params };
       const lookup = !fromPeer && routedSubmitLookup(invocation);
@@ -506,6 +533,11 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     if (deniedAfterJournal) return deniedAfterJournal;
     if (unapplied) return withRecoveryTarget(packet({ ...result, state: 'FAILED', preflight_rejected: true }), computer);
     let projected = response.result;
+    if (reading && (response.error === 'authentication_required' || result?.error === 'authentication_required'))
+      return packet({ error:'authentication_required', computer_id:computer,
+        hint:'The Relay rejected Hub authorization. Check the node’s Hub pairing and grants before retrying.' });
+    if (action === 'list_devices' && Array.isArray(result?.devices))
+      projected = packet({ ...result, ...relaySummary(peer.capabilities) });
     const canSubscribe = actorPolicy.scope === 'control' && hasControl(access.scope);
     if (!fromPeer && ['submit_task', 'retry_task'].includes(action === 'operation_status' ? result?.operation : action)
         && result?.task_id && !result.unchanged && !result.error)
@@ -666,6 +698,10 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         ? 'Use your original private session_key (64 lowercase hex characters). Generate 32 random bytes only for a new agent.' : undefined;
       return packet({ ...nativeFailure, ...(hint && { hint }), next_call: describeCall(action) });
     }
+    if (['submit_schedule','manage_schedule','schedule_status'].includes(action)) {
+      if (target!==undefined) return packet({error:'invalid_args',fields:['target'],hint:'Omit target. Put targets inside jobs.'});
+      return packet(await scheduler.handle(access,action,params,options));
+    }
     if (notices) {
       return dispatchChannelNotice({ store, events, nodeAccess, actor, action, params, authorized: options.authorized });
     }
@@ -705,9 +741,9 @@ export function createHubRouter(store, connection, changed = () => {}, authority
         return packet({ error: 'target_required', hint: 'Select nodes with target or params.targets for a live probe.', next_call: listNodesCall });
       const directory = await resolveDirectory(views, params, access, options);
       if (!options.authorized()) return packet({ error: 'authentication_required' });
-      return packet({ ...directoryResult(directory, detailed),
+      return packet({ ...directoryResult(directory, detailed, params.view),
         ...(clusterDevices && { hint: 'Use list_nodes for the cluster. list_devices with target shows one paired Relay.' }),
-        ...(detailed && { hub_build: await observeMcpServerBuild() }) });
+        ...(detailed && !params.view && { hub_build: await observeMcpServerBuild() }) });
     }
     if (action === 'hub_manage') {
       if (params.op !== 'open_enrollment' && !selected && params.target === undefined)
@@ -777,6 +813,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       if (page.error) return packet(page);
       if (page.truncated) return packet({ ...page, hint: 'Event history gap. Check tracked IDs with get_task or fusion_status before ACK.' });
       const last = page.events.at(-1);
+      if (last?.type==='schedule_event' && row.tasks.length===1 && row.tasks[0]===last.data.schedule_id)
+        return packet({...page,next_call:{name:'ra_read',arguments:{action:'schedule_status',params:{schedule_id:last.data.schedule_id}}}});
       if (last?.data.name === FUSION_MAIN_TERMINAL && validOperationId(last.data.task_id)
           && validOperationId(last.data.run_id)
           && page.events.every(e => e.computer_id === last.computer_id && e.data.task_id === last.data.task_id))
@@ -807,6 +845,8 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       const nodes = await Promise.all(nodeViews(actor).map(async row => {
         const { computer_id, alias, online } = row;
         if (row.effective_access === 'none') return { computer_id, alias, online, state: row.blocked_reason };
+        if (action === 'list_tasks' && row.supports_list_tasks === false)
+          return { computer_id, alias, online, relay_profile:row.relay_profile, supports_list_tasks:false };
         const timeout = AbortSignal.timeout(RESOURCE_QUERY_TIMEOUT_MS);
         const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
         const result = toolPayload(await dispatch(access, name, { computer_id, action, params: filter }, { ...options, signal }));
@@ -818,6 +858,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
             const ready = row.capability_state === 'observed' ? (app ? app.ready ?? null : false) : null;
             const dispatchable = ready === true ? dispatchAvailability(app, capacity) : null;
             return { app: capacity.app, ready, limit: capacity.limit,
+              ...(capacity.seat_sources && { in_use:capacity.in_use, seat_sources:capacity.seat_sources }),
               remaining_slots: row.effective_access !== 'control' || dispatchable === false ? 0
                 : dispatchable ? capacity.remaining_slots : null };
           });
@@ -829,7 +870,7 @@ export function createHubRouter(store, connection, changed = () => {}, authority
       const incomplete = row => !row.online || row.error || row.state || row.next_call || row.partial || row.complete === false;
       const summary = { ...(limit !== undefined && { limit_per_target: limit }), partial: nodes.some(incomplete) };
       if (!attention) return packet({ nodes, ...summary });
-      const visible = nodes.filter(row => incomplete(row) || row.invalid_record_count || row.matched || row.active
+      const visible = nodes.filter(row => incomplete(row) || row.invalid_record_count || row.matched || row.active || row.host_ordinary?.length
         || !Array.isArray(row.tasks) || row.tasks.length);
       return packet({ scope: 'caller_only', nodes: visible, nodes_checked: nodes.length,
         empty_nodes: nodes.length - visible.length, ...summary });
@@ -916,5 +957,6 @@ export function createHubRouter(store, connection, changed = () => {}, authority
     });
     return action === 'list_tasks' && body?.tasks ? packet({ ...body, scope: 'caller_only' }) : result;
   };
-  return { deviceList, nodeViews, peerScope, dispatch: invoke, dispatchPeer, events, indexTasks, nodeAccess, authority };
+  const scheduler=createScheduler({store,events,authority,invoke,validate:forwardedParameterFailure,stable:stableOrder});
+  return { scheduler, deviceList, nodeViews, peerScope, dispatch: invoke, dispatchPeer, events, indexTasks, nodeAccess, authority };
 }

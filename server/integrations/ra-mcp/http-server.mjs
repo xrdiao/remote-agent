@@ -252,11 +252,12 @@ export function createMcpHttpServer(publicUrl, { auth = createMcpAuthorization(p
     }));
     const oauthRequired=(scope,error='invalid_token')=>{
       const needsControl = error === 'insufficient_scope';
-      const description = needsControl ? 'RallyDeck control scope required' : 'RallyDeck device pairing required';
+      const description = needsControl ? 'RallyDeck control scope required' : 'Authorize or reconnect RallyDeck in your MCP client';
       return {
-        content:[{type:'text',text:needsControl
-          ? 'This connection has read access. Ask the owner to grant ra:control to use this tool.'
-          : 'Connect and approve this RallyDeck device to use this tool.'}],
+        content:[{type:'text',text:JSON.stringify(needsControl
+          ? {error, required_scope:scope, hint:'Read-only connection. Ask the owner to grant control.'}
+          : {error:'authentication_required', required_scope:scope, next_action:'reauthorize',
+            hint:'Complete pending authorization or reconnect RallyDeck in your MCP client. Keep the original request ID.'})}],
         isError:true,
         _meta:{'mcp/www_authenticate':[
           'Bearer resource_metadata="'+auth.issuer+'/.well-known/oauth-protected-resource", error="'+error+

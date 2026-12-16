@@ -128,7 +128,8 @@ export function createMcpAuthorization(issuer, { storeDir = DATA_DIR, pairing } 
   }
   const canSubscribe = owner => hasGrant(owner, scope => scope === 'ra:read' || scope === 'ra:control');
   const canDispatch = owner => hasGrant(owner, scope => scope === 'ra:control');
-  const challenge=res=>json(res,401,{error:'authentication_required'},
+  const challenge=res=>json(res,401,{error:'authentication_required',next_action:'reauthorize',
+    hint:'Complete pending authorization or reconnect RallyDeck in your MCP client.'},
     {'www-authenticate':'Bearer resource_metadata="'+issuer+'/.well-known/oauth-protected-resource"'});
   function register(req,res,value){
     if (limit(req)) return error(res, 'registration_limit', 429);

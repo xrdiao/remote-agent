@@ -99,6 +99,19 @@ test('catalog fingerprint covers the published describe schema and quick recipes
   assert.notEqual(catalogForTools(forwardedToolDefinitions).action_catalog_sha256, baseline.action_catalog_sha256);
 });
 
+test('MCP distinguishes pending authorization from a valid read-only grant', async t => {
+  const url = await startFixture(t);
+  for (const auth of [null, 'Bearer expired', read]) {
+    const result = await rpcClient(url, auth)('tools/call', { name:'rd_control',
+      arguments:{action:'run_command',params:{}} });
+    assert.equal(result.isError,true);
+    assert.ok(result._meta['mcp/www_authenticate']);
+    const error = toolPayload(result);
+    assert.equal(error.error,auth === read ? 'insufficient_scope' : 'authentication_required');
+    assert.equal(error.next_action,auth === read ? undefined : 'reauthorize');
+  }
+});
+
 test('Relay HTTP initialize, tools/list and describe expose compatible discovery and build diagnostics', async t => {
   const url = await startFixture(t);
   const client = rpcClient(url);

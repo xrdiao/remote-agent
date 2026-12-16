@@ -1,8 +1,8 @@
 # RallyDeck（RD）当前交接
 
-## 正式运行（2026-12-15，北京时间）
+## 正式运行（2026-12-16，北京时间）
 
-- Hub 实测 lihe、sysu、NUC、rong、Windows 五机在线，均为 c3a4ba24（v629）。Windows 在 Hub 只读，原直连保留控制。NUC 网络保护保持。GPT Work 的「RA Feedback 批次处理」已启用，监听 `feedback.batch_ready`。lihe 缺少 `selfAdaptation.workPrincipal`，当前未公布维护能力。见[维护配置](docs/integrations/ra-self-adaptation.md)。
+- Hub 实测 lihe、sysu、NUC、rong、Windows、VPS 六机在线，Hub 与节点均为 69c11769（v630）。Windows 在 Hub 只读，原直连保留控制。NUC 网络保护保持。GPT Work 的「RA Feedback 批次处理」已启用，监听 `feedback.batch_ready`。lihe 缺少 `selfAdaptation.workPrincipal`，当前未公布维护能力。见[维护配置](docs/integrations/ra-self-adaptation.md)。
 - GitHub Pages 仍为 v624。v625 候选保留远端最新 url.json，见 _shots/rel625/pages/revision。lihe 的 GitHub 凭据读取和推送预检超时。
 
 ## 已并入 v625
@@ -11,7 +11,7 @@
 
 ## dev 候选
 
-- v629 已含 [Fusion 失败交付和回调](docs/integrations/fusion-agent.md)、反馈及通知修复。dev 新增 [X11 控件直接输入](docs/architecture/agent-first.md#dev-桌面操作的反馈与接管)，[持续按键和实时控制](docs/architecture/agent-first.md#dev-桌面实时控制)已在 lihe 真实 X11 的 Chrome 与 GNOME 扫雷验证，未切版。
+- v630 已含桌面实时控制。dev 新增 [Hub 后台调度](docs/integrations/ra-mcp.md#hub-后台调度)、双向文件中继和[多机巡检与占用来源](docs/integrations/ra-mcp.md#多机巡检)。dev 修正 [画面透传与引用](docs/integrations/ra-mcp.md#客户端没有显示画面时)、交付收尾、晚取消和节点读取降级，未切版。
 
 ## 内部试用
 

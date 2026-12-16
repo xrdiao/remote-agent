@@ -79,7 +79,8 @@ export async function computerUse(device, args, options = {}) {
     options.controllerClient, options.operationOwner])).digest('hex');
   // A waiting observer must not block the controller that will trigger the change.
   const waiting = !args.steps && (args.wait_ms || args.wait_for);
-  const pending = queue.then(() => invoke({...args,binding,local_live:options.localDesktop === true}, options));
+  const image = args.image === 'false' ? false : args.image === 'true' ? true : args.image;
+  const pending = queue.then(() => invoke({...args,image,binding,local_live:options.localDesktop === true}, options));
   if (!waiting) queue = pending.then(() => {}, () => {});
   try {
     const result = await pending;

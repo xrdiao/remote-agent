@@ -18,9 +18,14 @@ assert.equal(typed.screen?.wait,'matched',JSON.stringify(typed));
 assert.equal(typed.result.text_verified,true);
 assert.equal(typed.result.keyboard,undefined);
 
+const pixels = await ui({view:'active',image:'base64',max_edge:320},false,false);
+assert.equal(pixels.image_mime,'image/jpeg');
+assert.ok(Buffer.from(pixels.image_base64,'base64').subarray(0,3).equals(Buffer.from([255,216,255])));
+const save = screen.elements.find(e=>e.name==='Save draft');
+assert.ok(save.ref);
 const params = {view_id:screen.view_id,image:'auto',client_request_id:randomUUID(),steps:[
   {action:'fill',name:'Note',text:value},
-  {action:'activate',name:'Save draft'},
+  {action:'activate',...(ordinary ? {name:'Save draft'} : {ref:save.ref})},
   {action:'activate',name:'Open draft',timeout_ms:2000},
 ],wait_for:'Opened '+value};
 const done = await ui(params,true,false);
@@ -34,4 +39,21 @@ assert.equal(clipped.error,'computer_fill_unconfirmed');
 assert.equal(clipped.result.completed,0);
 const after = await ui({view:'active',image:'auto'},false,false);
 assert.ok(after.screen.elements.some(e=>e.name==='Opened '+value));
-console.log('Chrome multi-step form, replay and truncation passed');
+if (!ordinary) {
+  const canvas = await ui({view_id:after.screen.view_id,steps:[{action:'activate',name:'Close draft'}],
+    client_request_id:randomUUID(),wait_for:'Start',image:'auto'},true,true);
+  assert.ok(['canvas','sparse_web'].includes(canvas.screen.visual_content));
+  assert.equal(canvas.image_transport,'attachment');
+  const game = await ui({view:'active',image:'auto'},false,true);
+  assert.ok(['canvas','sparse_web'].includes(game.screen.visual_content));
+  const tiles = await ui({view_id:game.screen.view_id,steps:[{action:'activate',name:'Start'}],
+    client_request_id:randomUUID(),wait_for:'Tile 44',image:'base64'},true,false);
+  assert.equal(tiles.screen.elements.length,32);
+  assert.equal(tiles.screen.remaining_observed,13);
+  assert.match(tiles.screen.elements_hint,/region/);
+  assert.ok(tiles.image_base64.startsWith('/9j/'));
+  const noPixels = await ui({view:'active',image:'false'},false,false);
+  assert.equal(noPixels.image_base64,undefined);
+  await ui({view:'active',image:'true'},false,true);
+}
+console.log('Chrome form, ref drift, Canvas auto image, text transport and truncation passed');

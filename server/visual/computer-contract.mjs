@@ -34,8 +34,8 @@ const variants = [
 const frame = { ...text(64), pattern:'^[a-f0-9]{64}$' };
 const responseFields = {
   windows:{type:'boolean',description:'Include visible application titles and window refs for focus_window.'},
-  image:{oneOf:[{type:'boolean'},{type:'string',enum:['auto']}],default:true,
-    description:'auto returns compact controls first and JPEG when controls are insufficient. false never returns a JPEG.'},
+  image:{enum:[true,false,'auto','base64','true','false'],default:true,
+    description:'true attaches JPEG. Use base64 for text-only clients (image_base64 in JSON). auto prefers controls. false omits JPEG.'},
   elements:{type:'boolean',default:false,description:'Visible controls of the active window with click refs.'},
   wait_ms:{...int(0,5000),description:'Wait for a visual change from if_frame or the initial frame, or for wait_for.'},
   wait_for:{...text(100),description:'Exact visible control name. Default timeout 2500 ms. Implies elements.'},

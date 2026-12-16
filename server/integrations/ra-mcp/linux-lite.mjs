@@ -10,11 +10,11 @@ import { runShortCommand } from '../../terminal/short-command.mjs';
 
 export const linuxLiteToolSurface = hostToolSurface(actions);
 const forwardedTools = hostToolSurface(actions, true);
-export const linuxLiteHubCapabilities = hubToolsCapabilities(forwardedTools);
+export const linuxLiteHubCapabilities = { ...hubToolsCapabilities(forwardedTools), profile:'lite' };
 
 export function createLinuxLiteDispatch(shutdown) {
   const identity = () => ({ computer_id: computerId(), name: computerName() });
-  const getResources = async (_device, { detail = false } = {}) => ({
+  const getResources = async (_device, { detail = false, view } = {}) => view === 'occupancy' ? identity() : ({
     ...identity(), hardware: await readHardware(), observed_at: Date.now(),
     agents: [], sessions: { active: 0, waiting: 0, source: 'linux_lite', partial: false },
     ...(detail && { models: [], skills: [] }),

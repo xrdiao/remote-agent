@@ -444,6 +444,34 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
   await setNode(dst.id, { can_control_peers: true, peer_targets: [src.id] });
   const hubHttp = httpClient(issuer, certificate);
   const hubOperator = await authorize(hubHttp, store, 'ra:read ra:control');
+  await t.test('RD cluster inspection uses signed hardware snapshots and advertises Lite before dispatch', async t => {
+    const read = (action, params = {}, target) => hubMcp(issuer,hubOperator.authorization,'rd_read',
+      {action, params, target},certificate);
+    const inventory = await until(async () => {
+      const result = await read('list_nodes',{view:'resources'});
+      return result.nodes?.length === 2 && result.nodes.every(row => row.resources?.cores) && result;
+    },'hardware snapshots from both Relays');
+    for (const row of inventory.nodes) {
+      assert.equal(row.supports_list_tasks,Boolean(native));
+      assert.equal(row.relay_profile,native ? 'standard' : 'lite');
+      assert.ok(row.resources.memory_available_bytes > 0 && row.resources.disk_total_bytes > 0);
+      assert.equal(row.supported_actions,undefined);
+    }
+    const device = await read('list_devices',{},src.id);
+    assert.equal(device.supports_list_tasks,Boolean(native));
+    const hardware = await read('get_host_resources',{view:'resources'},src.id);
+    assert.ok(hardware.hardware.cpu.logical_cores > 0);
+    assert.equal(hardware.agents,undefined);
+    if (!native) {
+      const failure = await read('list_tasks',{},dst.id);
+      assert.equal(failure.relay_profile,'lite');
+      assert.equal(failure.error,'unsupported_tool_action');
+      const next = failure.next_call.arguments;
+      assert.equal((await read(next.action,next.params,next.target)).nodes[0].computer_id,dst.id);
+      assert.equal((await read('list_tasks')).partial,false);
+    }
+    t.diagnostic(JSON.stringify(inventory));
+  });
   const sourceFile = name => path.join(source.workspace, name);
   const targetFile = name => path.join(target.workspace, name);
   const intent = (file, output = file, extra = {}) => ({
@@ -992,6 +1020,123 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     readBack('hub-resume.dat', large);
   });
 
+  await t.test('Hub schedule fills a free slot and relays public files without a connected controller', async t => {
+    const previous = store.computer(src.id);
+    await setNode(src.id, { inbound: 'control' });
+    try {
+      const local = sourceFile('schedule-client'), remote = targetFile('schedule-worker');
+      for (const dir of [local, path.join(remote,'inbox'), path.join(remote,'outbox')])
+        fs.mkdirSync(dir, { recursive: true });
+      const client = name => path.join(local,name);
+      const inbox = name => path.join(remote,'inbox',name);
+      const outbox = name => path.join(remote,'outbox',name);
+      const job = (id, command) => ({ id, action:'run_command', target:src.id,
+        params:{ cwd:local, command, timeout_ms:8000 } });
+      const submit = { tool:'ra_control', action:'submit_schedule', params:{
+        client_request_id:randomUUID(), concurrency:2, jobs:[
+          { ...job('exchange', `echo sent >> attempts; echo '{"value":41}' > stage && mv stage request-0001.json`),
+            relay:{ from:src.id, to:dst.id, local, remote } },
+          job('short', 'touch started; while [ ! -f proceed ]; do sleep .05; done; touch finished'),
+          job('next', 'test -f finished && echo next >> admitted'),
+        ],
+      } };
+      const start = performance.now();
+      const initial = await invoke(submit);
+      assert.ok(initial.schedule_id, JSON.stringify(initial));
+      // No MCP reads, ticks or continuation requests until the terminal file arrives.
+      await until(() => fs.existsSync(client('started')) && fs.existsSync(client('request-0001.json')), 'two simultaneous jobs');
+      assert.equal(fs.existsSync(client('admitted')), false);
+      const released = performance.now();
+      fs.writeFileSync(client('proceed'), '');
+      await until(() => fs.existsSync(client('admitted')), 'slot refill with the first exchange still in flight');
+      const refill = performance.now() - released;
+      await until(() => fs.existsSync(inbox('request-0001.json')), 'relay request');
+      const received = performance.now();
+      const {value} = JSON.parse(fs.readFileSync(inbox('request-0001.json'),'utf8'));
+      assert.equal(value,41);
+      const response = JSON.stringify({ value:value+1, payload:randomBytes(96*1024).toString('base64') });
+      fs.writeFileSync(outbox('staged'), response);
+      fs.renameSync(outbox('staged'),outbox('response-0001.json'));
+      const published = performance.now();
+      await until(() => fs.existsSync(client('response-0001.json')), 'large response');
+      const returned = performance.now();
+      assert.equal(sha(fs.readFileSync(client('response-0001.json'))),sha(response));
+      fs.writeFileSync(client('terminal.json'), '{"done":true}');
+      await until(() => fs.existsSync(inbox('terminal.json')), 'terminal delivery');
+      assert.deepEqual(JSON.parse(fs.readFileSync(inbox('terminal.json'),'utf8')), {done:true});
+      const elapsed = performance.now()-start;
+      // Subscribe only after the exchange. Retained events must still wake a returning controller.
+      const subscription = await invoke({ tool:'ra_control', ...initial.terminal_subscription.arguments });
+      assert.ok(subscription.id,JSON.stringify(subscription));
+      const page = await invoke({ tool:'ra_read', action:'pull_events', params:{id:subscription.id,wait_ms:3000} });
+      assert.equal(page.events.at(-1)?.data.name,'schedule.completed',JSON.stringify(page));
+      assert.equal(page.next_call.arguments.params.schedule_id,initial.schedule_id);
+      const done = await invoke({ tool:'ra_read', ...page.next_call.arguments,
+        params:{...page.next_call.arguments.params,detail:true} });
+      assert.equal(done.status,'completed',JSON.stringify(done));
+      assert.equal(done.jobs.length,3);
+      assert.ok(done.jobs.every(row=>row.state==='completed'),JSON.stringify(done.jobs));
+      const exchange = done.jobs.find(row => row.id==='exchange');
+      assert.equal(exchange.relay.files,3);
+      assert.equal(exchange.relay.done,true);
+      assert.ok(exchange.relay.bytes>=Buffer.byteLength(response));
+      assert.ok(done.jobs.every(j => j.operation_id && j.queue_ms>=0 && j.call_ms>=0 && j.calls>0));
+      assert.equal((await invoke(submit)).schedule_id,initial.schedule_id);
+      assert.equal(fs.readFileSync(client('attempts'),'utf8'),'sent\n');
+      assert.equal(fs.readFileSync(client('admitted'),'utf8'),'next\n');
+      t.diagnostic(JSON.stringify({ schedule_ms:Math.round(elapsed), refill_ms:Math.round(refill),
+        response_bytes:Buffer.byteLength(response), response_ms:Math.round(returned-published),
+        worker_ms:Math.round(published-received), controller_calls_during_exchange:0,
+        internal_calls:done.jobs.reduce((sum,j)=>sum+j.calls,0),relay:exchange.relay }));
+    } finally {
+      await setNode(src.id, { inbound:previous.inbound });
+    }
+  });
+
+  await t.test('a running command exchanges a request with a concurrent remote worker before exiting', async t => {
+    const previous = store.computer(src.id);
+    await setNode(src.id, { inbound:'control' });
+    try {
+      const local = sourceFile('sync-client'), remote = targetFile('sync-worker');
+      for (const dir of [local,path.join(remote,'inbox'),path.join(remote,'outbox')])
+        fs.mkdirSync(dir,{recursive:true});
+      const send = [
+        'echo start >> runs', 'echo 41 > request.tmp', 'mv request.tmp request-0001.json',
+        'while [ ! -f response-0001.json ]; do sleep .05; done',
+        'test "$(cat response-0001.json)" = 42', 'echo true > terminal.tmp', 'mv terminal.tmp terminal.json',
+      ].join(' && ');
+      const answer = [
+        'echo start >> runs', 'while [ ! -f inbox/request-0001.json ]; do sleep .05; done',
+        'read value < inbox/request-0001.json', 'test "$value" = 41', 'echo $((value + 1)) > outbox/staging',
+        'mv outbox/staging outbox/response-0001.json',
+        'while [ ! -f inbox/terminal.json ]; do sleep .05; done', 'test "$(cat inbox/terminal.json)" = true',
+      ].join(' && ');
+      const start = performance.now();
+      const initial = await invoke({ tool:'ra_control',action:'submit_schedule',params:{
+        client_request_id:randomUUID(),concurrency:2,jobs:[
+          { id:'ask',target:src.id,action:'run_command',params:{cwd:local,command:send,timeout_ms:10000},
+            relay:{from:src.id,to:dst.id,local,remote} },
+          { id:'answer',target:dst.id,action:'run_command',params:{cwd:remote,command:answer,timeout_ms:10000} },
+        ],
+      } });
+      assert.ok(initial.schedule_id,JSON.stringify(initial));
+      const subscription = await invoke({tool:'ra_control',...initial.terminal_subscription.arguments});
+      const page = await invoke({tool:'ra_read',action:'pull_events',params:{id:subscription.id,wait_ms:13000}});
+      const done = await invoke({tool:'ra_read',action:'schedule_status',params:{schedule_id:initial.schedule_id,detail:true}});
+      assert.equal(done.status,'completed',JSON.stringify(done));
+      assert.equal(page.events.at(-1)?.data.name,'schedule.completed',JSON.stringify(page));
+      assert.ok(done.jobs.every(job => job.exit_code===0));
+      for (const pathName of [local,remote])
+        assert.equal(fs.readFileSync(path.join(pathName,'runs'),'utf8'),'start\n');
+      assert.equal(fs.readFileSync(path.join(local,'response-0001.json'),'utf8'),'42\n');
+      assert.equal(fs.readFileSync(path.join(remote,'inbox','terminal.json'),'utf8'),'true\n');
+      t.diagnostic(JSON.stringify({ round_trip_to_event_ms:Math.round(performance.now()-start),
+        internal_calls:done.jobs.reduce((sum,j)=>sum+j.calls,0),relay:done.jobs.find(job=>job.id==='ask').relay }));
+    } finally {
+      await setNode(src.id,{inbound:previous.inbound});
+    }
+  });
+
   await t.test('Hub MCP command recovers a dropped HTTP response by the original request ID without duplicate execution', async () => {
     const requestId = 'hub-command-disconnect-recovery';
     const args = { action: 'run_command', target: dst.id,
@@ -1479,6 +1624,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     }
   });
 
+  let seatObserver;
   if (native) await t.test('Hub session ID routes read, send and continuation to the listed native session', async t => {
     const before = native.writes.length;
     const initial = await invoke(control('submit_task', {
@@ -1488,6 +1634,22 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert.ok(initial.task_id, JSON.stringify(initial));
     await until(() => native.writes.length > before, 'initial session ID fixture turn');
     const first = native.writes.at(-1);
+    const observer = seatObserver = await authorize(hubHttp,store,'ra:read ra:control');
+    const inspect = (who,action,params) => hubMcp(issuer,who.authorization,'rd_read',
+      {target:dst.id,action,params},certificate);
+    const other = await inspect(observer,'list_tasks',{});
+    assert.deepEqual(other.tasks,[]);
+    assert.equal(JSON.stringify(other).includes(initial.task_id),false);
+    const appSeats = rows => rows.find(row => row.app === 'opencode');
+    const hidden = appSeats(other.host_ordinary);
+    assert.ok(hidden.seat_sources.other_tasks >= 1);
+    assert.equal(hidden.seat_sources.caller_tasks,undefined);
+    const mine = await inspect(hubOperator,'list_tasks',{app:'opencode'});
+    assert.ok(mine.capacity[0].seat_sources.caller_tasks >= 1);
+    const compact = await inspect(observer,'get_host_resources',{view:'occupancy'});
+    assert.deepEqual(appSeats(compact.dispatch_activity.ordinary.by_app),hidden);
+    assert.equal(compact.hardware,undefined);
+    t.diagnostic(JSON.stringify({caller_only:other.tasks.length,hidden,owner:mine.capacity[0].seat_sources}));
     await native.complete(first);
     const settled = await until(async () => {
       const task = await invoke({ tool: 'ra_read', action: 'get_task', params: { task_id: initial.task_id, detail: true } });
@@ -1569,6 +1731,16 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     assert.ok(resumed.operation_id, JSON.stringify(resumed));
     const done = await readStatus(invoke, accepted.operation_id, 'COMPLETED');
     assert.equal(done.current_transfer.sha256, sha(large));
+    const late = control('manage_transfer', {
+      op: 'cancel', transfer_id: accepted.operation_id, client_request_id: 'hub-cancel-after-commit',
+    });
+    const cancelled = await invoke(late);
+    assert.equal(cancelled.result?.state, 'COMPLETED', JSON.stringify(cancelled));
+    assert.equal(cancelled.result.cancel_outcome, 'already_completed');
+    assert.match(cancelled.result.hint, /before cancellation/);
+    assert.equal(cancelled.result.sha256, done.current_transfer.sha256);
+    assert.deepEqual((await invoke(late)).result, cancelled.result);
+    assert.deepEqual((await readStatus(invoke, accepted.operation_id, 'COMPLETED')).current_transfer, done.current_transfer);
     readBack('hub-lease-resume.dat', large);
   });
 
@@ -1584,6 +1756,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
     }));
     assert(cancelled.operation_id, JSON.stringify(cancelled));
     assert.equal(cancelled.result.state, 'CANCELLED');
+    assert.equal(cancelled.result.cancel_outcome, undefined);
     assert.equal((await target.call('status', accepted.operation_id)).state, 'CANCELLED');
     const resume = control('manage_transfer', {
       op: 'resume', transfer_id: accepted.operation_id, client_request_id: 'hub-resume-cancelled',
@@ -1602,7 +1775,7 @@ test('MCP transfer over a paired HTTPS Hub and independent Linux Relays', {
   await t.test('normal Hub HTTPS OAuth requires control and publishes the expected digest', async () => {
     const http = httpClient(issuer, certificate);
     const observer = await authorize(http, store, 'ra:read');
-    const operator = await authorize(http, store, 'ra:read ra:control');
+    const operator = seatObserver ?? await authorize(http, store, 'ra:read ra:control');
     let rpc = 0;
     const call = credentials => async ({ tool, ...args }) => {
       const response = await http('/mcp', { authorization: credentials.authorization,

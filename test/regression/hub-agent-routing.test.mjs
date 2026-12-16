@@ -1,4 +1,4 @@
-import { enrollFixture, enrollmentApplicant } from './fixtures/hub-enrollment.mjs';
+import { enrollFixture, enrollmentApplicant, fixtureEntryKey } from './fixtures/hub-enrollment.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -126,7 +126,7 @@ test('durable receipt fences survive retention and restart while snapshot routes
   const db = new DatabaseSync(path.join(dir, 'hub.sqlite'));
   t.after(() => db.close());
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(row => row.name);
-  assert.deepEqual(tables, ['agent_mailboxes','agent_messages','authorization_requests','enrollment_windows','hub_control_requests','hub_event_offsets','hub_event_retention','hub_events','hub_meta','hub_subscriptions','hub_ticket_routes','nodes','principals','receipts','sqlite_sequence','task_index']);
+  assert.deepEqual(tables, ['agent_mailboxes','agent_messages','authorization_requests','enrollment_windows','hub_control_requests','hub_event_offsets','hub_event_retention','hub_events','hub_meta','hub_schedules','hub_subscriptions','hub_ticket_routes','nodes','principals','receipts','sqlite_sequence','task_index']);
   const insert = db.prepare(`INSERT INTO receipts(computer_id,principal_id,action,request_digest,intent_digest,created_at,expires_at)
     VALUES(?,?,?,?,?,?,?)`);
   const now = Date.now();
@@ -624,7 +624,7 @@ test('Hub native descriptions and subscription mutations have coherent replay an
   const router=createHubRouter(store,computer=>computer===target?{}:undefined);
   const access={device:{id},scope:'ra:read ra:control',client:'events-client'};
   const invoke=(tool,action,params={},target)=>router.dispatch(access,tool,{action,params,...(target&&{target})},{authorized:()=>true}).then(toolPayload);
-  for (const action of ['list_nodes','hub_manage','transfer_file','list_event_subscriptions','pull_events','update_event_subscription']) {
+  for (const action of ['list_nodes','hub_manage','transfer_file','submit_schedule','schedule_status','manage_schedule','list_event_subscriptions','pull_events','update_event_subscription']) {
     const summary=await invoke('ra_read','describe',{action});
     const detail=await invoke('ra_read','describe',{action,detail:true});
     assert(Array.isArray(summary.required)&&Array.isArray(summary.optional)&&summary.examples.length);
@@ -947,4 +947,55 @@ test('cold selection probes only controllable nodes before app filtering, includ
   assert.deepEqual(partial.nodes,[]);
   assert.equal(partial.partial,true);
   assert.equal(partial.issues[0].computer_id,target);
+});
+
+test('read failures identify the node and use only recent authorized resource observations', async t => {
+  const { store, enroll } = fixture(t);
+  await enroll(target, { alias:'worker', inbound:'read' });
+  const scope = 'ra:read ra:control';
+  const agent = await enrollFixture(store,'agent','read-client',{scope:'control',targets:['*']},{label:'read-client',scope});
+  const access = { device:{id:agent.id}, scope };
+  const peer = { busy:()=>false, capabilities:{ra_read:['get_host_resources','list_devices','fusion_status','mail_peek'],ra_control:[]},
+    snapshot:{observed_at:Date.now(),agents:[{app:'codex',available:2,can_create_task:true}]},
+    async request({arguments:{action}}) {
+      if (action === 'get_host_resources') return null;
+      if (action === 'mail_peek') return {result:hubPacket({error:'kernel_unavailable'})};
+      return {error:action === 'list_devices' ? 'invalid_invocation' : 'invocation_expired'};
+    } };
+  const router = createHubRouter(store, id=>id===target ? peer : undefined);
+  const call = action => router.dispatch(access,'ra_read',{action,target,params:{}},{authorized:()=>true}).then(toolPayload);
+  const resources = await call('get_host_resources');
+  assert.equal(resources.error,'timeout');
+  assert.equal(resources.partial,true);
+  assert.equal(resources.snapshot.applications[0].available,0);
+  assert.equal(resources.snapshot.applications[0].can_create_task,false);
+  peer.snapshot.observed_at -= 121000;
+  assert.equal((await call('get_host_resources')).snapshot,undefined);
+  for (const action of ['list_devices','fusion_status','mail_peek']) {
+    const res = await call(action);
+    assert.equal(res.effective_access,'read');
+    assert.equal(res.computer_id,target);
+    assert.equal(res.next_call.arguments.target,target);
+    assert.match(res.hint,action === 'mail_peek' ? /kernel/ : /clock/);
+  }
+});
+
+test('Hub owner writes metadata and policy by target with idempotent replay', async t => {
+  const dir = fs.mkdtempSync(path.join(os.homedir(),'hub-manage-'));
+  const store = openHubStore(dir,{initialize:true});
+  t.after(async () => { await store.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  await enrollFixture(store,'node',target,{alias:'worker',inbound:'read'},{key:hubKeyPair().publicKey,label:'worker'});
+  const key = fixtureEntryKey().publicKey.export({type:'spki',format:'der'}).toString('base64url');
+  const owner = await enrollFixture(store,'owner',hubDigest(key),{},{key,origin:'https://manage.fixture.invalid',label:'Owner'});
+  const router = createHubRouter(store,()=>({}));
+  const actor = {device:{id:owner.id},client:'management',scope:'ra:read ra:control'};
+  const write = params => router.dispatch(actor,'ra_control',{action:'hub_manage',target,params},{authorized:()=>true}).then(toolPayload);
+  const change = {op:'set_node',alias:'spare',tags:['test'],client_request_id:'rename'};
+  const receipt = await write(change);
+  assert.deepEqual(receipt,{computer_id:target,alias:'spare'});
+  assert.deepEqual(await write(change),receipt);
+  assert.equal((await write({...change,alias:'other'})).error,'operation_id_conflict');
+  assert.deepEqual(store.computer(target).tags,['test']);
+  assert.equal((await write({op:'request_policy',inbound:'control',client_request_id:'policy'})).computer_id,target);
+  assert.equal(store.computer(target).inbound,'control');
 });

@@ -7,7 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash, randomBytes, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
-import { request } from 'node:https';
+import { Agent, request } from 'node:https';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,9 +44,9 @@ async function waitFor(predicate) {
   assert.fail('isolated relay did not reconnect');
 }
 
-function httpClient(origin, ca) {
+function httpClient(origin, ca, agent) {
   return (route, { body, ...headers } = {}) => new Promise((resolve, reject) => {
-    const req = request(new URL(route, origin), { method: body === undefined ? 'GET' : 'POST', ca,
+    const req = request(new URL(route, origin), { method: body === undefined ? 'GET' : 'POST', ca, agent,
       headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
     }, res => {
       let text = '';
@@ -218,7 +218,7 @@ test('isolated Hub HTTPS and paired Peer retain original receipts and only relea
       clientInfo: { name: 'isolated-hub', version: '1' } });
     assert.equal(Object.hasOwn(init.capabilities, 'events'), true);
     const events = await rpc('events/list', {});
-    assert.deepEqual(events.events.map(event => event.name).sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'mailbox.message', 'task.cancelled', 'task.completed', 'task.failed']);
+    assert.deepEqual(events.events.map(event => event.name).sort(), ['feedback.batch_ready', 'feedback.resolved', 'fusion.main_terminal', 'mailbox.message', 'schedule.status', 'task.cancelled', 'task.completed', 'task.failed']);
     const listed = await rpc('tools/list', {});
     assert.equal(listed.tools.length, 2);
     assert(listed.tools[0].inputSchema.properties.action.enum.includes('pull_events'));
@@ -692,7 +692,9 @@ test('independent OAuth and MCP sessions exchange durable mail without native ex
   const tls = { cert: fs.readFileSync(cert), key: fs.readFileSync(key) };
   const reservation = createServer(), port = await listen(reservation);
   await new Promise(resolve => reservation.close(resolve));
-  const issuer = 'https://127.0.0.1:' + port, http = httpClient(issuer, tls.cert);
+  const agent = new Agent({keepAlive:true});
+  t.after(() => agent.destroy());
+  const issuer = 'https://127.0.0.1:' + port, http = httpClient(issuer, tls.cert, agent);
   let store = openHubStore(dir, { initialize: true }), hub, sdk;
   const start = async () => {
     hub = createSelfHostedHub({ issuer, dataDir: dir, store, tls });
@@ -722,7 +724,7 @@ test('independent OAuth and MCP sessions exchange durable mail without native ex
   async function connectSdk() {
     sdk = new Client({ name: 'sdk-mailbox-fixture', version: '1' });
     const localFetch = (input, init) => new Promise((resolve, reject) => {
-      const outgoing = request(input, { ca: tls.cert, method: init.method, signal: init.signal,
+      const outgoing = request(input, { agent, ca: tls.cert, method: init.method, signal: init.signal,
         headers: Object.fromEntries(new Headers(init.headers)) }, response => {
         const chunks = [];
         response.on('data', chunk => chunks.push(chunk));
@@ -787,6 +789,8 @@ test('independent OAuth and MCP sessions exchange durable mail without native ex
   assert.equal((await read(raw, 'read_inbox', two)).error, 'agent_session_not_found');
   assert.equal((await read(raw, 'read_inbox', { ...one, session_key: another.session_key })).error, 'agent_session_not_found');
 
+  // Reconnect both clients after restart without recycling a socket from the old listener.
+  agent.destroy();
   await hub.close();
   await store.close();
   store = openHubStore(dir);

@@ -38,7 +38,7 @@ function readPrivateJson(file) {
 }
 
 export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name = computerName, findDevice = paired,
-  defaultUrl = '', tls, onPaired, mobileUrl, dispatch = dispatchHubFrame, tools, getReceiptTickets, taskPort, feedbackMaintainer = false } = {}) {
+  defaultUrl = '', tls, onPaired, mobileUrl, dispatch = dispatchHubFrame, tools = hubAdapterCapabilities, getReceiptTickets, taskPort, feedbackMaintainer = false } = {}) {
   const bindingPath = localHubBindingPath(dir);
   const delegatePath = path.join(path.dirname(bindingPath), 'mobile-delegates.json');
   let binding = readPrivateJson(bindingPath), delegates;
@@ -178,7 +178,8 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         return toolPayload(result?.result);
       };
       try {
-        const [resources, page] = await Promise.all([read('get_host_resources', {}), read('list_tasks', { limit: 50 })]);
+        const [resources, page] = await Promise.all([read('get_host_resources', {}),
+          tools.ra_read.includes('list_tasks') ? read('list_tasks', { limit: 50 }) : null]);
         if (!resources || abort.signal.aborted) return;
         const tasks = (page?.tasks ?? []).map(({ task_id, state }) => ({ task_id, state }));
         const payload = { ...resourceDirectory(resources), tasks, active_tasks: page?.active ?? resources.sessions?.active ?? 0,
@@ -482,8 +483,10 @@ export function createPairedHubAdapter({ dir = DATA_DIR, id = computerId, name =
         const now = Date.now();
         for (const [request, expiry] of seen) if (expiry <= now) seen.delete(request);
         const rejected = error => send({ type: 'result', request_id: payload.request_id, error });
-        if (!Number.isSafeInteger(payload.expires) || payload.expires <= now || payload.expires > now + 30000
-            || seen.has(payload.request_id)) return rejected('invalid_invocation');
+        if (!Number.isSafeInteger(payload.expires)) return rejected('invalid_invocation');
+        if (payload.expires <= now) return rejected('invocation_expired');
+        if (payload.expires > now + 2 * HUB_FRAME_LIFETIME) return rejected('invocation_clock_skew');
+        if (seen.has(payload.request_id)) return rejected('duplicate_invocation');
         if (submitted >= HUB_PENDING_LIMIT || seen.size >= 1024) return rejected('device_busy');
         const actor = payload.actor;
         if (!validHubSecret(actor?.client) || !allowedScopes.has(actor.scope) || !rememberAuthority(actor.authority,actor.policy_epoch,actor.scope))
