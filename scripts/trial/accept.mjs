@@ -97,7 +97,7 @@ try{
   assert.equal(metadata.issuer,origin);
   const token=await authorize();
   assert(JSON.stringify(await read(token,'read_file',{path:'trial.txt'})).includes('trial-ok'));
-  const {apps}=await read(token,'list_app_capabilities');
+  const {apps}=await read(token,'list_app_capabilities',{detail:true});
   assert(Object.keys(apps).length>=6);
   console.log('OAuth, PKCE, MCP read and discovery passed',Object.keys(apps));
   await stop();
