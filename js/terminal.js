@@ -1,4 +1,4 @@
-/* ---------- RA interactive terminals ---------- */
+/* ---------- RD interactive terminals ---------- */
 let raTerminal = null;
 let terminalOrigin = null, terminalListRequest = null, terminalCreateRequest = null;
 let terminalSubscription = '', terminalSequence = 0, terminalReady = false;

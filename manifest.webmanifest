@@ -1,7 +1,7 @@
 {
-  "name": "Remote Agent",
-  "short_name": "Remote Agent",
-  "description": "在手机上查看和操作电脑上的 Cursor 和 Devin",
+  "name": "RallyDeck",
+  "short_name": "RD",
+  "description": "跨设备管理原生 Agent、项目与终端",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

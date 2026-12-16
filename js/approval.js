@@ -4,7 +4,7 @@ history.replaceState(null, '', location.pathname);
 const $ = id => document.getElementById(id);
 $('language').value = I18N.lang;
 $('language').onchange = () => I18N.set($('language').value);
-document.title = 'Remote Agent · ' + I18N.tr('设备配对');
+document.title = 'RallyDeck · ' + I18N.tr('设备配对');
 let timer, clock, expires = 0, rowsKey = '', busy = false, ended = false;
 async function request(path, body) {
   const r = await fetch('/api/approval/' + path, { method: body ? 'POST' : 'GET', headers: { authorization: 'Approval ' + credential, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), cache: 'no-store' });

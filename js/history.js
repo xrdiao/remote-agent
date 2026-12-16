@@ -1000,8 +1000,10 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   for (const k of cache.keys()) if (!live.has(k)) { thoughtObserver.unobserve(cache.get(k).el); cache.delete(k); }
 
   // A cached render is display-only: no action buttons, questions or queue actions until the fresh chat arrives.
-  $('actionBar').innerHTML = chatStale ? '' : buttonsHtml(chat.global, 'g');
-  $('actionBar').classList.toggle('show', !chatStale && chat.global.length > 0);
+  const interactionNotice = chatStale ? '' : interactionUnavailableText(chat.interactionUnavailable);
+  $('actionBar').innerHTML = chatStale ? '' : buttonsHtml(chat.global, 'g')
+    + (interactionNotice ? `<span class="hint" role="status">${esc(interactionNotice)}</span>` : '');
+  $('actionBar').classList.toggle('show', !chatStale && (chat.global.length > 0 || !!interactionNotice));
   renderQueue(chatStale ? false : chat.busy, chatStale ? [] : (chat.queued || []), chat.subagents || [], chat.readonly, chat.changed, chat.queuedCount);
   renderQuestions(questions);
 
@@ -1125,6 +1127,11 @@ function finishQuestion(message) {
 }
 function questionIsPermission(request) {
   return !!request && nativeRequestContract(request).kind === 'approval';
+}
+function interactionUnavailableText(reason) {
+  if (reason === 'other_owner') return I18N.tr('请在发起请求的端处理');
+  if (reason === 'native_options') return I18N.tr('原生请求没有可用的单次选项，可停止本轮');
+  return '';
 }
 function chatQuestionState(chat, stale, app) {
   if (!chat || stale || app === 'fusion') return null;

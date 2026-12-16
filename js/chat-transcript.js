@@ -47,9 +47,9 @@ function transcriptAction(item) {
     const [prefix, name] = (native || legacy[2]).split(/\.(?=[^.]+$)/);
     const fn = name || prefix;
     const server = name ? prefix : legacy?.[1] || item.toolServer;
-    const badge = /^(?:ra_)?(?:read|list|get|status|observe|screenshot|describe)(?:_|$)/i.test(fn) ? '远程读取'
-      : /^(?:ra_)?(?:control|act|send|save|create|open|close|submit|start|cancel|approve|retry)(?:_|$)/i.test(fn) ? '远程控制' : 'MCP';
-    const label = fn === 'ra_read' ? I18N.tr('读取状态') : fn === 'ra_control' ? I18N.tr('执行控制指令') : fn;
+    const badge = /^(?:r[ad]_)?(?:read|list|get|status|observe|screenshot|describe)(?:_|$)/i.test(fn) ? '远程读取'
+      : /^(?:r[ad]_)?(?:control|act|send|save|create|open|close|submit|start|cancel|approve|retry)(?:_|$)/i.test(fn) ? '远程控制' : 'MCP';
+    const label = /^r[ad]_read$/.test(fn) ? I18N.tr('读取状态') : /^r[ad]_control$/.test(fn) ? I18N.tr('执行控制指令') : fn;
     return { kind: 'mcp', badge, title: [server, label].filter(Boolean).join(' · ') };
   }
   if (item.kind === 'edit' || item.diff?.length || item.add != null || item.del != null)

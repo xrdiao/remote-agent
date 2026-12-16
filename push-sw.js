@@ -1,5 +1,5 @@
 // Shared notification delivery for the app worker and per-computer push workers.
-importScripts('js/shared-rules.js?v=624');
+importScripts('js/shared-rules.js?v=631');
 const PUSH_ENTRY = new URL('./', self.location.href).href;
 const NOTICES = 'remote-agent:' + self.registration.scope + ':notices';
 
@@ -19,7 +19,7 @@ async function deliverPush(text) {
   const key = new URL('__push_seq__?tag=' + encodeURIComponent(tag), self.registration.scope).href;
   const previous = await cache.match(key);
   if (seq && seq <= Number(previous ? await previous.text() : 0)) return;
-  await self.registration.showNotification(d.title || 'Remote Agent', {
+  await self.registration.showNotification(d.title || 'RallyDeck', {
     body: d.body || '',
     tag,
     renotify: true,

@@ -16,7 +16,7 @@ const OV_EN = {
   '需重试': 'Needs retry', '刚刚': 'Just now', '进入会话': 'Open conversation', '快速回复': 'Quick reply', '收起': 'Collapse',
   '最近完成': 'Recently completed', '上次工具': 'Last tool', '长按可批量管理': 'Hold to manage', '电脑操作': 'Computer actions',
   '返回概览': 'Back to overview', '上一级': 'Up one level', '菜单': 'Menu', '全部': 'All', '在线': 'Online', '项目': 'Projects', '会话': 'Sessions',
-  '工作台': 'Workbench', '文件': 'Files', 'RA 终端': 'Terminal', '待确认': 'Needs approval', '传输': 'Transfer', '新建': 'New',
+  '工作台': 'Workbench', '文件': 'Files', 'RD 终端': 'Terminal', '待确认': 'Needs approval', '传输': 'Transfer', '新建': 'New',
   '未读取到有改动的会话': 'No sessions with reported changes', '查看改动的会话': 'Sessions with changes',
   '概览': 'Overview', '全部电脑': 'All computers', '电脑范围': 'Computer scope', '不常用': 'Infrequent', '打开对话': 'Open conversation', '进行中': 'In progress',
   '查找地址…': 'Finding address…', '连接电脑…': 'Connecting…', '正在读取项目与会话…': 'Loading projects and sessions…',
@@ -390,7 +390,8 @@ function ovRecsOf(e, st) {
     const activity = s.lastActivityAt ?? s.lastMessageAt, used = Math.max(s.lastUsed || 0, activity || 0);
     const common = busy || !!wait || recentDone || agentSessionCommon({ favorite: s.favorite, lastMessageAt: activity }, st.data.now);
     out.push({ key, comp: e.id, off, state: recentDone ? 'recent' : state, run: s.run, busy, wait, waitSince, cachedStatusAt: s.cachedStatusAt || 0,
-      waitText: s.waitingText || '', last: s.last || '', tasks: s.tasks, actions: s.actions || [], devin: !!s.devin, changed: s.changed || 0, acceptAll: !!s.acceptAll,
+      waitText: s.waitingText || '', interactionUnavailable: known && s.interactionUnavailable,
+      last: s.last || '', tasks: s.tasks, actions: s.actions || [], devin: !!s.devin, changed: s.changed || 0, acceptAll: !!s.acceptAll,
       win: s.win, windowId: s.windowId, threadId: s.threadId || '', app: s.app, title: s.title || '', project: `${e.id}|${s.projectId}`, projName: s.project,
       start: since ? since - st.offset : 0, ended: done || completedAt || (s.run?.completedAt ? s.run.completedAt - st.offset : 0), used: used ? used - st.offset : 0,
       changes: s.changes || null, projectAddressed: s.projectAddressed, favorite: s.favorite === true, common, transport: s.transport, transportLabel: s.transportLabel,
@@ -423,12 +424,14 @@ function ovProjects(all) {
 function ovBadge(r) {
   if (r.off) return ovT('离线');
   if (r.dormant && !r.cachedStatusAt) return ovT('项目未打开');
+  if (r.interactionUnavailable) return ovT('当前端不可处理');
   if (r.state === 'wait') return r.fusion ? ovT('等你确认') : r.wait.startsWith('q:') ? ovT('问题') : ovT('待确认');
   if (r.state === 'run') return r.fusion ? fusionStatus(r.status) : ovT(ovS.proj ? '正在工作' : '运行中');
   return { done: ovT('已完成'), recent: ovT('最近完成'), err: ovT(r.run?.status === 'error' ? '执行失败' : '已停止'), idle: ovT(!r.common ? '不常用' : '空闲'),
     inactive: ovT('不常用'), unknown: ovT('状态待确认') }[r.state];
 }
 function ovNowHtml(r) {
+  if (r.interactionUnavailable) return ovText(interactionUnavailableText(r.interactionUnavailable));
   if (r.state === 'wait') return ovText(r.waitText, r.wait?.startsWith('q:') ? '问题' : '等你确认');
   if (r.state === 'run') return ovText(r.tasks?.current || r.last, '正在工作…');
   if (r.state === 'done') return r.last ? ovText(r.last) : r.changes?.count != null ? `<span>${r.changes.count} ${ovT('个文件')}</span>` : ovText('', '已完成');
@@ -507,7 +510,7 @@ function ovComputerGroup(e, all, projs, single, { compact = false, toolsOnly = f
   const id = e.id, online = status === 'online' && !e.foreign;
   const tools = link?.authed && !e.foreign && !e.c?.hubReadOnly ? [
     ['computer-editor', '文件', OV_ICON.folder, online], ['computer-diff', 'Diff', OV_ICON.diff, online],
-    ['computer-terminal', 'RA 终端', OV_ICON.terminal, true], ['computer-transfer', '传输', OV_ICON.sync, true],
+    ['computer-terminal', 'RD 终端', OV_ICON.terminal, true], ['computer-transfer', '传输', OV_ICON.sync, true],
   ].filter(([, , , available]) => available) : [];
   const catalog = online ? link?.metadata.get('agentCatalog')?.agents || [] : [];
   const apps = [...new Set([...(st?.data?.windows || []).map(row => row.app), ...catalog.filter(a => a.installed || a.running).map(a => a.app)])].filter(app => OV_AGENT[app]);
@@ -1116,7 +1119,9 @@ async function ovSend(key, act, extra, ok) {
 async function ovSessionRequest(r, action, extra = {}) {
   const entry = ovList.find(e => e.id === r.comp), route = '/api/overview/session';
   if (r.workspace && r.threadId && !r.host && !r.dormant && ['rename', 'archive', 'delete', 'close'].includes(action)) {
-    const params = { app: r.app, project_path: r.workspace, ...(r.windowId && { window_id: r.windowId }), thread_id: r.threadId,
+    // Project-backed tabs use the workspace path as a UI key, not a native window ID.
+    const params = { app: r.app, project_path: r.workspace, thread_id: r.threadId,
+      ...(r.windowId && r.windowId !== r.workspace && { window_id: r.windowId }),
       action, ...(extra.name && { name: extra.name }) };
     const key = 'overview-command:' + JSON.stringify([r.comp, entry.c.device, params]);
     const original = sessionStorage.getItem(key);

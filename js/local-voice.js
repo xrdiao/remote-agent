@@ -57,7 +57,7 @@ function voiceLive(session) { return voiceSession === session && session.scope =
 function prepareVoiceAudio() {
   if (!voiceAudio) {
     const context = new AudioContext();
-    voiceAudio = { context, module: context.audioWorklet.addModule(new URL('js/voice-worklet.js?v=624', location.href)) };
+    voiceAudio = { context, module: context.audioWorklet.addModule(new URL('js/voice-worklet.js?v=631', location.href)) };
   }
   return voiceAudio;
 }
@@ -390,7 +390,7 @@ function renderVoiceMenu() {
     + `<button class="opt${selected === SYSTEM_ENGINE ? ' cur' : ''}" data-voice-engine="${SYSTEM_ENGINE}" role="radio" aria-checked="${selected === SYSTEM_ENGINE}" ${voiceSession || !systemSupported ? 'disabled' : ''}><span class="lbl">${esc(I18N.tr('手机系统识别'))}<span class="sub">${esc(systemSupported ? I18N.tr('使用手机/浏览器自带识别 · 不经过电脑') : I18N.tr('当前浏览器/应用不支持系统识别，请改用 Safari/Chrome'))}</span></span></button>`
     + (engines.length ? '' : '<p class="hint">电脑尚未安装语音引擎。</p>')
     + systemVoiceDetails()
-    + '<p class="hint">选择后退出本列表才在后台准备引擎，连续切换只应用最后一次选择。识别过程中请先松手，等转录完成后再切换。语音仅发往配对电脑。</p><details><summary>安装语音引擎</summary><p class="hint">在电脑的 Remote Agent 目录运行，并按提示同意安装：</p><pre>npm run voice:setup</pre><p class="hint">Sherpa：CPU，中英混说，模型约 615 MB。</p><pre>npm run voice:setup -- --engine qwen</pre><p class="hint">Qwen3-ASR-1.7B：官方 vLLM 流式接口，需要 Linux / NVIDIA GPU；模型约 4 GB，运行依赖另计。安装后重新打开本列表即可。麦克风仍需 HTTPS 和浏览器授权。</p></details><button class="opt" data-act="voiceBack">← 返回菜单</button>');
+    + '<p class="hint">选择后退出本列表才在后台准备引擎，连续切换只应用最后一次选择。识别过程中请先松手，等转录完成后再切换。语音仅发往配对电脑。</p><details><summary>安装语音引擎</summary><p class="hint">在电脑的 RallyDeck 目录运行，并按提示同意安装：</p><pre>npm run voice:setup</pre><p class="hint">Sherpa：CPU，中英混说，模型约 615 MB。</p><pre>npm run voice:setup -- --engine qwen</pre><p class="hint">Qwen3-ASR-1.7B：官方 vLLM 流式接口，需要 Linux / NVIDIA GPU；模型约 4 GB，运行依赖另计。安装后重新打开本列表即可。麦克风仍需 HTTPS 和浏览器授权。</p></details><button class="opt" data-act="voiceBack">← 返回菜单</button>');
 }
 async function showLocalVoiceMenu() {
   const key = voiceEngineKey(), target = base;

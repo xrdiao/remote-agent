@@ -5,6 +5,8 @@ function receiveRelayEvent(link, event, handshake) {
   link.lastRx = Date.now();
   stopComputerProbe(link);
   const wasReady = computerBindingReady(link);
+  if (m.t === 'status' && m.gate_id && link.authed && !document.body.classList.contains('conv'))
+    return ovToast('<span class="ovRaw">' + esc(m.msg) + '</span>');
   if (m.t === 'commandResult') return receiveCommandResult(link, m);
   if (m.t === 'operation') return receiveDesktopOperation(link, m);
   if (m.t === 'auth' && !authenticateComputerSocket(link, m, handshake)) return;
@@ -60,7 +62,10 @@ function receiveRelayEvent(link, event, handshake) {
   if (m.t === 'attached' || m.t === 'chat') deliverDeferredOperations(link);
   let statusChanged = false;
   if (link.authed && currentNavigation && !m.cached && m.chat && ['attached', 'chat'].includes(m.t)) {
-    const state = JSON.stringify([m.sel, m.chat.thread, !!m.chat.busy, !!m.chat.waiting, m.chat.run?.id, m.chat.run?.status]);
+    const { busy, waiting, interactionUnavailable, nativeInteraction, run } = m.chat;
+    const pending = nativeInteraction?.question || nativeInteraction?.approval;
+    const state = JSON.stringify([m.sel, m.chat.thread, !!busy, waiting, interactionUnavailable,
+      pending?.turnId, pending?.requestId, run?.id, run?.status]);
     statusChanged = state !== link.overviewState;
     link.overviewState = state;
   }

@@ -249,7 +249,7 @@ async function pastePair(text) {
 
 function showTotp(onCode, err = '') {
   gate({
-    msg: (err ? err + '\n' : '') + '请输入 Authenticator 里「Remote Agent」的 6 位验证码',
+    msg: (err ? err + '\n' : '') + '请输入 Authenticator 里「RallyDeck」（旧版名为「Remote Agent」）的 6 位验证码',
     err: !!err,
     input: { placeholder: '000000', button: '验证', code: true, submit: onCode },
   });
