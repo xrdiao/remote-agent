@@ -14,3 +14,4 @@ body[data-app="codex"] .appAvatar { background-image: url(../logo-codex-dark.svg
 [data-logo="claude"], .railRow[data-app="claude"] .railLogo, body[data-app="claude"] .appAvatar { background-image: url(../logo-claude-dark.svg); }
 [data-logo="agy"], .railRow[data-app="agy"] .railLogo, body[data-app="agy"] .appAvatar { background-image: url(../logo-agy.svg?v=631); }
 [data-logo="agy"], .railRow[data-app="agy"] .railLogo { background-size: 90%; }
+/* DeepSeek Harness uses its manifest brand mark; no extra driver appearance rules. */

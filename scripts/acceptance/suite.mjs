@@ -2,7 +2,7 @@ import { receiptTask } from '../../lib/mcp-tool-result.mjs';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export const apps = ['codex', 'cursor', 'devin', 'claude', 'opencode', 'agy'];
+export const apps = ['codex', 'cursor', 'devin', 'claude', 'opencode', 'agy', 'dsh'];
 export const cases = ['new', 'continue', 'queue', 'approval', 'cancel', 'settings', 'history', 'cleanup', 'capacity', 'restart'];
 export const terminal = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
 const active = new Set(['RUNNING', 'WAITING', 'ACKNOWLEDGED', 'STARTING', 'CREATED', 'SUBMITTING']);
@@ -11,7 +11,9 @@ const unavailable = new Set(['native_catalog_not_ready', 'native_window_not_read
   'native_operation_unsupported', 'native_task_control_receipt_unavailable', 'claude_authentication_failed',
   'native_setting_not_available', 'native_menu_unavailable', 'native_settings_receipt_unconfirmed',
   'agy_cli_unavailable', 'agy_wrapper_unavailable', 'agy_wrapper_path_invalid', 'agy_wrapper_bypass_refused', 'agy_wrapper_required',
-  'agy_handshake_failed', 'agy_protocol_unsupported', 'agy_authentication_failed']);
+  'agy_handshake_failed', 'agy_protocol_unsupported', 'agy_authentication_failed',
+  'dsh_wrapper_unavailable', 'dsh_wrapper_path_invalid', 'dsh_bridge_unavailable', 'dsh_bridge_launcher_invalid',
+  'dsh_handshake_failed', 'dsh_protocol_unsupported']);
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function identity(run, app, label) {

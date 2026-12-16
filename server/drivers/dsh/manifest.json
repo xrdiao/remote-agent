@@ -1,0 +1,91 @@
+{
+  "id": "dsh",
+  "name": "DeepSeek Harness",
+  "role": "executor",
+  "ui": {
+    "routes": {
+      "backgroundUsage": true
+    },
+    "kind": "headless",
+    "serviceEntry": true,
+    "overviewOrder": 6,
+    "connection": true,
+    "sessionLibrary": true,
+    "capabilities": {
+      "model": true,
+      "effort": true,
+      "fast": false,
+      "queue": true,
+      "steer": false,
+      "queueEdit": true,
+      "questions": true,
+      "approvals": true,
+      "attachments": true,
+      "fileReferences": true,
+      "editor": false,
+      "terminal": true,
+      "settings": false,
+      "usage": false,
+      "fork": false,
+      "extraActions": false,
+      "permissionReceipt": true
+    },
+    "brand": "logo-dsh.svg",
+    "icons": {
+      "dark": "logo-dsh.svg",
+      "light": "logo-dsh.svg"
+    },
+    "assets": [
+      "logo-dsh.svg"
+    ],
+    "versionedIcons": true
+  },
+  "task": {
+    "order": 6,
+    "catalogOrder": 6,
+    "windowless": true,
+    "fencedSubmission": true,
+    "directSubmissionFence": true,
+    "transports": {
+      "acp": "dsh:acp"
+    },
+    "createTransport": "dsh:acp",
+    "addressing": {
+      "acp": {
+        "windowless": true,
+        "projectAddressedUi": true,
+        "identityScope": "transport"
+      }
+    },
+    "waitForIdleQueue": true,
+    "submissionModes": [
+      "idle",
+      "queue"
+    ],
+    "cancelBinding": "turn",
+    "capabilities": {
+      "listSessions": true,
+      "readSession": true,
+      "createSession": true,
+      "send": true,
+      "readProgress": true,
+      "exactCancel": true,
+      "permissionApproval": true,
+      "question": true,
+      "readSettings": true,
+      "updateSettings": true,
+      "manageSession": true,
+      "archiveSession": true,
+      "closeSession": true,
+      "raQueue": true,
+      "sharedSessionDirectory": false,
+      "crossTransportActiveInteraction": false
+    }
+  },
+  "registryOrder": 7,
+  "diagnostics": {
+    "acpExecutables": [
+      "dsh-agent-bridge"
+    ]
+  }
+}

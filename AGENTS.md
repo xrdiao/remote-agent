@@ -13,7 +13,7 @@ RD 是面向 Agent 的计算与协作基础设施，提供跨软件、跨设备�
 
 ## 功能与架构契约
 
-- 支持 Codex、Claude、Cursor/Grok、Devin、OpenCode、Antigravity 及 PWA/原生壳、文件、终端、Fusion、MCP；单机可独立运行，Hub 可选。功能基准为 v538 叠加 v566 已验证修复，见 [基准索引](docs/baselines/README.md)。不提供私有会话；原生不支持的功能明确声明。
+- 支持 Codex、Claude、Cursor/Grok、Devin、OpenCode、Antigravity、DeepSeek Harness 及 PWA/原生壳、文件、终端、Fusion、MCP；单机可独立运行，Hub 可选。功能基准为 v538 叠加 v566 已验证修复，见 [基准索引](docs/baselines/README.md)。不提供私有会话；原生不支持的功能明确声明。
 - 软件原生交互仅放 `server/drivers/<app>/`，身份、能力、顺序及传输由 `manifest.json` 声明，生命周期由 `binding.mjs` 注册。入口通过驱动目录和注册表调用，共用发送、取消、审批、设置；不新增入口内软件专属分支或重复实现。ACP 共用客户端、记录归并和持久队列；原生 ID、所有权与确认语义由驱动维护。架构检查指标不回退，确需例外说明理由。
 - `crates/ra-core/` 是任务、回执、席位、事件和工作区授权的唯一写内核。入口执行授权和协议投影，不新增平行状态源。公开 MCP 使用 `rd_read` / `rd_control`，按需 describe；事件经宿主原生订阅入口发现。见 [MCP](docs/integrations/ra-mcp.md) 和 [Core](docs/architecture/ra-core-v1.md)。
 - Codex、Claude、OpenCode 走各自后台传输；Devin、Cursor/Grok、Antigravity 默认 ACP，桌面/后台按传输及所有者隔离。Fusion 使用后台传输。设置取值以原生实际支持为准；能力不可确认时不无故拒绝可按原生默认完成的操作，回执标注实际情况。

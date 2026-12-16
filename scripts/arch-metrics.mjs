@@ -5,7 +5,7 @@ import { stripCode } from './js-code-mask.mjs';
 import { driverBoundaryErrors } from './check-driver-boundary.mjs';
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
-const apps = ['codex', 'claude', 'opencode', 'cursor', 'devin', 'agy'];
+const apps = ['codex', 'claude', 'opencode', 'cursor', 'devin', 'agy', 'dsh'];
 const actions = ['send', 'cancel', 'approve', 'settings'];
 const entryPoints = {
   pwa: /^server\/(?:agent\/|apps\/|session\/|routes\.mjs$|session\.mjs$|overview(?:-actions)?\.mjs$|ws(?:\/|\.mjs$))/,
@@ -14,7 +14,7 @@ const entryPoints = {
   peer: /^server\/peer\//,
 };
 const legacyNative = /^server\/(?:(?:codex|claude|opencode|cursor|devin)\/|page\/|(?:native-windows|windows)\.mjs$)/;
-const driverInternal = /^server\/drivers\/(?:codex|claude|opencode|cursor|devin|agy)\/(?!index\.mjs$)/;
+const driverInternal = /^server\/drivers\/(?:codex|claude|opencode|cursor|devin|agy|dsh)\/(?!index\.mjs$)/;
 const nativePackages = /^@anthropic-ai\/claude-agent-sdk(?:\/|$)/;
 
 // A fingerprint names a native effect, or the actual composer callback that
@@ -26,6 +26,12 @@ const fingerprints = {
     cancel: [/\bnotify\(\s*['"]session\/cancel['"]\s*,/g],
     approve: [/\brespond\(\s*request\.requestId\s*,/g],
     settings: [/\brequest\(\s*['"]session\/set_config_option['"]\s*,/g],
+  },
+  dsh: {
+    send: [/\b(?:request|call)\(\s*['"]session\/prompt['"]\s*,/g],
+    cancel: [/\bnotify\(\s*['"]session\/cancel['"]\s*,/g],
+    approve: [/\brespond\(\s*request\.requestId\s*,/g],
+    settings: [/\b(?:request|call)\(\s*['"]session\/set_config_option['"]\s*,/g],
   },
   codex: {
     send: [
@@ -218,6 +224,10 @@ const counts = keys => Object.fromEntries(keys.map(key => [key, 0]));
 const internalPrimitives = {
   agy: [
     ['acp', /\b(?:request|notify)\(\s*['"](session\/(?:prompt|cancel|set_config_option|new|load|list|close))['"]\s*,/g],
+    ['acp', /\bturn\.client\.(respond)\(\s*request\.requestId\s*,/g],
+  ],
+  dsh: [
+    ['acp', /\b(?:request|call|notify)\(\s*['"](session\/(?:prompt|cancel|set_config_option|new|load|list|close|delete))['"]\s*,/g],
     ['acp', /\bturn\.client\.(respond)\(\s*request\.requestId\s*,/g],
   ],
   codex: [

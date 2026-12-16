@@ -65,6 +65,8 @@ ACP 字符串请求 ID 可核对发送与取消，但原生历史消息 ID 需�
 通过会话级 MCP 注入工具时，先实测该软件的 MCP 协议版本与目录请求。agy 1.5.23 在首轮前执行现代 `server/discover` 和 `tools/list`。主控收到目录就绪证据后才可以提交，并用同一轮的原生工具 ID 核对调用及结果。
 
 
+DeepSeek Harness（DSH）通过 Agents Anywhere Agent Bridge 的 ACP stdio 启动描述接入，描述位于 `~/.agents-anywhere/dsh-agent-bridge/bin/dsh-agent-bridge.json`。DSH 必须在本机运行并启用 Agent Bridge 插件；默认带 `--no-start` 只连接已运行的实例，设置 `RA_DSH_AUTOSTART=1` 允许启动器按自身规则启动 DSH。`RA_DSH_BIN` 可指向受保护的绝对启动器，`RA_DSH_BRIDGE_HOME` 可覆盖桥目录。RD 通过 ACP 接入会话目录、加载/关闭/归档、发送/取消、原生权限与表单提问、模型/强度和权限设置及 RA 空闲队列；原生排队、插话和 Fusion 通道暂未启用。
+
 Devin Local 提供同库多连接的实例。ACP 的 `session/list` 可以观察外部持有状态，`session/load` 会取得原生写权限，并可能返回 `-32015`。按原生 ID 和精确 cwd 合并目录，后台会话遵守原生会话锁。短时历史或设置操作后调用 `session/close` 释放占用。实时消息和回放使用厂商提供的 client message ID 与 event ID，终态以原请求的 `stopReason` 为证据。
 
 Grok CLI 是范式 B 后台侧已接入的实例。Cursor 仅通过 Grok ACP 发现和操作原生会话。后台原生 ID 在目录中标明 `cursor:acp` 归属。空会话首发前可能未入目录，需保留原连接绑定。审批用稳定显示 ID，实际回答保留原生 JSON-RPC ID 和选项。可复用 `AcpStdioClient`、`createAcpWindowUi` 和 `createPersistentPromptQueue`。

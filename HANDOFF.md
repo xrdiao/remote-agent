@@ -21,6 +21,7 @@
 ## dev 候选
 
 - v630 已含桌面实时控制。dev 新增 [Hub 后台调度](docs/integrations/ra-mcp.md#hub-后台调度)、双向文件中继和[多机巡检与占用来源](docs/integrations/ra-mcp.md#多机巡检)。v631 修正 [画面透传与引用](docs/integrations/ra-mcp.md#客户端没有显示画面时)、交付收尾、晚取消和节点读取降级，已切版。
+- DSH ACP 驱动已加入 dev（未切版）：通过本机 Agents Anywhere Agent Bridge 连接已运行的 DeepSeek Harness，支持会话目录/加载/关闭/归档、发送/取消、原生权限与表单提问、模型/强度/权限设置和 RA 空闲队列；fixture 回归与仓库检查通过，尚无真实 DSH 原生验收。见 [DSH ACP 接入](docs/integrations/dsh.md)。
 
 ## 内部试用
 

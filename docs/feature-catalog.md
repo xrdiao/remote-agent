@@ -1,6 +1,6 @@
 # Remote Agent 功能与数据展示
 
-覆盖 Codex、Cursor、Devin、OpenCode，以及它们共用的网页、手机、MCP 和 Fusion 入口。模型、菜单与原生操作取决于当前软件、会话和授权。
+覆盖 Codex、Claude、Cursor、Devin、OpenCode、Antigravity 与 DeepSeek Harness，以及它们共用的网页、手机、MCP 和 Fusion 入口。模型、菜单与原生操作取决于当前软件、会话和授权。
 
 | 功能 | 用户操作 | 取数与展示 |
 | --- | --- | --- |

@@ -36,6 +36,12 @@
       "cancel": 1,
       "approve": 1,
       "settings": 1
+    },
+    "dsh": {
+      "send": 1,
+      "cancel": 1,
+      "approve": 1,
+      "settings": 1
     }
   },
   "outsideDriverBranches": {
@@ -46,7 +52,8 @@
       "opencode": 2,
       "cursor": 1,
       "devin": 1,
-      "agy": 0
+      "agy": 0,
+      "dsh": 0
     }
   },
   "directNativeImports": {
@@ -66,7 +73,8 @@
       "opencode": 11,
       "cursor": 1,
       "devin": 1,
-      "agy": 0
+      "agy": 0,
+      "dsh": 0
     }
   }
 }

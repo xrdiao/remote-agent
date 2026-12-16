@@ -35,19 +35,19 @@ export function acpSpawnFailure(error, target) { return acpLaunchFailure(error, 
 
 export async function connectAcpStdio({ executable, env, cwd, executableOptions = { env },
   spawnProcess = spawn, args, createClient, validate, protocolCode, authenticationCode, handshakeCode,
-  identify, afterInitialize }) {
+  identify, afterInitialize, clientCapabilities = {}, initializeTimeoutMs }) {
   const target = await resolveAcpExecutable(executable, executableOptions);
   let client;
   try {
-    client = createClient(spawnProcess(target.file, args, {
-      cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    client = createClient(spawnProcess(target.file, [...(target.args || []), ...args], {
+      cwd, env: target.env ? { ...env, ...target.env } : env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     }));
     if (identify) identify(client, target);
     else if (!afterInitialize) client.protected = target.protected;
     client.identifyLaunch(target);
     const info = await client.call('initialize', {
-      protocolVersion: 1, clientInfo: { name: 'RallyDeck', version: '1' }, clientCapabilities: {},
-    });
+      protocolVersion: 1, clientInfo: { name: 'RallyDeck', version: '1' }, clientCapabilities,
+    }, initializeTimeoutMs === undefined ? undefined : { timeout: initializeTimeoutMs });
     client.observeInitialize(info);
     if (info?.protocolVersion !== 1 || validate && !validate(info)) throw acpError('unsupported', protocolCode);
     client.info = info;

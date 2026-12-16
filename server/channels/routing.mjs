@@ -6,6 +6,7 @@ const applications = new Map([
   ['codex', 'codex'], ['claude', 'claude'], ['claude code', 'claude'],
   ['grok', 'cursor'], ['cursor', 'cursor'], ['grok build', 'cursor'],
   ['devin', 'devin'], ['opencode', 'opencode'], ['antigravity', 'agy'], ['agy', 'agy'],
+  ['deepseek harness', 'dsh'], ['dsh', 'dsh'],
 ]);
 export const routeId = binding => channelRequestId('route', 'session',
   JSON.stringify([binding.target, binding.app, binding.project_path, binding.session_id]));

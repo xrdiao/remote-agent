@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-label="DeepSeek Harness">
+  <defs>
+    <linearGradient id="dsh-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2f6bff"/>
+      <stop offset="1" stop-color="#19c3d8"/>
+    </linearGradient>
+  </defs>
+  <rect x="18" y="18" width="144" height="144" rx="36" fill="url(#dsh-bg)"/>
+  <path d="M50 58h36c27 0 44 12 44 32s-17 32-44 32H50V58zm22 18v28h14c12 0 20-5 20-14s-8-14-20-14H72z" fill="#fff"/>
+</svg>
