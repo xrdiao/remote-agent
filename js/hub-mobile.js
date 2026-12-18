@@ -7,6 +7,11 @@ function loadMobileHub() {
 }
 let mobileHub = loadMobileHub(), mobileHubStatus = null, mobileHubError = '', mobileHubRead = null, mobileHubAt = 0;
 let mobileHubRows = [];
+let mobileHubRevision = 0, mobileHubTrailing = null;
+function mobileHubRefreshDue() {
+  const live = mobileHubSocket?.readyState === 1 && mobileHubStatus && !mobileHubError;
+  return Date.now() - mobileHubAt >= (live ? 30000 : 8000);
+}
 let mobileHubSocket = null, mobileHubSocketRetry = null, mobileHubSocketEpoch = 0;
 let mobileHubEvents = [], mobileHubEventCursor = 0, mobileHubEventEpoch = null;
 const mobileHubMetadata = new Map();
@@ -139,6 +144,10 @@ async function authorizeMobileHub(address, entryLabel = '', onPending = () => {}
   if (!/^[A-Za-z0-9_-]{32}$/.test(result.admin_id)) throw Error('Hub 配对回执无效');
   stopMobileHubEvents();
   mobileHubEvents = []; mobileHubEventCursor = 0; mobileHubEventEpoch = null;
+  for (const row of mobileHubRows) dropComputerSocket(row.key);
+  mobileHubRows = [];
+  mobileHubMetadata.clear();
+  mobileHubRead = mobileHubTrailing = mobileHubStatus = null;
   mobileHub = { url, id: result.admin_id, hubKey: hub_key };
   store.set('mobile-hub', JSON.stringify(mobileHub));
   return refreshMobileHub(true);
@@ -161,6 +170,8 @@ function applyMobileHubSnapshot(hub, result) {
   if (mobileHub !== hub || !result || !Array.isArray(result.devices)) return;
   projectMobileHub(hub, result);
   mobileHubStatus = result;
+  mobileHubRevision++;
+  mobileHubAt = Date.now();
   const visible = new Set(result.devices.filter(row => row.inbound !== 'off' && row.effective_access !== 'none').map(row => row.computer_id));
   mobileHubEvents = mobileHubEvents.filter(event => visible.has(event.computer_id));
   mobileHubError = '';
@@ -227,6 +238,7 @@ function connectMobileHubEvents() {
     if (mobileHubSocket === socket) mobileHubSocket = null;
     if (mobileHub !== hub || epoch !== mobileHubSocketEpoch) return;
     if ([4401, 4403].includes(event.code)) {
+      mobileHubRevision++;
       mobileHubError = '机主授权已失效，请重新配对';
       for (const row of mobileHubRows) dropComputerSocket(row.key);
       mobileHubRows = [];
@@ -242,14 +254,31 @@ function connectMobileHubEvents() {
 async function refreshMobileHub(force = false) {
   const hub = mobileHub;
   if (!hub) return null;
-  if (mobileHubRead) return force ? mobileHubRead.catch(() => {}).then(() => refreshMobileHub(true)) : mobileHubRead;
-  if (!force && Date.now() - mobileHubAt < 8000) return mobileHubStatus;
+  if (mobileHubRead) {
+    if (!force) return mobileHubRead;
+    // Mutations may land during a read. Share one follow-up for this burst.
+    if (!mobileHubTrailing) {
+      const next = mobileHubRead.catch(() => {}).then(() => {
+        if (mobileHub !== hub || mobileHubTrailing !== next) return null;
+        mobileHubTrailing = null;
+        return refreshMobileHub(true);
+      });
+      mobileHubTrailing = next;
+    }
+    return mobileHubTrailing;
+  }
+  if (!force && !mobileHubRefreshDue()) return mobileHubStatus;
+  const revision = mobileHubRevision;
   const job = mobileHubRequest(hub, 'status').then(result => {
     if (mobileHub !== hub) return null;
+    // A socket snapshot or revocation supersedes an earlier HTTP request.
+    if (revision !== mobileHubRevision) return mobileHubStatus;
     applyMobileHubSnapshot(hub, result);
     connectMobileHubEvents();
     return result;
   }).catch(error => {
+    if (mobileHub === hub && revision !== mobileHubRevision && ![401,403].includes(error.httpStatus))
+      return mobileHubStatus;
     if (mobileHub === hub) {
       mobileHubError = error.message;
       if ([401, 403].includes(error.httpStatus)) {
@@ -277,7 +306,7 @@ async function disconnectMobileHub() {
   catch (error) { if (![401, 403].includes(error.httpStatus)) disconnectError = error; }
   stopMobileHubEvents();
   for (const row of mobileHubRows) dropComputerSocket(row.key);
-  mobileHub = mobileHubStatus = mobileHubRead = null;
+  mobileHub = mobileHubStatus = mobileHubRead = mobileHubTrailing = null;
   mobileHubRows = [];
   mobileHubMetadata.clear();
   mobileHubError = '';

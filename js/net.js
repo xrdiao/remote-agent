@@ -145,8 +145,10 @@ async function api(path, opts = {}) {
   const headers = { 'content-type': 'application/json', ...await entryHeaders(computer, request.method || 'GET', path, request.body), ...opts.headers };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
+  const signal = request.signal && AbortSignal.any ? AbortSignal.any([request.signal, ctl.signal]) : ctl.signal;
   try {
-    return await fetch(target + path, { ...request, headers, signal: ctl.signal, cache: 'no-store' });
+    if (request.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    return await fetch(target + path, { ...request, headers, signal, cache: 'no-store' });
   } finally {
     clearTimeout(timer);
   }
@@ -193,13 +195,18 @@ if (pending) history.replaceState(null, '', location.pathname + location.search)
 // Opened from a notification: <app>#win=<window id or JSON with windowId and threadId>.
 let pendingNotice = '';
 {
-  const m = /[#&]win=([^&]+)/.exec(location.hash);
-  if (m) {
-    pendingNotice = decodeURIComponent(m[1]);
+  const target = new URLSearchParams(location.hash.slice(1)).get('win');
+  if (target) {
+    pendingNotice = target;
     history.replaceState(null, '', location.pathname + location.search);
   }
 }
 window.addEventListener('hashchange', () => {
+  const target = new URLSearchParams(location.hash.slice(1)).get('win');
+  if (target) {
+    history.replaceState(history.state, '', location.pathname + location.search);
+    return openWin(target);
+  }
   const p = parsePair(location.hash);
   if (!p) return;
   history.replaceState(null, '', location.pathname + location.search);

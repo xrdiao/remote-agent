@@ -5,6 +5,15 @@ function receiveRelayEvent(link, event, handshake) {
   link.lastRx = Date.now();
   stopComputerProbe(link);
   const wasReady = computerBindingReady(link);
+  if (m.t === 'overviewChanged' && link.authed) {
+    ovInvalidate(expectedId, { tasks: !!m.taskId });
+    if (m.gateId && m.name === 'gate.requires_human') ovTaskToast(expectedId, { gateId: m.gateId }, '待回复');
+    if (m.gateId && m.name === 'gate.resolved' && ovTaskSheet?.computer.id === expectedId && ovTaskSheet.target.gateId === m.gateId)
+      void ovReadTaskSheet(ovTaskSheet);
+    if (m.taskId && ['task.completed', 'task.failed', 'task.approval_required', 'task.question_required'].includes(m.name))
+      ovTaskToast(expectedId, { taskId: m.taskId }, m.name === 'task.completed' ? '已完成' : m.name === 'task.failed' ? '执行失败' : '待处理');
+    return;
+  }
   if (m.t === 'status' && m.gate_id && link.authed && !document.body.classList.contains('conv'))
     return ovToast('<span class="ovRaw">' + esc(m.msg) + '</span>');
   if (m.t === 'commandResult') return receiveCommandResult(link, m);
@@ -62,17 +71,15 @@ function receiveRelayEvent(link, event, handshake) {
   if (m.t === 'attached' || m.t === 'chat') deliverDeferredOperations(link);
   let statusChanged = false;
   if (link.authed && currentNavigation && !m.cached && m.chat && ['attached', 'chat'].includes(m.t)) {
-    const { busy, waiting, interactionUnavailable, nativeInteraction, run } = m.chat;
+    const { busy, waiting, waitingText, interactionUnavailable, nativeInteraction, run } = m.chat;
     const pending = nativeInteraction?.question || nativeInteraction?.approval;
-    const state = JSON.stringify([m.sel, m.chat.thread, !!busy, waiting, interactionUnavailable,
+    const state = JSON.stringify([m.sel, m.chat.thread, !!busy, waiting, waitingText, interactionUnavailable,
       pending?.turnId, pending?.requestId, run?.id, run?.status]);
     statusChanged = state !== link.overviewState;
     link.overviewState = state;
   }
-  if (link.authed && (statusChanged || ['auth', 'agentCatalog', 'agents', 'sessionLibrary'].includes(m.t))) {
-    const entry = ovList.find(row => row.id === expectedId);
-    if (entry) ovFetch(entry, true);
-  }
+  if (link.authed && (statusChanged || ['auth', 'agentCatalog', 'agents', 'sessionLibrary'].includes(m.t))) ovInvalidate(expectedId);
+  if (statusChanged && link.receive && currentComputer()?.id === expectedId) ovMarkVisibleRun(expectedId);
   if (['auth', 'attached', 'attachFailed'].includes(m.t) || wasReady !== computerBindingReady(link)) ovRender();
   if (link.rejected) socket.close();
   if (currentNavigation && !wasReady && computerBindingReady(link)) recordComputerConnection(link, 'ready');

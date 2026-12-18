@@ -194,6 +194,17 @@ body.kb:not(.conv) #overview:has(input:focus, textarea:focus) .ov-levels { displ
 #overview .ov-session { overflow: visible; }
 #overview .ov-session > .ov-card-surface { position: absolute; inset: 0; z-index: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
 #overview .ov-tile:active { transform: scale(.975); }
+#overview [data-ov="task-notice"] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  grid-template-areas: "title badge" "context context";
+  min-height: var(--touch-target);
+  text-align: start;
+}
+#overview [data-ov="task-notice"] > .ov-context { grid-area: context; }
+#sheet [data-rd-task-body] :is(fieldset, textarea) { width: 100%; min-width: 0; margin-block: 8px; }
+#sheet [data-rd-task-body] fieldset > label { display: block; padding-block: 4px; }
+#sheet [data-rd-task-body] .ra-control { margin: 4px; min-height: var(--touch-target); }
 #overview .ov-st-run { --sc: var(--status-run); --tint: var(--status-run-tint); }
 #overview .ov-st-wait { --sc: var(--status-wait-emphasis); --tint: var(--status-wait-raised-tint); }
 #overview .ov-st-done { --sc: var(--status-done); --tint: var(--status-done-tint); }

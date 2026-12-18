@@ -41,10 +41,24 @@ globalThis.RemoteAgentRules = (() => {
   const isLocalFileReference = href => /^(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/]|\.{1,2}\/)/.test(href)
     || (!/^[A-Za-z][\w+.-]*:/.test(href) && /\.[A-Za-z0-9]{1,10}(?:#L\d+(?:-L?\d+)?)?$/.test(href));
   const codeBlockHtml = (source, body) => `<div class="codebox"><textarea class="src" hidden readonly>${source}</textarea><pre>${body}</pre></div>`;
-  const notificationTarget = value => ({ computer: value.computer || '', win: value.win || '', windowId: value.windowId || '', threadId: value.threadId || '' });
+  const notificationTarget = value => {
+    const target = Object.fromEntries(['computer', 'win', 'windowId', 'threadId'].map(key =>
+      [key, typeof value?.[key] === 'string' ? value[key] : '']));
+    for (const key of ['gateId', 'taskId'])
+      if (typeof value?.[key] === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value[key])) target[key] = value[key];
+    if (target.taskId && typeof value.resultPath === 'string' && value.resultPath.length <= 1024 && !/[\x00-\x1f]/.test(value.resultPath))
+      target.resultPath = value.resultPath;
+    return target;
+  };
   const notificationKey = (value, compact = false) => {
-    const parts = Object.values(notificationTarget(value));
+    const { computer, win, windowId, threadId, gateId, taskId } = notificationTarget(value);
+    const parts = gateId || taskId ? [computer, gateId ? 'gate' : 'task', gateId || taskId] : [computer, win, windowId, threadId];
     return (compact ? parts.filter(Boolean) : parts).join('|');
+  };
+  const runReadMarker = run => {
+    if (!['completed', 'error', 'stopped'].includes(run?.status)) return '';
+    const id = run.id || run.failedAt || run.completedAt || run.finishedAt || run.startedAt;
+    return id ? JSON.stringify([run.status, id]) : '';
   };
   const titleParts = title => {
     const host = /\[SSH: ([^\]]+)\]/.exec(title)?.[1] || null;
@@ -62,6 +76,6 @@ globalThis.RemoteAgentRules = (() => {
   const normalizeReceiptText = value => (value || '').replace(/\s+/g, ' ').trim();
   const withoutAttachmentLabels = value => (value || '').replace(/(?:^|\n)\[(?:图片|附件) \d+\](?:\n\[(?:图片|附件) \d+\])*$/, '');
   const transferDigestBlockSize = 1024 * 1024;
-  return { desktopAction, settingCommands, parseAgentRef, parseSessionRef, isLocalFileReference, codeBlockHtml, notificationTarget, notificationKey, transferDigestBlockSize,
+  return { desktopAction, settingCommands, parseAgentRef, parseSessionRef, isLocalFileReference, codeBlockHtml, notificationTarget, notificationKey, runReadMarker, transferDigestBlockSize,
     titleParts, cleanWindowTitle, parseWindowTitle, normalizeReceiptText, withoutAttachmentLabels, textExtensions, documentExtensions, imageTypes, previewImageTypes, uploadAccept, uploadDocument };
 })();

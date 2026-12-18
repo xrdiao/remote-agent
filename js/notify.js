@@ -184,6 +184,11 @@ function noticeTarget(raw) {
   if (win.startsWith('{')) {
     try {
       const o = JSON.parse(win);
+      if (o.taskId || o.gateId) {
+        const target = RemoteAgentRules.notificationTarget(o);
+        return target.computer && (target.taskId || target.gateId)
+          ? { ...target, ...(o.viaHub === true && { viaHub: true }) } : null;
+      }
       win = o.win || '';
       computer = o.computer || '';
       windowId = o.windowId || '';
@@ -220,6 +225,17 @@ function winTargetPending(target) {
 function openWin(id) {
   const parsed = noticeTarget(id);
   if (!parsed) return false;
+  if (parsed.taskId || parsed.gateId) {
+    if (typeof openOverviewNotice !== 'function') { pendingNotice = id; return false; }
+    const computer = ovTaskComputer(parsed);
+    if (computer?.discovery && new URL(computer.discovery).origin !== location.origin) {
+      const url = new URL('./', computer.discovery);
+      url.hash = new URLSearchParams({ win: id }).toString();
+      openComputerEntry(url.href, computer.id);
+      return true;
+    }
+    return openOverviewNotice(parsed);
+  }
   const before = currentComputer()?.id;
   const target = { ...parsed, computer: parsed.computer || before || '' };
   if (loadComputers().find(c => c.id === target.computer)?.hubReadOnly) {
@@ -250,8 +266,20 @@ function openWin(id) {
 function openPendingNotice() {
   const notice = window.AgentRemoteApp?.takeOpenWin?.() || pendingNotice;
   if (!notice) return false;
+  const target = noticeTarget(notice);
+  if ((target?.gateId || target?.taskId) && !ovTaskComputer(target)?.relay) {
+    pendingNotice = notice;
+    return false;
+  }
   pendingNotice = '';
   return openWin(notice);
+}
+function restoreOverviewNotice() {
+  pendingNotice ||= window.AgentRemoteApp?.takeOpenWin?.() || '';
+  const target = noticeTarget(pendingNotice);
+  if (!target?.taskId && !target?.gateId) return false;
+  if (ovTaskComputer(target)?.relay) openPendingNotice();
+  return true;
 }
 window.openWin = openWin;
 let winBinding = null;
@@ -303,7 +331,10 @@ async function runComputerAction(target) {
 let updateUntouched = true;
 for (const event of ['pointerdown', 'keydown']) document.addEventListener(event, () => { updateUntouched = false; }, { once: true, capture: true });
 navigator.serviceWorker?.addEventListener('message', e => {
-  if (e.data?.openWin) openWin(e.data.openWin);
+  if (e.data?.openWin) {
+    updateUntouched = false;
+    openWin(e.data.openWin);
+  }
   if (updateUntouched && Number(e.data?.appVersion?.slice(1)) > Number(APP_VERSION.slice(1))) {
     updateUntouched = false;
     location.reload();
@@ -358,8 +389,7 @@ $('sheet').addEventListener('click', async e => {
   if ('computerComplete' in b.dataset) return completeComputerPath();
   if ('computerCompletion' in b.dataset) {
     $('computerFilePath').value = b.dataset.computerCompletion;
-    computerFiles.path = b.dataset.computerCompletion; computerFiles.completion++;
-    $('computerFileCompletions').replaceChildren();
+    updateComputerPath(b.dataset.computerCompletion);
     return $('computerFilePath').focus();
   }
   if ('computerPath' in b.dataset) {
@@ -369,6 +399,8 @@ $('sheet').addEventListener('click', async e => {
   }
   if (b.dataset.computerProject) {
     const { directory, project } = computerFiles;
+    if (b.dataset.computerProject !== 'back' && (!directory || computerFiles.path !== directory.path
+      || $('computerFilePath').value !== directory.path || computerFiles.message || computerFiles.error)) return;
     if (project.choose) {
       computerFiles = null;
       return project.choose(b.dataset.computerProject === 'select' ? directory.path : undefined);
@@ -390,7 +422,7 @@ $('sheet').addEventListener('click', async e => {
     const target = agentActionTarget, app = target?.app || currentApp, entry = projectEntry;
     if (b.dataset.agentAction === 'read') {
       closeSheet();
-      if (target && ovMarkRead(target.key, target.run)) ovRender();
+      if (target && await ovMarkRead(target.key, target.run)) ovRender();
       return;
     }
     if (b.dataset.agentAction === 'copyLink') return copyText(b.dataset.copyLink, b.querySelector('.lbl'), false);

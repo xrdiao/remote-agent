@@ -52,12 +52,17 @@ async function browseComputerFiles(path, roots = false) {
   const state = computerFiles, request = ++state.request;
   const base = state.directory?.path || '';
   state.completion++;
+  state.pendingCompletion = null;
   state.path = path; state.message = '正在读取目录…'; state.error = false; state.scroll = 0;
   showComputerFiles();
   const query = new URLSearchParams(roots ? { roots: '1' } : { browse: '1', path, base });
   try {
     const data = await computerFileRequest(state.computer, '/api/transfer/list?' + query);
     if (computerFiles !== state || state.request !== request || sheetKind !== 'computer-files') return;
+    if (data.file && state.path !== path) {
+      state.message = '';
+      return showComputerFiles();
+    }
     if (data.file) {
       if (state.project) throw new Error('请选择文件夹');
       state.path = base; state.message = '';
@@ -67,6 +72,8 @@ async function browseComputerFiles(path, roots = false) {
     state.roots = null;
     state.os = data.os;
     state.directory = data;
+    state.directoryAt = Date.now();
+    state.completionCache?.clear();
     if (state.path === path) state.path = data.path;
     state.message = '';
   } catch (error) {
@@ -75,22 +82,53 @@ async function browseComputerFiles(path, roots = false) {
   }
   showComputerFiles();
 }
+function updateComputerPath(value) {
+  const state = computerFiles;
+  state.path = value;
+  state.completion++;
+  for (const button of $('sheet').querySelectorAll('[data-computer-project]')) {
+    if (button.dataset.computerProject !== 'back') button.hidden = value !== state.directory?.path;
+  }
+  $('computerFileCompletions').replaceChildren();
+}
+
+function fetchCompletion(state, key, parent, base) {
+  if (state.pendingCompletion?.key === key) return state.pendingCompletion.promise;
+  const promise = computerFileRequest(state.computer, '/api/transfer/list?' +
+    new URLSearchParams({ browse: '1', path: parent || '.', base })).finally(() => {
+      if (state.pendingCompletion?.promise === promise) state.pendingCompletion = null;
+    });
+  state.pendingCompletion = { key, promise };
+  return promise;
+}
+
 async function completeComputerPath() {
   const state = computerFiles, field = $('computerFilePath'), value = field.value;
   const request = ++state.completion, win = state.os === 'win32', sep = win ? '\\' : '/';
   const slash = win ? Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\')) : value.lastIndexOf('/');
   const parent = value.slice(0, slash + 1), prefix = value.slice(slash + 1);
-  const fold = text => win ? text.toLowerCase() : text;
+  const fold = text => win ? text.replaceAll('/', '\\').toLowerCase() : text;
   try {
-    const data = !parent && state.directory?.path === '' ? state.directory
-      : await computerFileRequest(state.computer, '/api/transfer/list?' + new URLSearchParams({ browse: '1', path: parent || '.', base: state.directory?.path || '' }));
-    if (computerFiles !== state || state.completion !== request || sheetKind !== 'computer-files') return;
+    const base = state.directory?.path || '';
+    const key = JSON.stringify([fold(base), fold(parent)]);
+    const current = state.directory && (!parent || base && fold(parent) === fold(base.endsWith(sep) ? base : base + sep));
+    const cache = state.completionCache ||= new Map();
+    const cached = cache.get(key);
+    const data = current && (!base || Date.now() - state.directoryAt < 5000) ? state.directory
+      : cached && Date.now() - cached.at < 5000 ? cached.data
+      : await fetchCompletion(state, key, parent, base);
+    if (computerFiles !== state || state.completion !== request || sheetKind !== 'computer-files' || field.value !== value) return;
+    if (data !== state.directory && data !== cached?.data && Array.isArray(data.entries)) {
+      cache.delete(key);
+      cache.set(key, { data, at: Date.now() });
+      if (cache.size > 12) cache.delete(cache.keys().next().value);
+    }
     const rows = computerFileEntries(state, data.entries).filter(e => e.selectable && fold(e.name).startsWith(fold(prefix)));
     const suffix = e => e.directory && !/[\\/]$/.test(e.name) ? sep : '';
     let common = rows[0]?.name || prefix;
     for (const row of rows) while (!fold(row.name).startsWith(fold(common))) common = common.slice(0, -1);
     field.value = parent + common + (rows.length === 1 ? suffix(rows[0]) : '');
-    state.path = field.value;
+    updateComputerPath(field.value);
     $('computerFileCompletions').innerHTML = rows.length === 1 ? '' : rows.length
       ? rows.map(e => `<button type="button" class="opt" data-computer-completion="${esc(parent + e.name + suffix(e))}"><span class="lbl ovRaw">${esc(e.name)}</span></button>`).join('')
       : `<p class="hint">${I18N.tr('没有匹配项')}</p>`;
@@ -111,10 +149,7 @@ $('sheet').addEventListener('keydown', e => {
 });
 $('sheet').addEventListener('input', e => {
   if (e.target.id !== 'computerFilePath') return;
-  computerFiles.path = e.target.value; computerFiles.completion++;
-  const actions = $('sheet').querySelector('.computerFileActions');
-  if (actions) actions.hidden = computerFiles.path !== computerFiles.directory?.path;
-  $('computerFileCompletions').replaceChildren();
+  updateComputerPath(e.target.value);
 });
 $('sheet').addEventListener('change', e => {
   if (e.target.id !== 'computerFileHideHidden') return;
@@ -126,6 +161,7 @@ $('sheet').addEventListener('change', e => {
 });
 function finishFileRead() {
   clearTimeout(readingFile?.timer);
+  readingFile?.controller?.abort();
   readingFile = null;
 }
 function failFileRead(message, computer = currentComputer()?.id || '', capability = 'chat-file') {
@@ -171,6 +207,66 @@ function refreshEditorDraft() {
   return editDraft;
 }
 
+function editorDraftKey() {
+  const source = viewing?.source;
+  const device = source?.deviceId;
+  if (!device || !source.computerId || !viewing.path) return null;
+  return 'rd-editor:' + JSON.stringify([device, source.computerId, viewing.host || '', source.root || '', viewing.path]);
+}
+function checkpointEditor() {
+  if (!editing || !editDraft || !$('vEditBox')) return;
+  if ($('vEditBox').readOnly) return;
+  const key = editorDraftKey();
+  if (!key) return;
+  try {
+    if (dirtyEdit()) sessionStorage.setItem(key, JSON.stringify({ text: refreshEditorDraft().text, sha: viewing.sha256 }));
+    else sessionStorage.removeItem(key);
+  } catch { editorStatus('无法暂存草稿，请复制后再离开', false); }
+}
+window.addEventListener('pagehide', checkpointEditor);
+function offerEditorDraft() {
+  const key = editorDraftKey();
+  if (!key) return;
+  let saved;
+  try { saved = JSON.parse(sessionStorage.getItem(key)); } catch { return; }
+  if (!saved || typeof saved.text !== 'string') return;
+  saved.value = saved.text.replace(/\r\n?/g, '\n');
+  if (saved.value === editBase) return checkpointEditor();
+  const changed = saved.sha !== viewing.sha256;
+  editorStatus(changed ? '电脑文件已更新，请对比后再恢复草稿' : '发现未保存的草稿', !changed);
+  const box = $('vEditBox');
+  const action = (title, fn) => {
+    const button = document.createElement('button');
+    button.textContent = I18N.tr(title);
+    button.onclick = fn;
+    $('vStatus').append(' ', button);
+  };
+  if (changed) {
+    const before = editBase.split('\n'), after = saved.value.split('\n');
+    let first = 0, end = 0;
+    while (first < before.length && before[first] === after[first]) first++;
+    while (end < Math.min(before.length,after.length) - first &&
+      before[before.length-1-end] === after[after.length-1-end]) end++;
+    const preview = document.createElement('pre');
+    preview.textContent = [I18N.tr('电脑版本'), before.slice(first,before.length-end).join('\n'),
+      I18N.tr('草稿版本'), after.slice(first,after.length-end).join('\n')].join('\n');
+    $('vStatus').append(preview);
+  }
+  box.readOnly = true;
+  const finish = () => {
+    box.readOnly = false;
+    $('vStatus').replaceChildren();
+    $('vStatus').hidden = true;
+    checkpointEditor();
+    box.focus();
+  };
+  action('恢复草稿', () => {
+    box.value = saved.value;
+    editDraft = { value:saved.value, text:saved.text };
+    finish();
+  });
+  action('丢弃草稿', () => { if (confirm(I18N.tr('确定丢弃草稿？'))) finish(); });
+}
 function stopVideo() {
   if (filePdf) {
     filePdf.controller.abort();
@@ -333,10 +429,12 @@ async function openFile(ref, diff = '', fromChanges = false, computer = null) {
     history.pushState({ viewer: true }, '');
   }
   readingFile = { source, relay, displayComputer: computer, fromChanges, diff, name: ref.split(/[\\/]/).pop(),
+    controller: computer ? new AbortController() : null,
     timer: setTimeout(() => failFileRead('文件读取结果尚未返回，请重试', source.computerId, source.capability), 30000) };
   if (computer) {
     try {
-      const data = await computerFileRequest(computer, '/api/transfer/preview?' + new URLSearchParams({ path: ref, theme: document.documentElement.dataset.theme }));
+      const data = await computerFileRequest(computer, '/api/transfer/preview?' + new URLSearchParams({ path: ref, theme: document.documentElement.dataset.theme }),
+        { signal: readingFile.controller.signal, timeout: 30000 });
       if (requestId === fileRequestId && source.computer()) showFile({ ...data, computer });
     } catch (error) { if (requestId === fileRequestId) failFileRead(error.message, source.computerId, source.capability); }
     return;
@@ -349,6 +447,7 @@ function showFile(m) {
   const read = readingFile;
   const source = read?.source.withRoot(m.root);
   fileDownload = source && m.path && !m.error && !m.host ? { source, path: m.path } : null;
+  $('vDownload').textContent = I18N.tr('下载');
   $('vDownload').hidden = !fileDownload;
   $('vDownload').disabled = false;
   finishFileRead();
@@ -474,9 +573,117 @@ function showFile(m) {
 
 
 // ---- rendered document view ----
+function csvPreviewRows(text) {
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === undefined) return null;
+      if (c !== '"') cell += c;
+      else if (text[i+1] === '"') { cell += '"'; i++; }
+      else quoted = false;
+    } else if (c === '"' && !cell) quoted = true;
+    else if (c === ',' || c === '\n' || c === undefined) {
+      if (row.length >= 128) return null;
+      row.push(cell);
+      cell = '';
+      if (c !== ',') {
+        if (row.length > 1 || row[0]) rows.push(row);
+        row = [];
+      }
+    } else cell += c;
+  }
+  return rows.length ? rows : null;
+}
+
+function renderDataPreview(body, m, kind) {
+  if (m.truncated) return showDocumentSource(m);
+  const add = (parent, tag, value = '') => {
+    const el = document.createElement(tag);
+    el.textContent = value;
+    parent.append(el);
+    return el;
+  };
+  if (kind === 'json') {
+    // Keep numeric literals, duplicate keys and ordering intact.
+    try { JSON.parse(m.text); } catch { return showDocumentSource(m); }
+    let depth = 0, formatted = '';
+    for (const [token] of m.text.matchAll(/"(?:\\.|[^"\\])*"|[^\s]/g)) {
+      if (token === '}' || token === ']') formatted += '\n' + '  '.repeat(--depth);
+      formatted += token;
+      if (token === ':') formatted += ' ';
+      if (token === '[' || token === '{') depth++;
+      if (depth > 64 || formatted.length > 2000000) return showDocumentSource(m);
+      if ('[{,'.includes(token)) formatted += '\n' + '  '.repeat(depth);
+    }
+    add(body, 'pre', formatted).className = 'rdDataJson';
+    return;
+  }
+  const rows = csvPreviewRows(m.text);
+  if (!rows) return showDocumentSource(m);
+  const panel = add(body, 'div');
+  panel.className = 'rdDataGrid';
+  const hasHeader = rows[0].some(v => v.trim() && !Number.isFinite(Number(v)));
+  const data = rows.slice(Number(hasHeader));
+  const number = cell => cell?.trim() ? Number(cell) : NaN;
+  const columns = rows[0].map((name, i) => ({ i, label: hasHeader && name || '#' + (i+1) }))
+    .filter(({i}) => data.filter(row => Number.isFinite(number(row[i]))).length >= 2);
+  const step = columns.length > 1 && hasHeader && columns.find(({ label }) =>
+    /^(?:global[ _-]?step|steps?|epochs?|iter(?:ation)?s?)$/i.test(label.trim()));
+  const series = step ? columns.filter(column => column !== step) : columns;
+  add(panel, 'div', I18N.tr('表格预览行数') + ' ' + Math.min(rows.length, 201) + ' / ' + rows.length);
+  if (series.length) {
+    const label = add(panel, 'label', (step ? step.label + ' → ' : I18N.tr('按行号绘制') + ' '));
+    const select = add(label, 'select');
+    for (const col of series) add(select, 'option', col.label).value = col.i;
+    const range = add(panel, 'output');
+    const canvas = add(panel, 'canvas');
+    canvas.width = 900;
+    canvas.height = 220;
+    const draw = () => {
+      const points = data.map((row, index) => [step ? number(row[step.i]) : index, number(row[select.value])]);
+      let lo = Infinity, hi = -Infinity, left = Infinity, right = -Infinity;
+      for (const [x, y] of points) if (Number.isFinite(x) && Number.isFinite(y)) {
+        lo = Math.min(lo, y); hi = Math.max(hi, y); left = Math.min(left, x); right = Math.max(right, x);
+      }
+      const scale = (value, min, max) => {
+        if (min === max) return 0.5;
+        const norm = Math.max(Math.abs(min), Math.abs(max));
+        return (value / norm - min / norm) / (max / norm - min / norm);
+      };
+      range.textContent = ' min ' + lo + ' · max ' + hi;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0,0,900,220);
+      ctx.beginPath();
+      ctx.strokeStyle = '#259ea6';
+      ctx.lineWidth = 2;
+      let gap = true;
+      points.forEach(([horizontal, vertical]) => {
+        if (!Number.isFinite(horizontal) || !Number.isFinite(vertical)) { gap = true; return; }
+        const x = 4 + 892 * scale(horizontal, left, right), y = 214 - 208 * scale(vertical, lo, hi);
+        if (gap) ctx.moveTo(x,y);
+        else ctx.lineTo(x,y);
+        gap = false;
+      });
+      ctx.stroke();
+    };
+    select.onchange = draw;
+    draw();
+  }
+  const table = add(panel, 'table');
+  rows.slice(0,201).forEach((row,i) => {
+    const tr = add(table,'tr');
+    for (const cell of row) add(tr, hasHeader && !i ? 'th' : 'td', cell);
+  });
+}
+
 function documentKind(m) {
   if (typeof m?.text !== 'string') return '';
   const name = m.path || m.name || '';
+  if (/\.csv$/i.test(name)) return 'csv';
+  if (/\.json$/i.test(name)) return 'json';
   return /\.(md|markdown)$/i.test(name) ? 'markdown' : /\.html?$/i.test(name) ? 'html' : '';
 }
 function clearDocumentPreview() {
@@ -533,6 +740,7 @@ function renderDocumentPreview(m) {
     note.textContent = I18N.tr('文件太长，只显示了前 512 KB');
     body.append(note);
   }
+  if (kind === 'csv' || kind === 'json') return renderDataPreview(body, m, kind);
   if (kind === 'html') {
     body.classList.add('htmlDocumentPreview');
     // Blob documents inherit their creator's CSP. A separately sandboxed
@@ -708,7 +916,7 @@ function onSaved(m) {
   if (!viewing || fileRequestId !== submitted.viewRequestId || viewing.path !== submitted.path || (viewing.host || '') !== submitted.host) return;
   if (!m.ok) {
     if (!['file_version_conflict', 'file_version_required'].includes(m.code)) return fileSaveStatus(submitted, m.error || '保存失败', false);
-    editorStatus('电脑上的文件已变化。草稿仍在编辑框中，复制草稿后可重新打开文件比对。', false);
+    editorStatus('电脑文件已变化。可复制草稿，或重新载入后点编辑对比。', false);
     const copy = document.createElement('button');
     copy.textContent = I18N.tr('复制草稿');
     copy.onclick = async () => {
@@ -717,12 +925,25 @@ function onSaved(m) {
         copy.textContent = I18N.tr('已复制');
       } catch { copy.textContent = I18N.tr('请手动复制编辑框内容'); }
     };
-    $('vStatus').append(' ', copy);
+    const reload = document.createElement('button');
+    reload.textContent = I18N.tr('重新载入并对比');
+    reload.onclick = () => {
+      const key = editorDraftKey();
+      if (!key || !dirtyEdit() || !viewing.source.isCurrent()) return editorStatus('请复制草稿后重新打开文件', false);
+      checkpointEditor();
+      try {
+        if (JSON.parse(sessionStorage.getItem(key))?.text !== refreshEditorDraft().text) return;
+      } catch { return; }
+      const computer = viewing.source.capability === 'computer-file' ? viewing.source.computer() : null;
+      void openFile(viewing.path, '', false, computer);
+    };
+    $('vStatus').append(' ', copy, ' ', reload);
     return;
   }
   viewing.sha256 = m.sha256;
   viewing.text = submitted.text;
   editBase = submitted.value;
+  checkpointEditor();
   viewing.hl = null;
   viewing.size = m.size;
   fileSaveStatus(submitted, '已保存');
@@ -752,7 +973,7 @@ function editorStatus(message, ok = true) {
   $('vStatus').className = ok ? '' : 'err';
 }
 function saveEdit() {
-  if (!editing || saving) return;
+  if (!editing || saving || !$('vEditBox') || $('vEditBox').readOnly) return;
   const draft = refreshEditorDraft();
   if (draft.value === editBase) {
     editDraft = { value: editBase, text: viewing.text };
@@ -816,7 +1037,7 @@ $('vEdit').onclick = () => {
     $('vEditBox').value = viewing.text;
     editBase = $('vEditBox').value;
     editDraft = { value: editBase, text: viewing.text };
-    $('vEdit').textContent = '保存';
+    $('vEdit').textContent = I18N.tr('保存');
     $('vWrap').hidden = true;
     $('vFind').hidden = true;
     $('vTools').hidden = false;
@@ -825,6 +1046,7 @@ $('vEdit').onclick = () => {
       refreshEditorDraft();
       if (!$('vSearch').hidden) findInFile(0);
     });
+    offerEditorDraft();
     $('vEditBox').focus();
     return;
   }
@@ -886,7 +1108,7 @@ function findInFile(step = 0) {
   }
 }
 function openSearch() {
-  if (documentPreview?.kind === 'markdown') { documentModeChosen = true; showDocumentSource(viewing); }
+  if (documentPreview && documentPreview.kind !== 'html') { documentModeChosen = true; showDocumentSource(viewing); }
   if (documentPreview?.kind === 'html') return;
   $('vSearch').hidden = false;
   $('vQuery').focus();
@@ -900,6 +1122,7 @@ function closeSearch() {
 }
 async function editAction(action) {
   const box = $('vEditBox');
+  if (box?.readOnly && action !== 'copy') return;
   if (action === 'search') return openSearch();
   if (action === 'more') {
     for (const button of $('vTools').querySelectorAll('[data-edit="undo"], [data-edit="redo"], [data-edit="all"]')) button.hidden = !button.hidden;

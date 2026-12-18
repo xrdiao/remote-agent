@@ -465,6 +465,41 @@ const knownAgentCatalog = [
       "extraActions": false,
       "permissionReceipt": true
     }
+  },
+  {
+    "app": "dsh",
+    "name": "DeepSeek Harness",
+    "role": "executor",
+    "connection": true,
+    "service": true,
+    "brand": "logo-dsh.svg",
+    "icons": {
+      "dark": "logo-dsh.svg",
+      "light": "logo-dsh.svg"
+    },
+    "assets": [
+      "logo-dsh.svg"
+    ],
+    "versionedIcons": true,
+    "capabilities": {
+      "model": true,
+      "effort": true,
+      "fast": false,
+      "queue": true,
+      "steer": false,
+      "queueEdit": true,
+      "questions": true,
+      "approvals": true,
+      "attachments": true,
+      "fileReferences": true,
+      "editor": false,
+      "terminal": true,
+      "settings": false,
+      "usage": false,
+      "fork": false,
+      "extraActions": false,
+      "permissionReceipt": true
+    }
   }
 ];
-const publicAgentCatalog = knownAgentCatalog.filter(row => row.role !== 'executor' || ["agy","claude","codex","cursor","devin","opencode"].includes(row.app));
+const publicAgentCatalog = knownAgentCatalog.filter(row => row.role !== 'executor' || ["agy","claude","codex","cursor","devin","dsh","opencode"].includes(row.app));
