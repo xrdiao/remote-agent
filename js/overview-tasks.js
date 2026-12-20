@@ -1,10 +1,24 @@
 /* Task receipts and human decisions use the same paired command API as the desktop. */
 const ovTaskPages = new Map();
 const ovTaskDecisions = new Map();
-const ovTaskAttention = new Set(['WAITING', 'FAILED', 'UNKNOWN']);
-const ovTaskStates = { QUEUED: '排队', WAITING: '待处理', ACKNOWLEDGED: '已接收', RUNNING: '运行中',
-  COMPLETED: '已完成', FAILED: '执行失败', CANCELLED: '已停止', UNKNOWN: '结果待确认',
-  SUBMITTING: '提交中', STARTING: '正在启动…', CREATED: '待启动' };
+// A failed task is settled and still needs attention. Keep filtering,
+// badges, polling and the empty-state indicator on the same projection.
+const ovTaskStates = {
+  QUEUED: { label: '排队', group: 'run' },
+  STARTING: { label: '正在启动…', group: 'run' },
+  CREATED: { label: '待启动', group: 'run' },
+  SUBMITTING: { label: '提交中', group: 'run' },
+  ACKNOWLEDGED: { label: '已接收', group: 'run' },
+  RUNNING: { label: '运行中', group: 'run' },
+  WAITING: { label: '待处理', group: 'wait' },
+  UNKNOWN: { label: '结果待确认', group: 'wait' },
+  FAILED: { label: '执行失败', group: 'wait', settled: true },
+  COMPLETED: { label: '已完成', settled: true },
+  CANCELLED: { label: '已停止', settled: true },
+};
+function ovTaskState(state) {
+  return Object.hasOwn(ovTaskStates, state) ? ovTaskStates[state] : { label: state || '待处理', group: 'wait' };
+}
 const ovTaskReasons = { gate_pending: '等待人工决策', native_permission: '等待原生审批', native_question: '等待原生回复',
   native_wait_unverified: '原生等待原因待确认', native_outcome_unconfirmed: '原生结果待确认',
   native_cancel_confirmation_pending: '等待原生确认停止', native_cancel_confirmation_timeout: '原生停止结果待确认',
@@ -17,16 +31,8 @@ function ovTaskComputer(target) {
   return target.viaHub ? mobileHubRows.find(row => row.id === target.computer && row.hubOnline)
     : loadComputers().find(row => row.id === target.computer);
 }
-function ovTaskRouteCurrent(computer) {
-  if (!computer) return false;
-  const live = ovTaskComputer({ computer: computer.id, viaHub: !!computer.hub });
-  return live?.key === computer.key && live.token === computer.token && live.device === computer.device
-    && live.relay === computer.relay && live.hubReadOnly === computer.hubReadOnly;
-}
 async function ovTaskCommand(computer, action, params) {
-  if (!ovTaskRouteCurrent(computer)) throw Error('电脑授权或连接已变化');
   const result = await requestRelayCommand(computer, action, params, { httpOnly: true });
-  if (!ovTaskRouteCurrent(computer)) throw Error('电脑授权或连接已变化');
   if (result?.error && (typeof result.error === 'object' || !result.state && !result.task_id))
     throw Error(result.error.message || result.error.code || result.error);
   if (!result) throw Error('读取结果失败');
@@ -63,10 +69,10 @@ function ovRefreshTasks(entry, force = false, hubOnly = false) {
 }
 function ovRefreshTaskPage(entry, computer, force) {
   if (document.visibilityState !== 'visible') return;
-  if (!computer?.relay || entry.foreign && !computer.hub || !ovTaskRouteCurrent(computer)
+  if (!computer?.relay || entry.foreign && !computer.hub || !currentComputerRoute(computer)
       || !computer.hub && !ovSt.get(entry.id)?.data?.overviewEvents && linkForComputerKey(computer.key)?.socket?.commandApi !== 1) return;
   let page = ovTaskPages.get(computer.key);
-  if (!page || !ovSameRoute(page.computer, computer)) ovTaskPages.set(computer.key, page = { computer });
+  if (!page || !sameComputerRoute(page.computer, computer)) ovTaskPages.set(computer.key, page = { computer });
   if (page.flight) { page.trailing ||= force; return; }
   if (!force && Date.now() - (page.at || 0) < 30000) return;
   const previous = JSON.stringify([page.rows, page.error]);
@@ -77,7 +83,7 @@ function ovRefreshTaskPage(entry, computer, force) {
   }).catch(error => { page.error = error.message; }).finally(() => {
     page.flight = null;
     page.at = Date.now();
-    if (ovTaskPages.get(computer.key) !== page || !ovTaskRouteCurrent(computer)) return;
+    if (ovTaskPages.get(computer.key) !== page || !currentComputerRoute(computer)) return;
     if (previous !== JSON.stringify([page.rows, page.error])) ovDirty();
     if (page.trailing) { page.trailing = false; ovRefreshTaskPage(entry, computer, true); }
   });
@@ -88,35 +94,32 @@ function ovTaskEntries() {
   const found = new Set();
   return entries.flatMap(entry => {
     const pending = ovSt.get(entry.id)?.data?.pendingGates;
-    const gates = (pending?.gates || []).map(gate => ({ computer: entry.c, gate }));
-    const rows = [...ovTaskPages.values()].filter(page => page.computer.id === entry.id && ovTaskRouteCurrent(page.computer))
+    const gates = (pending?.gates || []).map(gate => ({ computer: entry.c, gate, group: 'wait' }));
+    const rows = [...ovTaskPages.values()].filter(page => page.computer.id === entry.id && currentComputerRoute(page.computer))
       .flatMap(page => (page.rows || []).filter(task => {
         const id = entry.id + '/' + task.task_id;
         if (found.has(id)) return false;
         found.add(id);
         return true;
-      }).map(task => ({ computer: page.computer, task, stale: Boolean(page.error) })));
+      }).map(task => ({ computer: page.computer, task, group: ovTaskState(task.state).group, stale: Boolean(page.error) })));
     return [...gates, ...rows];
   }).filter(row => row.computer);
 }
 
 function ovTaskBoard(rows) {
   const { html, SectionHeading } = globalThis.RaBridge.overviewViews;
-  const visible = rows.filter(({ gate, task }) => ovS.status === 'total'
-    || (ovS.status === 'wait' ? gate || ovTaskAttention.has(task.state)
-      : !gate && ['QUEUED', 'ACKNOWLEDGED', 'RUNNING', 'SUBMITTING', 'STARTING'].includes(task.state)));
+  const visible = rows.filter(({ group }) => ovS.status === 'total' || group === ovS.status);
   if (!visible.length) return [];
-  visible.sort((left, right) => Number(!!right.gate || ovTaskAttention.has(right.task?.state)) -
-    Number(!!left.gate || ovTaskAttention.has(left.task?.state)));
+  visible.sort((left, right) => Number(right.group === 'wait') - Number(left.group === 'wait'));
   return [html`<${SectionHeading} key="rd-tasks" label=${I18N.tr('RD 任务')}/>`,
-    ...visible.map(({ computer, gate, task, stale }) => {
+    ...visible.map(({ computer, gate, task, group, stale }) => {
       const target = ovTaskHref(computer, gate ? { gateId: gate.gate_id } : { taskId: task.task_id });
-      const waiting = gate || ovTaskAttention.has(task?.state);
+      const waiting = group === 'wait';
       const description = gate?.question || ovTaskLabel(task);
       const context = [computer.name, gate ? I18N.tr('等待人工决策') : ovTaskReason(task), stale && I18N.tr('状态待确认')].filter(Boolean).join(' · ');
       return html`<button key=${target} type="button" class=${'ov-tile ov-compact ' + (waiting ? 'ov-st-wait' : '')}
         data-ov="task-notice" data-t=${target}>
-        <span class="ov-state"><span class="ov-badge">${I18N.tr(gate ? '待回复' : ovTaskStates[task.state] || task.state)}</span></span>
+        <span class="ov-state"><span class="ov-badge">${I18N.tr(gate ? '待回复' : ovTaskState(task.state).label)}</span></span>
         <span class="ov-title ovRaw">${description}</span><span class="ov-context ovRaw">${context}</span></button>`;
     })];
 }
@@ -124,7 +127,7 @@ function ovTaskIssues(computers) {
   const { html } = globalThis.RaBridge.overviewViews;
   return computers.flatMap(entry => {
     const pending = ovSt.get(entry.id)?.data?.pendingGates;
-    const taskError = [...ovTaskPages.values()].some(page => page.computer.id === entry.id && page.error && ovTaskRouteCurrent(page.computer));
+    const taskError = [...ovTaskPages.values()].some(page => page.computer.id === entry.id && page.error && currentComputerRoute(page.computer));
     const label = taskError ? '任务同步失败' : pending?.unavailable ? '待回复事项读取失败' : '';
     return label ? [html`<button key=${'task-error:' + entry.id} type="button" class="ov-inactive-toggle"
       data-ov="task-refresh" data-id=${entry.id}><span>${entry.name} · ${I18N.tr(label)}</span><span>${I18N.tr('刷新')}</span></button>`] : [];
@@ -137,7 +140,7 @@ function openOverviewNotice(target) {
     status(I18N.tr('通知来源电脑未连接'), false);
     return false;
   }
-  const decisionKey = JSON.stringify([computer.key, computer.device, target.gateId || target.taskId]);
+  const decisionKey = JSON.stringify([computer.key, computer.device, target.gateId, target.taskId]);
   const view = { computer, target, decisionKey };
   clearInterval(ovTaskSheet?.timer);
   openSheet('overview-task', `<h3>${esc(I18N.tr(target.gateId ? '人工决策' : '任务详情'))}</h3>
@@ -171,6 +174,7 @@ function ovRenderTaskSheet(view, row) {
   if (target.gateId) {
     const options = Array.isArray(row.options) ? row.options : [];
     const answer = row.status === 'resolved' ? ovTaskText(row.answer)
+      : computer.hubReadOnly ? ''
       : options.length ? options.map(value => ovTaskButton('answer', value, value)).join('')
       : `<textarea maxlength="2000" data-rd-gate-answer aria-label="${esc(I18N.tr('输入回复…'))}"></textarea>${ovTaskButton('answer', '回复')}`;
     body.innerHTML = ovTaskText(row.question) + answer;
@@ -200,7 +204,7 @@ function ovRenderTaskOutput(view, result) {
 async function ovReadTaskSheet(view) {
   if (ovTaskSheet !== view || view.reading || view.writing) return;
   const { target } = view, live = ovTaskComputer(target);
-  if (live?.key === view.computer.key && live.token === view.computer.token && live.device === view.computer.device) view.computer = live;
+  if (sameComputerOwner(live, view.computer)) view.computer = live;
   const { computer } = view;
   const read = view.reading = {};
   const current = () => ovTaskSheet === view && view.reading === read;
@@ -216,10 +220,10 @@ async function ovReadTaskSheet(view) {
     const received = output?.unchanged && cached?.version === output.version ? cached : output;
     const result = received?.task_id === row.task_id && received?.state === row.state ? received : null;
     view.settled = target.gateId ? row.status === 'resolved'
-      : !!result && ['COMPLETED', 'FAILED', 'CANCELLED'].includes(row.state);
+      : !!result && !!ovTaskState(row.state).settled;
     view.output = result;
     view.files = Array.isArray(result?.result_files) ? result.result_files.filter(file => typeof file === 'string') : [];
-    const key = JSON.stringify([row.state, row.status, row.question, row.options, row.answer, row.pending, row.archived, ovTaskReason(row), ovTaskLabel(row), row.project]);
+    const key = JSON.stringify([computer.hubReadOnly, row.state, row.status, row.question, row.options, row.answer, row.pending, row.archived, ovTaskReason(row), ovTaskLabel(row), row.project]);
     const pending = target.gateId ? row.status === 'pending' && target.gateId : row.state === 'WAITING' && row.pending?.id;
     let decision = ovTaskDecisions.get(view.decisionKey);
     if (!pending) view.feedback = '';
@@ -228,7 +232,7 @@ async function ovReadTaskSheet(view) {
       decision = null;
       view.feedback = '';
     }
-    view.status.textContent = view.feedback || I18N.tr(target.gateId ? row.status === 'resolved' ? '已回复' : '待回复' : ovTaskStates[row.state] || row.state);
+    view.status.textContent = view.feedback || I18N.tr(target.gateId ? row.status === 'resolved' ? '已回复' : '待回复' : ovTaskState(row.state).label);
     view.row = row;
     // Progress updates must not replace a partially answered form.
     const changed = key !== view.signature;
@@ -256,7 +260,7 @@ async function ovReadTaskSheet(view) {
 }
 
 function ovOpenTaskFile(view, file) {
-  if (!ovTaskRouteCurrent(view.computer) || !view.files.includes(file)) return;
+  if (!currentComputerRoute(view.computer) || !view.files.includes(file)) return;
   const computer = loadComputers().find(row => row.id === view.computer.id);
   if (!computer?.relay) return;
   closeSheet();
@@ -268,6 +272,10 @@ async function ovWriteTaskSheet(view, action, params) {
   // A pending refresh must neither swallow a tap nor overwrite the write receipt.
   view.reading = null;
   const { computer, target } = view;
+  if (!currentComputerRoute(computer) || computer.hubReadOnly) {
+    view.status.textContent = I18N.tr(computer.hubReadOnly ? '该 Hub 节点仅允许查看' : '电脑授权或连接已变化');
+    return;
+  }
   const client_request_id = 'pwa:' + crypto.randomUUID();
   const decision = { action, client_request_id, occurrence: params.gate_id || params.request_id };
   ovTaskDecisions.set(view.decisionKey, decision);

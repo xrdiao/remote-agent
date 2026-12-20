@@ -63,7 +63,7 @@ const RaCoreUI = (() => {
   function source(entry) {
     const link = entry?.c && !entry.foreign && linkForComputerKey(entry.c.key);
     if (!link?.authed || link.socket?.readyState !== 1 || !link.relay || navigator.onLine === false) return null;
-    const owner = loadComputers().find(row => row.id === entry.id && row.key === entry.c.key && row.token === link.computer.token);
+    const owner = loadComputers().find(row => row.id === entry.id && ownsComputerLink(link, row));
     return owner?.device ? { owner: { ...owner, relay: link.relay }, link } : null;
   }
 

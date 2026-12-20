@@ -93,10 +93,20 @@ function selectionPreview() {
   const preview = chatBySel.get(chatCacheKey(viewSel));
   renderChat(preview ? { ...preview, readonly: true, busy: false, global: [], questions: null, queued: [], queuedCount: 0, subagents: [] } : null, !!preview, !preview);
 }
+// An automatic attach reuses the existing transcript when its owner, window
+// and thread still match. Let renderChat restore its reading anchor instead
+// of scheduling a jump to the latest message as for a newly opened chat.
+function resumingTranscript(navigation) {
+  if (navigation.kind !== 'initial' || mode !== 'chat' || !viewSel || !lastChat
+    || initialBottomSelection || scrollMode !== 'freeScroll' || atBottom()) return false;
+  const owner = currentComputer();
+  return !!owner?.id && !!owner.threadId && owner.threadId === lastChat.thread
+    && chatTranscript.scope === transcriptScopeFor(owner.id, viewSel, owner.threadId);
+}
 function confirmNavigation() {
   const previewed = selectedConversation.navigation?.preview === viewSel;
   if (selectedConversation.navigation && !selectedConversation.navigation.positioning) {
-    beginChatSelection();
+    if (!resumingTranscript(selectedConversation.navigation)) beginChatSelection();
     selectedConversation.navigation.positioning = true;
   }
   if (selectedConversation.navigation) selectedConversation.navigation.confirmed = viewSel;

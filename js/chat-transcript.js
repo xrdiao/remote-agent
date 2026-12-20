@@ -79,10 +79,11 @@ function transcriptGroupButton(group, key, slice, kind, open) {
     button.className = 'tool-group-toggle';
     button.dataset.toolGroup = key;
   }
-  button.setAttribute('aria-expanded', String(open));
+  if (button.getAttribute?.('aria-expanded') !== String(open)) button.setAttribute('aria-expanded', String(open));
   if (transcriptReadKinds.has(kind)) {
     button.classList.toggle('tg-rich', false);
-    button.textContent = I18N.tr(transcriptReadKinds.get(kind)) + ' \u00b7 ' + slice.length;
+    const label = I18N.tr(transcriptReadKinds.get(kind)) + ' \u00b7 ' + slice.length;
+    if (button.textContent !== label) button.textContent = label;
     return button;
   }
   button.classList.toggle('tg-rich', true);
@@ -96,7 +97,11 @@ function transcriptGroupButton(group, key, slice, kind, open) {
   const pills = [...counts.values()].map(c => `<span class="tg-pill" data-k="${c.tone}">${transcriptEsc(I18N.tr(c.label))} ${c.n}</span>`).join('');
   const title = I18N.lang === 'en' ? `Completed ${slice.length} steps` : `已完成 ${slice.length} 步操作`;
   const toggle = I18N.tr(open ? '收起明细' : '展开明细');
-  button.innerHTML = `<span class="tg-head"><span class="tg-ok" aria-hidden="true">✓</span><span class="tg-title">${transcriptEsc(title)}</span></span><span class="tg-disclosure">${transcriptEsc(toggle)}</span><span class="tg-pills">${pills}</span>`;
+  const markup = `<span class="tg-head"><span class="tg-ok" aria-hidden="true">✓</span><span class="tg-title">${transcriptEsc(title)}</span></span><span class="tg-disclosure">${transcriptEsc(toggle)}</span><span class="tg-pills">${pills}</span>`;
+  if (button._transcriptMarkup !== markup) {
+    button.innerHTML = markup;
+    button._transcriptMarkup = markup;
+  }
   return button;
 }
 
@@ -104,7 +109,7 @@ function decorateTranscript(source, items, rows, busy) {
   const { filter, query, groups, expanded } = chatTranscript;
   const out = [], used = new Map();
   if (!$('chatSearch').hidden) paintTranscriptFilterCounts(source);
-  const positions = new Map(source.map((it, i) => [it, i]));
+  let positions;
   const eligible = items.map((it, i) => {
     const row = rows[i];
     const kind = query ? '' : transcriptGroupKind(it, busy);
@@ -112,33 +117,40 @@ function decorateTranscript(source, items, rows, busy) {
     const protectedRow = (excluded || kind) && transcriptProtected(it, row, busy);
     const filtered = excluded && !protectedRow;
     row.classList.toggle('transcript-filtered', filtered);
-    row.classList.remove('tool-group-folded');
     return filtered || protectedRow ? '' : kind;
   });
   for (let start = 0; start < rows.length;) {
     const first = items[start], kind = eligible[start];
     let end = start + 1;
     if (kind) {
+      positions ??= new Map(source.map((it, i) => [it, i]));
       while (end < rows.length && eligible[end] === kind && items[end].src === first.src
         && positions.get(items[end]) === positions.get(first) + end - start) end++;
     }
+    let folded = false;
     const minFold = kind === 'steps' ? 3 : 2;
     if (kind && end - start >= minFold) {
       const key = JSON.stringify([first.src, kind, first.i]), open = expanded.has(key);
       const button = transcriptGroupButton(groups, key, items.slice(start, end), kind, open);
       used.set(key, button);
       out.push(button);
-      for (let i = start; i < end; i++) rows[i].classList.toggle('tool-group-folded', !open);
+      folded = !open;
     }
-    for (let i = start; i < end; i++) out.push(rows[i]);
+    // Even remove() on an absent class rewrites the DOM attribute in Chromium.
+    // Apply each row's final state once, including when a group dissolves.
+    for (let i = start; i < end; i++) {
+      rows[i].classList.toggle('tool-group-folded', folded);
+      out.push(rows[i]);
+    }
     start = end;
   }
   chatTranscript.groups = used;
   return out;
 }
 
+const transcriptScopeFor = (computer, selection, thread) => JSON.stringify([computer || '', selection, thread || '']);
 function setTranscriptScope(chat) {
-  const scope = chat ? JSON.stringify([currentComputer()?.id || '', viewSel, chat.thread || '']) : '';
+  const scope = chat ? transcriptScopeFor(currentComputer()?.id, viewSel, chat.thread) : '';
   if (chatTranscript.scope === scope) return;
   chatTranscript.scope = scope;
   chatTranscript.groups.clear();

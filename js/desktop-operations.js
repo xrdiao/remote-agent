@@ -13,15 +13,22 @@ const desktopOperations = (() => {
     try { localStorage.removeItem(sendReceiptPrefix + id); } catch {}
   }
   function restoreSends(link) {
-    try {
-      const now = Date.now();
-      for (const key of Object.keys(localStorage).filter(key => key.startsWith(sendReceiptPrefix))) {
-        const id = key.slice(sendReceiptPrefix.length);
-        const row = JSON.parse(localStorage.getItem(key));
-        if (!row || !Number.isFinite(row.at) || now - row.at > 86400000) { forgetSend(id); continue; }
-        if (!requests.has(id) && owned(link, row)) requests.set(id, { ...row, kind: 'send', recovered: true });
-      }
-    } catch { /* Recovery only queries the ids still available to this tab. */ }
+    let keys;
+    try { keys = Object.keys(localStorage); }
+    catch { return; }
+    const now = Date.now();
+    for (const key of keys) {
+      if (!key.startsWith(sendReceiptPrefix)) continue;
+      const id = key.slice(sendReceiptPrefix.length);
+      if (!id || requests.has(id)) continue;
+      let row;
+      try { row = JSON.parse(localStorage.getItem(key)); }
+      catch { continue; } // One damaged entry must not suppress other receipts.
+      if (!row || !Number.isFinite(row.at) || now - row.at > 86400000) { forgetSend(id); continue; }
+      if (!owned(link, row) || typeof row.requestId !== 'string' || !row.requestId) continue;
+      const { computer, device, sel, requestId } = row;
+      requests.set(id, { computer, device, sel, requestId, kind: 'send', recovered: true });
+    }
   }
   function register(message, computer, socket, { device = currentComputer()?.device, complete, resultType, overview, promise } = {}) {
     message.operationId ||= crypto.randomUUID();
@@ -35,7 +42,12 @@ const desktopOperations = (() => {
     return true;
   }
   function owned(link, request) {
-    return request.computer === link.expectedId && request.device === link.auth?.device;
+    return !!request.computer && !!request.device && request.computer === link.expectedId && request.device === link.auth?.device;
+  }
+  function defer(request, result) {
+    const last = request.deferred;
+    const revision = value => value.events.reduce((max, event) => Math.max(max, event.revision), 0);
+    if (!last || !last.done && (result.done || revision(result) >= revision(last))) request.deferred = result;
   }
   function receive(link, result) {
     const request = requests.get(result.id);
@@ -46,7 +58,7 @@ const desktopOperations = (() => {
     }
     const foreground = !!link.receive && currentComputer()?.id === request.computer;
     if (request.recovered) {
-      if (!foreground || !windowReady || viewSel !== request.sel) { request.deferred = result; return; }
+      if (!foreground || !windowReady || viewSel !== request.sel) return defer(request, result);
       request.deferred = null;
       if (!result.done) return;
       const ack = result.events.findLast(({ message }) => message.requestId === request.requestId && message.t === 'sent'
@@ -57,9 +69,7 @@ const desktopOperations = (() => {
       return;
     }
     if (!request.complete && (request.kind !== 'send' && !foreground || result.unknown && foreground && !windowReady && mode !== 'terminal')) {
-      const last = request.deferred;
-      if (!last?.done && (!last || last.events.at(-1)?.revision <= result.events.at(-1)?.revision || result.done)) request.deferred = result;
-      return;
+      return defer(request, result);
     }
     request.deferred = null;
     for (const event of result.events.slice().sort((a, b) => a.revision - b.revision)) {

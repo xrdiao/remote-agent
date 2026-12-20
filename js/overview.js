@@ -162,8 +162,6 @@ function ovPrune() {
   }
 }
 let ovDirectoryReady = false, ovDirectoryRevision = 0;
-const ovSameRoute = (a, b) => a?.key === b?.key && a?.token === b?.token
-  && a?.device === b?.device && a?.relay === b?.relay && a?.hubReadOnly === b?.hubReadOnly;
 async function ovSync() {
   const revision = ++ovDirectoryRevision;
   const list = [];
@@ -175,12 +173,12 @@ async function ovSync() {
   const changed = list.length !== ovList.length || list.some((e, i) => {
     const old = ovList[i];
     return old.id !== e.id || old.name !== e.name || old.foreign !== e.foreign
-      || !ovSameRoute(old.c, e.c) || old.c?.hubOnline !== e.c?.hubOnline;
+      || !sameComputerRoute(old.c, e.c) || old.c?.hubOnline !== e.c?.hubOnline;
   });
   if (changed) {
     for (const old of ovList) {
       const replacement = list.find(e => e.id === old.id);
-      const same = replacement && ovSameRoute(old.c, replacement.c) && old.foreign === replacement.foreign;
+      const same = replacement && sameComputerRoute(old.c, replacement.c) && old.foreign === replacement.foreign;
       if (same && old.c?.hubOnline === replacement.c?.hubOnline) continue;
       ovSt.get(old.id)?.controller?.abort();
       if (same) continue;
@@ -330,7 +328,7 @@ async function ovLoad(e, st, signal) {
   st.stage = c.relay ? 1 : 0;
   if (!c.relay) return;
   const r = await ovRead(c, c.relay, signal).catch(() => ({ down: true }));
-  if (signal.aborted || ovSt.get(e.id) !== st || !loadComputers().some(row => ovSameRoute(row, c) && row.hubOnline === c.hubOnline)) return;
+  if (signal.aborted || ovSt.get(e.id) !== st || !loadComputers().some(row => sameComputerRoute(row, c) && row.hubOnline === c.hubOnline)) return;
   if (!computerRetryAllowed(c)) return;
   const current = linkForComputerKey(c.key);
   if (current?.socket !== socket || current?.auth !== authorization) return;
@@ -801,7 +799,7 @@ function ovSituation(scoped, projs, all) {
     html`<button key="all-sessions" type="button" class="ov-inactive-toggle ov-all-entry" data-ov="all-sessions">
       <span>${ovT('全部会话')} (${all.length}) / ${ovT('空闲历史')} (${history.idle.length + history.inactive.length})</span><span>${ovT('进入全部')} ▸</span>
     </button>`,
-    !filtered && !wait.length && !taskIssues.length && !taskRows.some(({ gate, task }) => gate || task.state !== 'COMPLETED' && task.state !== 'CANCELLED')
+    !filtered && !wait.length && !taskIssues.length && !taskRows.some(row => row.group)
       && !active.some(row => row.state === 'run') && !unknown.length && computers.length > 0
       && computers.every(ovOn) && html`<div key="caught-up" class="ov-caught-up">✓ ${ovT('都处理完了')}</div>`,
     ...computers.map(entry => ovComputerGroup(entry, all, projs, false, { compact: true, toolsOnly: true })),
@@ -1154,6 +1152,7 @@ function ovToast(html, key, pending = false) {
 }
 async function ovSessionRequest(r, action, extra = {}) {
   const entry = ovList.find(e => e.id === r.comp), route = '/api/overview/session';
+  if (!currentComputerRoute(entry?.c)) throw Error('电脑授权或连接已变化');
   if (r.workspace && r.threadId && !r.host && !r.dormant && ['rename', 'archive', 'delete', 'close'].includes(action)) {
     // Project-backed tabs use the workspace path as a UI key, not a native window ID.
     const params = { app: r.app, project_path: r.workspace, thread_id: r.threadId,
@@ -1172,7 +1171,8 @@ async function ovSessionRequest(r, action, extra = {}) {
   }
   if (['rename', 'archive', 'delete', 'remove', 'close'].includes(action)) {
     const link = linkForComputerKey(entry.c.key), device = link?.auth?.device;
-    const target = { ...ovTarget(r), action, ...extra }, identity = JSON.stringify([device, target]);
+    if (link && !ownsComputerLink(link, entry.c)) throw Error('电脑授权或连接已变化');
+    const target = { ...ovTarget(r), action, ...extra }, identity = JSON.stringify([r.comp, device, target]);
     const existing = desktopOperations.find(request => request.overview === identity);
     if (existing) return existing.promise;
     if (!link?.authed || link.socket.readyState !== 1) throw new Error(ovT('电脑尚未连接，请先重新连接'));
@@ -1183,10 +1183,9 @@ async function ovSessionRequest(r, action, extra = {}) {
     sendDesktopOperation(request.message, r.comp, link.socket, request);
     return request.promise;
   }
-  const body = JSON.stringify({ ...ovTarget(r), action, ...extra });
-  const res = await fetch(entry.c.relay + route, { method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(60000),
-    headers: { 'content-type': 'application/json', ...await entryHeaders(entry.c, 'POST', route, body) }, body });
+  const res = await post(route, { ...ovTarget(r), action, ...extra }, { computer: entry.c, timeout: 60000, redirect: 'error' });
   const value = await res.json();
+  if (!currentComputerRoute(entry.c)) throw Error('电脑授权或连接已变化');
   if (!res.ok) throw new Error(value.error || ovT('操作失败'));
   return value;
 }
@@ -1377,7 +1376,7 @@ async function ovMarkRead(key, run, explicit = true) {
       if (response.status === 409) { ovFetch(entry, true); return false; }
       const receipt = await response.json();
       if (!response.ok || receipt.seen !== true) throw Error(receipt.error || '已读状态同步失败');
-      if (!ovSameRoute(loadComputers().find(c => c.id === entry.id), entry.c)) return false;
+      if (!sameComputerRoute(loadComputers().find(c => c.id === entry.id), entry.c)) return false;
       const current = st.data.sessions.find(session => ovNativeKey(entry.id, session) === key);
       if (current && RemoteAgentRules.runReadMarker(current.run) === marker) current.seen = true;
       ovDirty();
@@ -1852,7 +1851,7 @@ addEventListener('ra-hub-update', event => {
       ovInvalidate(update.computer_id, { tasks: true, hubOnly: true });
       if (['task.completed', 'task.failed', 'task.approval_required', 'task.question_required'].includes(update.data?.name)) {
         const { task_id: taskId, state } = update.data;
-        ovTaskToast(update.computer_id, { taskId, viaHub: true }, ovTaskStates[String(state).toUpperCase()] || '待处理');
+        ovTaskToast(update.computer_id, { taskId, viaHub: true }, ovTaskState(String(state || '').toUpperCase()).label);
       }
     }
     return;

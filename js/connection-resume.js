@@ -10,7 +10,7 @@ function clearComputerRetry(computer) {
 function computerRetryAllowed(computer, probe = false) {
   if (pending || !computer || computer.hub && !computer.hubOnline || navigator.onLine === false || computerBackgroundAt !== null) return false;
   const link = linkForComputerKey(computer.key);
-  if (link?.computer.token !== computer.token) return true;
+  if (!ownsComputerLink(link, computer)) return true;
   return (link?.phase !== 'paused' || probe) && !link?.replaced && !link?.rejected;
 }
 function autoRetry(computer = currentComputer(), failed = true, immediate = false) {
@@ -25,7 +25,7 @@ function autoRetry(computer = currentComputer(), failed = true, immediate = fals
   }
   link.retry = setTimeout(() => {
     link.retry = null;
-    const saved = loadComputers().find(row => row.key === computer.key && row.token === computer.token);
+    const saved = loadComputers().find(row => ownsComputerLink(link, row));
     if (!saved) return;
     reconnectComputer(saved.id, 'auto');
   }, immediate ? 0 : 8000);
@@ -54,7 +54,7 @@ function resumableComputerSocket(computer) {
   const notice = pendingNotice && noticeTarget(pendingNotice);
   if (notice?.project && notice.computer === computer.id) return null;
   const link = linkForComputerKey(computer.key), binding = link?.binding;
-  if (!link?.authed || link.socket?.readyState !== 1 || link.computer.token !== computer.token) return null;
+  if (!link?.authed || link.socket?.readyState !== 1 || !ownsComputerLink(link, computer)) return null;
   if (mode === 'terminal') return link;
   if (mode !== 'chat' || link.mode !== mode) return null;
   const target = link.preload?.target || { win: binding?.id, windowId: binding?.windowId, threadId: binding?.threadId };
@@ -77,11 +77,15 @@ function preloadComputerSocket(link) {
 async function warmComputerSocket(computer) {
   if (pending || navigator.onLine === false || linkForComputerKey(computer.key)?.phase === 'paused'
       || computer.discovery && new URL(computer.discovery).origin !== location.origin) return;
-  const current = () => !pending && loadComputers().some(row => row.key === computer.key && row.token === computer.token);
+  // Discovery may fill missing identifiers before it resolves the relay.
+  const current = () => !pending && loadComputers().find(row => sameComputerPairing(row, computer)
+    && row.hubReadOnly === computer.hubReadOnly && (!computer.id || row.id === computer.id)
+    && (!computer.device || row.device === computer.device));
   const previous = linkForComputerKey(computer.key), refresh = !computer.relay || !previous?.auth?.ok;
   const activate = async relay => {
-    if (!current() || navigator.onLine === false) return null;
-    const link = await openComputerSocket(computer, relay);
+    const owner = current();
+    if (!owner || navigator.onLine === false) return null;
+    const link = await openComputerSocket(owner, relay);
     if (current() && computer.key === currentComputer()?.key && (ws !== link.socket || !link.receive)) {
       base = link.relay;
       await connect(resumableComputerSocket(loadComputers().find(row => row.key === computer.key)));
@@ -94,8 +98,9 @@ async function warmComputerSocket(computer) {
     if (computer.hub) return;
     const data = await fetchDiscovery(computer.discovery || discoveryUrl(), AbortSignal.timeout(10000));
     const relay = await resolveBase(data, computer, current);
-    if (!current() || navigator.onLine === false || !computerRetryAllowed(computer)) return;
-    updateComputerRecord({ ...computer, relay });
+    const owner = current();
+    if (!owner || navigator.onLine === false || !computerRetryAllowed(owner)) return;
+    updateComputerRecord({ ...owner, relay });
     if (!link || link.relay !== relay) link = await activate(relay);
   };
   if (refresh) {
@@ -123,7 +128,7 @@ function rejectComputerConnection(computer, phase) {
 let computerWarmup = null;
 async function warmComputerSockets(probe = false, fromBackground = false) {
   if (pending) return;
-  for (const link of computerLinks()) if (!loadComputers().some(row => row.key === link.computer.key && row.token === link.computer.token)) {
+  for (const link of computerLinks()) if (!loadComputers().some(row => ownsComputerLink(link, row))) {
     dropComputerSocket(link.computer.key);
   }
   if (computerWarmup) {

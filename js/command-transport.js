@@ -16,7 +16,15 @@ function signedCommands(socket, scope, connection, onError) {
 
 const desktopAction = message => RemoteAgentRules.desktopAction(message, currentApp, mode);
 function send(obj, target) {
-  if (currentComputer()?.hubReadOnly && !hubDisplayAllowed(currentComputer(), obj)) {
+  const computer = currentComputer();
+  if (ws && ws.readyState === 1 && authed) {
+    const link = computer && linkForComputerKey(computer.key);
+    if (link?.socket !== ws || !ownsComputerLink(link, computer)) {
+      status('电脑授权或连接已变化', false);
+      return false;
+    }
+  }
+  if (computer?.hubReadOnly && !hubDisplayAllowed(computer, obj)) {
     status('该 Hub 节点仅允许查看', false);
     return false;
   }
@@ -28,7 +36,7 @@ function send(obj, target) {
   }
   if (obj.t === 'docs') {
     obj.requestId = ++docsRequest;
-    docsPending = { id: obj.requestId, sel: viewSel, computer: currentComputer()?.id || '' };
+    docsPending = { id: obj.requestId, sel: viewSel, computer: computer?.id || '' };
   }
   if (ws && ws.readyState === 1 && authed) {
     const scopedPick = obj.t === 'pickMenu' && (['model', 'effort', 'fast'].includes(obj.kind)
@@ -41,7 +49,6 @@ function send(obj, target) {
         && (obj.t !== 'pickMenu' || scopedPick || ws.settingsContract === 1) && !trackSettingsCommand(obj)) return false;
     if (obj.t === 'send' && obj.submit !== false) {
       obj.operationId ||= crypto.randomUUID();
-      const computer = currentComputer();
       if (computer?.id && computer.device) {
         try { store.set('task-diagnostics-last:' + computer.id + ':' + computer.device, obj.operationId); } catch {}
       }
@@ -54,29 +61,49 @@ function send(obj, target) {
   return false;
 }
 
-const commandReplies = new Map();
-function receiveCommandResult(link, message) {
-  const pending = commandReplies.get(message.requestId);
-  if (pending?.socket !== link.socket || pending.device !== link.auth?.device) return;
-  commandReplies.delete(message.requestId);
-  clearTimeout(pending.timer);
-  pending.resolve(message.result);
+// A request belongs to one physical socket. Closing it hands receipt recovery
+// back to the caller with the same operation identity, never a replay.
+const commandReplies = new WeakMap();
+function retireCommandReplies(socket) {
+  const replies = commandReplies.get(socket);
+  if (!replies) return;
+  commandReplies.delete(socket);
+  for (const settle of replies.values()) settle(Error('operation_receipt_unconfirmed'));
 }
-
+function receiveCommandResult(link, message) {
+  commandReplies.get(link.socket)?.get(message.requestId)?.(null, link, message.result);
+}
+function socketCommand(link, command) {
+  const { socket, expectedId, auth: { device } } = link;
+  const requestId = crypto.randomUUID();
+  let replies = commandReplies.get(socket);
+  if (!replies) commandReplies.set(socket, replies = new Map());
+  return new Promise((resolve, reject) => {
+    const settle = (error, owner, result) => {
+      if (!error && (owner !== link || owner.expectedId !== expectedId || owner.auth?.device !== device)) return;
+      if (!replies.delete(requestId)) return;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(result);
+    };
+    const timer = setTimeout(() => settle(Error('operation_receipt_unconfirmed')), 35000);
+    replies.set(requestId, settle);
+    try { socket.sendCommand({ t: 'command', requestId, command }); }
+    catch (error) { settle(error); }
+  });
+}
 async function requestRelayCommand(computer, action, params, { httpOnly = false } = {}) {
+  if (!currentComputerRoute(computer)) throw Error('电脑授权或连接已变化');
   const command = { v: 1, action, params };
   const link = linkForComputerKey(computer.key);
-  if (!httpOnly && !computer.hub && link?.authed && link.socket?.commandApi === 1) {
-    const requestId = crypto.randomUUID(), socket = link.socket;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        commandReplies.delete(requestId);
-        reject(Error('operation_receipt_unconfirmed'));
-      }, 35000);
-      commandReplies.set(requestId, { socket, device: link.auth.device, resolve, timer });
-      socket.sendCommand({ t: 'command', requestId, command });
-    });
+  let result;
+  if (!httpOnly && !computer.hub && link?.authed && link.socket?.readyState === 1 && link.socket.commandApi === 1) {
+    if (!ownsComputerLink(link, computer)) throw Error('电脑授权或连接已变化');
+    result = await socketCommand(link, command);
+  } else {
+    const response = await post('/api/command', command, { computer, timeout: 65000, redirect: 'error' });
+    result = await response.json();
   }
-  const response = await post('/api/command', command, { computer, timeout: 65000, redirect: 'error' });
-  return response.json();
+  if (!currentComputerRoute(computer)) throw Error('电脑授权或连接已变化');
+  return result;
 }

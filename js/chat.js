@@ -863,14 +863,15 @@ function noteSwitch(chat) {
 
 let lastChat = null, mirroredDraft = '';
 const submittedMessages = [], messageTimes = new Map(), generationClocks = new Map();
-const generationKey = chat => messageScope() + '|' + (chat?.thread || '');
+const generationKey = (chat, scope = messageScope()) => scope + '|' + (chat?.thread || '');
 let activeGeneration = '';
 function withMessageTimes(chat) {
   if (!chat) return chat;
   const scope = messageScope();
   const matches = (it, m) => receiptMatchesHuman(it, m);
   const applies = m => m.scope === scope && (!m.thread || m.thread === chat.thread);
-  const itemKey = it => generationKey(chat) + '|' + it.i;
+  const prefix = generationKey(chat, scope) + '|';
+  const itemKey = it => prefix + it.i;
   for (let index = 0; index < submittedMessages.length;) {
     const receipt = submittedMessages[index];
     if (!applies(receipt)) { index++; continue; }

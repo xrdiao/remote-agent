@@ -1,7 +1,7 @@
 // ---- local per-session history (Devin) ----
 // The relay only remembers what it has seen since it started (and caps it), so the phone keeps its own copy of
 // every row of every session: merged by item id, stored in IndexedDB, dropped only when the user clears it.
-const SC = { key: null, items: new Map(), sig: new Map(), collapsed: new Set(), show: 400, dirty: false, timer: 0, cleared: false };
+const SC = { key: null, layout: null, items: new Map(), sig: new Map(), collapsed: new Set(), show: 400, dirty: false, timer: 0, cleared: false };
 const SC_MAX = 8000;
 const acpNum = id => { const m = /^acp(\d+)/.exec(id || ''); return m ? Number(m[1]) : -1; };
 let scDbP = null;
@@ -105,8 +105,9 @@ const chatPreviewReady = idbGet('chat-previews').then(entries => {
 });
 function chatTail(items, limit) {
   const start = Math.max(0, items.length - limit);
-  const head = items.slice(0, start).findLast(it => it.k === 'human');
-  return [...(head ? [head] : []), ...items.slice(start)];
+  let head = start - 1;
+  while (head >= 0 && items[head].k !== 'human') head--;
+  return head < 0 ? items.slice(start) : [items[head], ...items.slice(start)];
 }
 function cacheChat(sel, chat, computer = currentComputer()?.id || '') {
   const key = `${computer}|${sel}`;
@@ -319,50 +320,113 @@ addEventListener('pagehide', () => { scFlush(); scDrain(true); flushPreviewSaves
 function scSwitch(sess) {
   scFlush();
   SC.key = sess ? scKeyFor(sess) : null;
-  SC.items = new Map(); SC.sig = new Map(); SC.collapsed = new Set(); SC.show = 400; SC.cleared = false;
+  SC.layout = null; SC.items = new Map(); SC.sig = new Map(); SC.collapsed = new Set(); SC.show = 400; SC.cleared = false;
   const k = SC.key, version = scVersion(k);
   if (!k) return;
   scGet('h:' + k).then(v => {
     if (SC.key !== k || version !== scVersion(k) || !v || lastChat?.empty) return;
+    SC.layout = null;
     for (const it of v.items || []) {
       const cur = SC.items.get(it.i);
-      SC.items.set(it.i, cur ? scKeep(it, cur) : it);
+      const merged = cur ? scKeep(it, cur) : it;
+      if (cur && cur !== merged) SC.sig.delete(it.i);
+      SC.items.set(it.i, merged);
     }
     for (const c of v.collapsed || []) SC.collapsed.add(c);
     if (lastChat) renderChat(lastChat, chatStale);
   });
+}
+// Cached rows are replaced by ID. Keep the raw signature for partial updates,
+// and use it for rendering only when scKeep did not enrich the visible row.
+function scRowKey(it) {
+  return (SC.items.get(it.i) === it && SC.sig.get(it.i)?.render) || JSON.stringify(it);
+}
+function scSameRows(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = a.length - 1; i >= 0; i--)
+    if (a[i] !== b[i] && scRowKey(a[i]) !== scRowKey(b[i])) return false;
+  return true;
+}
+// The order and turn counts do not depend on streamed text, action buttons,
+// viewport or folded turns. Indexes are live for this session and consumed
+// synchronously by renderChat. New rows in order only extend the last turn.
+const scOrder = it => it.order ?? acpNum(it.i);
+function scIndexRow(layout, it, n) {
+  layout.index?.set(it.i, n);
+  if (typeof it.i !== 'string') layout.strings = false;
+  if (it.k === 'human') {
+    layout.turn = it.i;
+    layout.stat.set(it.i, { n: 0, tools: 0 });
+  } else if (layout.turn) {
+    const counts = layout.stat.get(layout.turn);
+    counts.n++;
+    if (it.k === 'tool') counts.tools++;
+  }
+  layout.turnOf.set(it.i, layout.turn);
+}
+function scLayout(rows, indexed) {
+  const all = [...rows].sort((a, b) => scOrder(a) - scOrder(b));
+  const layout = { all, stat: new Map(), turnOf: new Map(), turn: null,
+    index: indexed ? new Map() : null, strings: indexed };
+  for (let n = 0; n < all.length; n++) scIndexRow(layout, all[n], n);
+  return layout;
 }
 // SC.show limits the initial tail. While reading, keep displayed rows as the tail grows;
 // returning to the bottom can reclaim them. Folded turns stay in the data cache.
 function scMerge(chat, retained = new Set()) {
   if (!SC.key) return { items: chat.items, all: chat.items, older: 0, stat: null };
   if (chat.empty && SC.items.size) {
-    SC.items.clear(); SC.sig.clear(); SC.collapsed.clear(); scDirty();
+    SC.layout = null; SC.items.clear(); SC.sig.clear(); SC.collapsed.clear(); scDirty();
   }
+  const indexed = !chat.windowed && !SC.cleared;
+  let layout = indexed ? SC.layout : null;
   let changed = false;
   for (const it of SC.cleared ? [] : chat.items) {
-    const sig = JSON.stringify(it);
-    if (SC.sig.get(it.i) === sig && SC.items.has(it.i)) continue;
+    const sig = JSON.stringify(it), prev = SC.items.get(it.i);
+    if (prev && SC.sig.get(it.i)?.input === sig) continue;
+    const merged = scKeep(prev, it);
     scItemBytes.set(it, sig.length);
-    SC.sig.set(it.i, sig);
-    SC.items.set(it.i, scKeep(SC.items.get(it.i), it));
+    SC.sig.set(it.i, { input: sig, render: merged === it ? sig : undefined });
+    SC.items.set(it.i, merged);
+    if (layout) {
+      const compatible = prev
+        ? prev !== it && prev.k === merged.k && prev.order === merged.order
+        : !layout.all.length || scOrder(merged) - scOrder(layout.all.at(-1)) >= 0;
+      if (!compatible) layout = null;
+      else {
+        if (!changed) layout = { ...layout, all: layout.all.slice() };
+        if (prev) layout.all[layout.index.get(it.i)] = merged;
+        else {
+          scIndexRow(layout, merged, layout.all.length);
+          layout.all.push(merged);
+        }
+      }
+    }
     changed = true;
   }
   if (changed) scDirty();
-  const all = [...(chat.windowed || SC.cleared ? chat.items : SC.items.values())].sort((a, b) => (a.order ?? acpNum(a.i)) - (b.order ?? acpNum(b.i)));
-  const stat = new Map(), turnOf = new Map();
-  let turn = null;
-  for (const it of all) {
-    if (it.k === 'human') { turn = it.i; stat.set(turn, { n: 0, tools: 0 }); }
-    else if (turn) { const s = stat.get(turn); s.n++; if (it.k === 'tool') s.tools++; }
-    turnOf.set(it.i, turn);
-  }
-  let items = all.filter(it => it.k === 'human' || !SC.collapsed.has(turnOf.get(it.i)));
+  layout ??= scLayout(indexed ? SC.items.values() : chat.items, indexed);
+  SC.layout = indexed ? layout : null;
+  const { all, stat, turnOf, index, strings } = layout;
+  let items = SC.collapsed.size ? all.filter(it => it.k === 'human' || !SC.collapsed.has(turnOf.get(it.i))) : all;
   let older = 0;
   if (items.length > SC.show) {
-    const shown = new Set(chatTail(items, SC.show).map(it => String(it.i)));
     older = items.length;
-    items = items.filter(it => shown.has(String(it.i)) || retained.has(String(it.i)));
+    if (strings && !SC.collapsed.size) {
+      const start = all.length - SC.show;
+      const head = turnOf.get(all[start - 1].i);
+      const before = new Set();
+      if (head !== null) before.add(index.get(head));
+      for (const id of retained) {
+        const n = index.get(id);
+        if (n < start) before.add(n);
+      }
+      items = [...before].sort((a, b) => a - b).map(n => all[n]).concat(all.slice(start));
+    } else {
+      const shown = new Set(chatTail(items, SC.show).map(it => String(it.i)));
+      items = items.filter(it => shown.has(String(it.i)) || retained.has(String(it.i)));
+    }
     older -= items.length;
   }
   return { items, all, older, stat, turnOf };
@@ -379,6 +443,7 @@ function scFold(turn, to) {
 // The desktop rewound the session (revert): rows from `from` on no longer exist, here or on the computer.
 function scTrunc(from) {
   if (!SC.key || !(from >= 0)) return;
+  SC.layout = null;
   for (const k of [...SC.items.keys()]) if (acpNum(k) >= from) { SC.items.delete(k); SC.sig.delete(k); }
   for (const c of [...SC.collapsed]) if (acpNum(c) >= from) SC.collapsed.delete(c);
   scDirty();
@@ -425,7 +490,7 @@ async function scClear(key) {
   store.set('scTitles', JSON.stringify(scTitles));
   if (matches(SC.key)) {
     clearTimeout(SC.timer); SC.timer = 0;
-    SC.items = new Map(); SC.sig = new Map(); SC.collapsed = new Set(); SC.dirty = false; SC.cleared = true;
+    SC.layout = null; SC.items = new Map(); SC.sig = new Map(); SC.collapsed = new Set(); SC.dirty = false; SC.cleared = true;
   }
   try {
     await Promise.all([...scWriting].filter(write => write.key === 'chat-previews' || matches(write.key.slice(2))).map(write => write.promise));
@@ -901,7 +966,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   if (keepReading && !threadChanged && !sessionChanged && scrollMode === 'freeScroll') {
     for (const el of itemsEl.children) if (el.classList.contains('tool')) readingExecutionRows.add(el.dataset.i);
   } else readingExecutionRows.clear();
-  const edge = list.getBoundingClientRect().bottom;
+  const edge = keepViewport ? list.getBoundingClientRect().bottom : 0;
   const readingEnd = keepViewport ? V.items.findLastIndex(it => {
     const el = cache.get(it.i)?.el;
     return el?.isConnected && el.getBoundingClientRect().top < edge;
@@ -920,7 +985,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   const els = visibleItems.map(it => {
     const variant = fusionSessionVariant(it);
     const fusionHtml = variant ? fusionSessionItem(it, variant) : null;
-    const key = variant ? JSON.stringify([it, fusionHtml, variant.type]) : JSON.stringify(it);
+    const key = variant ? JSON.stringify([it, fusionHtml, variant.type]) : scRowKey(it);
     const hit = cache.get(it.i);
     if (hit && hit.key === key) return hit.el;
     const { b, actions, btnItem, live, agents, ...body } = it;
@@ -1011,8 +1076,7 @@ function renderChat(chat, stale, loading = false, keepReading = true, historyIns
   restorePosition?.();
   restoreChatPosition(stick);
   historyRendering = false;
-  if (!stick && previous && JSON.stringify(previous.items) !== JSON.stringify(chat.items)) $('toBottom').textContent = '↓ 有新消息';
-  updateToBottom();
+  updateToBottom(!stick && previous && !scSameRows(previous.items, chat.items));
   if (initialBottomSelection === viewSel && !chatStale && !loading && chat.items.length) {
     setChatScrollTop(maxChatScrollTop());
     setScrollMode('followBottom');
@@ -1449,22 +1513,28 @@ $('queueBar').onclick = async e => {
   status(b.dataset.a === 'send' ? '已立即发送这条排队消息' : '已删除这条排队消息');
 };
 
-function updateToBottom() {
-  if (nearBottom()) $('toBottom').textContent = '↓ 最新';
-  $('toBottom').style.display = atBottom() && isFollowingBottom() ? 'none' : 'block';
+function updateToBottom(changed = false) {
+  // Read geometry together. Replacing even identical text between these reads
+  // forces Chromium to lay out the whole conversation a second time.
+  const button = $('toBottom');
+  const label = nearBottom() ? '↓ 最新' : changed ? '↓ 有新消息' : '';
+  const display = isFollowingBottom() && atBottom() ? 'none' : 'block';
   updateTurnNav();
+  if (label) {
+    const translated = I18N.tr(label);
+    if (button.textContent !== translated) button.textContent = translated;
+  }
+  if (button.style.display !== display) button.style.display = display;
 }
 function updateTurnNav() {
   const track = $('turnNavTrack'), nav = $('turnNav');
-  track.hidden = !itemsEl.querySelector(':scope > .human[data-i]') || list.scrollHeight <= list.clientHeight;
-  if (!track.hidden) {
-    const travel = track.clientHeight - nav.offsetHeight;
-    track.hidden = travel < 0;
-    if (!track.hidden) {
-      const progress = turnNavPointer?.dragging ? turnNavPointer.progress : list.scrollTop / (list.scrollHeight - list.clientHeight);
-      nav.style.top = Math.max(0, Math.min(1, progress)) * travel + 'px';
-    }
-  }
+  const hidden = !itemsEl.querySelector(':scope > .human[data-i]') || list.scrollHeight <= list.clientHeight;
+  if (track.hidden !== hidden) track.hidden = hidden;
+  if (hidden) return;
+  const travel = track.clientHeight - nav.offsetHeight;
+  if (travel < 0) { track.hidden = true; return; }
+  const progress = turnNavPointer?.dragging ? turnNavPointer.progress : list.scrollTop / (list.scrollHeight - list.clientHeight);
+  nav.style.top = Math.max(0, Math.min(1, progress)) * travel + 'px';
 }
 let turnNavFrame = 0;
 function scheduleTurnNavUpdate() {
@@ -2176,7 +2246,6 @@ async function openCodexFilePicker(token, input = composerInput()) {
     $('codexFileCancel').onclick = closeSheet;
     $('codexFileAdd').onclick = () => {
       if (scope !== chatCacheKey(viewSel) || input !== composerInput()) { closeSheet(); return status('会话已切换，请重新选择文件', false); }
-      if (takeMentions(input.value.slice(0, start) + input.value.slice(end)).length + selected.size > 12) return status('每条消息最多添加 12 个引用项', false);
       let at = start;
       const mentions = [...selected.values()].map(entry => {
         const token = '@' + entry.name;
@@ -2240,7 +2309,7 @@ function renderCodexGoal(message) {
   const objective = message.error && $('codexGoalObjective') ? $('codexGoalObjective').value : panel.objective ?? goal?.objective ?? '';
   const canResume = goal && ['paused', 'blocked', 'usageLimited', 'budgetLimited'].includes(goal.status);
   openSheet('codex-goal', `<h3>Goal · 目标</h3><p id="codexGoalFeedback" class="hint" role="status">${esc(message.error || (goal ? CODEX_GOAL_STATUS[goal.status] || goal.status : '当前会话没有目标'))}</p>
-    ${panel.version === undefined ? '' : `<form id="codexGoalForm"><label for="codexGoalObjective">目标</label><textarea id="codexGoalObjective" rows="4" maxlength="4000" required style="box-sizing:border-box;width:100%" placeholder="描述要达到的结果">${esc(objective)}</textarea>
+    ${panel.version === undefined ? '' : `<form id="codexGoalForm"><label for="codexGoalObjective">目标</label><textarea id="codexGoalObjective" rows="4" required style="box-sizing:border-box;width:100%" placeholder="描述要达到的结果">${esc(objective)}</textarea>
     <div class="askBtns"><button data-goal-action="set" type="submit">${goal ? '保存目标' : '开始目标'}</button></div></form>`}
     <div class="askBtns">${goal?.status === 'active' ? '<button type="button" data-goal-action="pause">暂停</button>' : ''}
     ${canResume ? '<button type="button" data-goal-action="resume">恢复</button>' : ''}${goal ? '<button class="danger" type="button" data-goal-action="clear">清除目标</button>' : ''}

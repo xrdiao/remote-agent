@@ -6,9 +6,34 @@ const COMPUTER_PING_MS = 15000;
 const COMPUTER_BACKGROUND_MS = 5 * 60 * 1000;
 let pingTimer = null;
 let computerBackgroundAt = null;
+// Relay URLs may rotate during discovery. An open link stays with its
+// pairing and authenticated device. A pending HTTP response also pins the URL.
+function sameComputerPairing(a, b) {
+  return a?.key === b?.key && a?.token === b?.token && a?.hub === b?.hub;
+}
+function sameComputerOwner(a, b) {
+  return sameComputerPairing(a, b) && a?.id === b?.id && a?.device === b?.device;
+}
+function ownsComputerLink(link, computer) {
+  if (!link || !computer || !sameComputerPairing(link.computer, computer)
+      || link.computer.hubReadOnly !== computer.hubReadOnly) return false;
+  const device = link.auth?.device || link.computer.device;
+  // Discovery can start before the first handshake fills in id and device.
+  if (link.authed) return link.expectedId === computer.id && link.auth?.device === computer.device;
+  return (!computer.id || !link.expectedId || computer.id === link.expectedId)
+    && (!computer.device || !device || computer.device === device);
+}
+function sameComputerRoute(a, b) {
+  return sameComputerOwner(a, b) && a?.relay === b?.relay && a?.hubReadOnly === b?.hubReadOnly;
+}
+function currentComputerRoute(computer) {
+  if (!computer?.key || !computer.token) return false;
+  const rows = computer.hub ? mobileHubRows : loadComputers();
+  return rows.some(row => (!row.hub || row.hubOnline) && sameComputerRoute(row, computer));
+}
 function computerConnection(computer) {
   let link = computerSockets.get(computer.key);
-  if (link && link.computer.token !== computer.token) { dropComputerSocket(computer.key); link = null; }
+  if (link && !ownsComputerLink(link, computer)) { dropComputerSocket(computer.key); link = null; }
   if (!link) {
     link = { computer, expectedId: computer.id, socket: null, phase: 'idle', metadata: new Map(), retry: null, attempt: null,
       retryFailures: 0, retryProbe: false, probe: null,
@@ -67,6 +92,7 @@ function suspendComputerConnections() {
 function closeSocket(socket, source = 'connection') {
   const link = [...computerSockets.values()].find(link => link.socket === socket);
   if (!link) return;
+  retireCommandReplies(socket);
   link.closeSource = source;
   stopComputerProbe(link);
   try { socket.close(); } catch {}
@@ -92,6 +118,7 @@ function dropComputerSocket(key) {
   clearComputerRetry({ key, id: link.expectedId });
   clearTimeout(link.closeTimer);
   stopComputerProbe(link);
+  retireCommandReplies(link.socket);
   computerSockets.delete(key);
   link.finishFirstScreen?.();
   link.socket?.close();
@@ -111,6 +138,7 @@ async function openComputerSocket(computer, relay) {
   link.finishFirstScreen?.();
   clearTimeout(link.closeTimer);
   stopComputerProbe(link);
+  retireCommandReplies(old);
   old?.close();
   const socket = new WebSocket(relay.replace(/^http/, 'ws') + '/ws');
   Object.assign(link, { relay, socket, expectedId, phase: 'connecting', opened: false, auth: null, error: '', closeSource: '', lastRx: 0,
@@ -148,6 +176,7 @@ async function openComputerSocket(computer, relay) {
     receiveRelayEvent(link, event, { computer, relay, socket, expectedId, saved, current, authenticated: () => clearTimeout(timer) });
   };
   socket.onclose = event => {
+    retireCommandReplies(socket);
     clearTimeout(timer);
     if (!current()) return;
     const wasReady = link.authed;
@@ -168,8 +197,9 @@ async function openComputerSocket(computer, relay) {
     if (link.closed) link.closed(event);
     else disconnectPendingSends(expectedId);
     waitFileSave(expectedId);
-    if (link.replaced || link.rejected || !loadComputers().some(row => row.key === computer.key && row.token === computer.token)) return;
-    autoRetry({ ...computer, id: expectedId }, !wasReady, wasReady);
+    const owner = loadComputers().find(row => ownsComputerLink(link, row));
+    if (!owner || link.replaced || link.rejected) return;
+    autoRetry(owner, !wasReady, wasReady);
   };
   return link;
 }
@@ -220,7 +250,7 @@ function authenticateComputerSocket(link, m, { computer, relay, socket, expected
 function pairedComputerRelay(computer) {
   const owner = computer && loadComputers().find(row => row.id === computer.id && row.key === computer.key);
   const linked = owner && linkForComputerKey(owner.key);
-  const relay = linked?.authed ? linked.relay : owner?.relay;
+  const relay = linked?.authed && ownsComputerLink(linked, owner) ? linked.relay : owner?.relay;
   if (!owner || !relay) throw new Error(I18N.tr('电脑未连接'));
   return { ...owner, relay };
 }
